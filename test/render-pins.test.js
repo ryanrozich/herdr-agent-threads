@@ -716,7 +716,8 @@ test("v in a pane from 480 px splits the Pinned column beside it, 380 px at 700,
   expect(log.filter(([, n]) => n === "layout.resize").map((x) => x[2])).toEqual([{ id: "p3", px: 252 }, { id: "p2", px: 585 }]);
   // The column's footer: the same one row, ? keybindings last (- and = are on the sheet).
   expect(w.footerHints().map((x) => x.join(" "))).toEqual(["↑↓ next pin", "? keybindings"]);
-  // Threads closes: the column closes too, once.
+  // Threads closes, with the keyboard on the terminal: the column closes too, once.
+  H.focusNow = { pane: "p1", terminal: "t4" };
   H.log = [];
   state.panes = state.panes.filter((p) => p.pane !== "p2");
   w.poll(cx2);

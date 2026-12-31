@@ -1,7 +1,9 @@
 // bun test: a Pinned pane on a long session read through the session server brings the turns back
 // to its oldest pin and no further (mods/agent-threads/endwin.js). Before, it brought every turn
 // of the session, wherever its pins were, and nothing was let go while it was open. The real
-// server code answers, on a fake machine (test/endwin-harness.js). Made-up sessions only.
+// server code answers, on a fake machine (test/endwin-harness.js), as one from before a turn could be
+// asked for by its id (turn revision 2): a newer one gives each pin by itself (test/pins-alone.test.js).
+// Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fakeMachine, setup } from "./render-harness.js";
@@ -36,7 +38,7 @@ async function wholeTurns(n, src = session(n)) {
 async function chatAndPins(n, st = {}, src = session(n)) {
   const m = fakeMachine("m1");
   claudeOn(m, src);
-  endServer("m1", st);
+  endServer("m1", Object.assign(st, { turnRev: 2 }));
   const chat = await paneOn("m1/t4");
   const side = await secondPane("m1/t4", "pinned");
   const s = chat.v.current();
@@ -84,7 +86,7 @@ test("a Pinned pane loads back to its oldest pin, and no further", async () => {
 test("a Pinned pane opened by itself takes the session by its end", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, session(700));
-  const st = endServer("m1");
+  const st = endServer("m1", { turnRev: 2 });
   const { v, cx } = await paneOn("m1/t4", undefined, "pinned");
   const s = v.current();
   v.olderCheck(cx);
@@ -216,7 +218,7 @@ test("a pin keeps its number while only the end of the session's file is read", 
   const held = heldRead();
   const m = fakeMachine("m1");
   claudeOn(m, session(700));
-  endServer("m1", { opts: held.opts });
+  endServer("m1", { opts: held.opts, turnRev: 2 });
   const { v, cx } = await paneOn("m1/t4", (x) => x.current()?.turns.length > 0, "pinned");
   const s = v.current();
   expect(Boolean(s.endTail)).toBe(true);

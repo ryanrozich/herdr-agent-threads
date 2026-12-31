@@ -117,15 +117,16 @@ import {
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, addSums, sumsStats,
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
-import { claudePaths, slug, argvSession, recordSession, sessionLines, decide, dividerLabel, candidates } from "./session.js";
+import { decide, dividerLabel } from "./session.js";
+import { claudePaths, findSession, listMtimes } from "./core/locate.js";
 import { SEARCH_PAUSE_MS, ServerSearch, newSince, turnMatch } from "./search.js";
-import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, hashOfDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, leaveLink } from "./localsrv.js";
-import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink, ownTurn } from "./localsrv.js";
+import { HARNESS, NO_WHOLE, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, quotePaste, MARKS, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, messageOf, isShown, agentReplied, countLabel,
@@ -136,14 +137,18 @@ import {
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
-import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
+import { maybe, paintKit, ICON, TOP_BAND, TALL_TOP, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
 import { inOrder, placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
+import { keysAway } from "./sideclose.js";
 import { TabViewMethods } from "./tabview.js";
+import { SchemaViewMethods } from "./schemaview.js";
+import { JsonViewMethods } from "./jsonview.js";
 import { RailMethods } from "./rail.js";
+import { READ_TURN_MS, ReadTurnMethods } from "./readturn.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
@@ -160,7 +165,7 @@ import {
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, outWhole } from "./pages.js";
 import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
-import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TABS_TIGHT_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callRead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
+import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, TAB_FIRST, BUTTONS_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callRead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
 import { stepsFromWire } from "./core/steps.js";
 import {
@@ -176,30 +181,40 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, dropCall, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 import { sumsMoved } from "./oldsums.js";
+import { oldLaid } from "./oldlist.js";
+import { apartDraw, apartFirst, shapeApart } from "./shapeapart.js";
+import { fillWaits, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
+import { heightsNew, stillHere } from "./stepstill.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
-import { landingAt, landingDue, landingSeen } from "./landdue.js";
+import { cutPlace, landingAt, landingDue, landingSeen } from "./landdue.js";
+import { MeasuredMethods } from "./measured.js";
+import { ShapeCutMethods } from "./shapecut.js";
 // The hidden agent messages among the turns not held.
 import { hiddenBefore, hiddenMoved, rulesSig } from "./budget.js";
 import { countOk } from "./endwin.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
+import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
+import { askLocate } from "./locateask.js";
+import { askFree, busyError, noRoom, noteBusy, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
+import { keepRead, sameRead } from "./sameread.js";
+import { keepOver } from "./place.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
-releaseOlder();
+releaseOlder(keepOver);
+machinesDue();
 // The rows the debug report gives a detail string for, at most (report()).
 const DETAIL_ROWS = 400;
-// How often a read waiting for the window's turn (budget.js takeRead) asks again.
-const READ_TURN_MS = 40;
 // Every field of a pane that keeps a turn's key ("si:n", or a row or part key that holds one),
 // which a trim moves with its turn (shiftKeys): "key", a key; "set", a Set of keys; "map", a Map
 // by key; "editors", the code editors by key (one of a turn that went is let go); "rail", the
@@ -226,15 +241,17 @@ const TURN_KEYED = Object.freeze([
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
   ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
-  ["landDue", ["row", "key", "or", "head"], { lazy: true }],
+  ["landDue", ["row", "key", "or", "head"], { lazy: true }], ["tfit", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
+  ["keepPlace", ["sel"], { lazy: true }], ["keepPlace", { scrollTo: ["key", "or"] }, { lazy: true }],
+  ["keepWent", ["sel"], { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
 // dropBuilt), or they are built again from the rows (the trim starts a new build; the rows on
 // screen until then are moved by shiftRows) or the pins, or checked against what they were
 // made from (a signature, a version), or only read by the debug report, or a hover's.
 const TURN_KEYED_RESET = Object.freeze([
-  "capKey", "viewEndKey", "anchor", "rowsKey", "rowBuild", "rowJob", "win", "pinKeys", "pinTurns", "pinMemo", "pinMemoKey",
+  "capKey", "viewEndKey", "anchor", "rowsKey", "rowBuild", "rowJob", "behindKey", "win", "pinKeys", "pinTurns", "pinMemo", "pinMemoKey",
   "baseRows", "baseIndex", "baseSizes", "rowsMemo", "slotsMemo", "indexedRows", "fitKey", "capSpan", "capLaid", "countsKey", "countsMemo",
   "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "probeSolo", "probing", "measDrops", "dayOf", "keptBases", "cachedH",
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
@@ -260,8 +277,6 @@ const CALLS_READ = new Set(["claude", "codex", "pi", "opencode", "antigravity"])
 const DETAIL_SETTLE_MS = 150;
 const DETAIL_WAIT_MS = 10000;
 const DETAIL_LOST_MS = 120000;
-// calls.sh --detail prints no whole input for these: their Input tab shows the summary.
-const NO_WHOLE = new Set(["opencode"]);
 // Whether all is known of a call's whole input (its cache entry c): read, or not there. A tail
 // read that found none settles nothing, as the input can be before the file's last part: one read
 // of the whole file is due (miss "due"), and once it is made there is no second one (false).
@@ -753,21 +768,13 @@ function remember(terminal, pane, key = MAP_KEY, extra = null) {
 
 // ---- finding the session ----------------------------------------------------------------
 
-// at: where the session is, { on, home } for another machine (its name and home there), or
-// null for this computer. A test pane's claudeHome is this computer's, so it is not used there.
-function paths(claudeHome, at = null) {
-  const P = claudePaths(at?.home ?? home(), at ? null : claudeHome);
-  P.show = (p) => p.replace(P.root, claudeHome ? "claude-home" : "~/.claude");
-  return P;
-}
-
 // The mod's scripts' texts, read once from its own folder, and their hash (remote.js coreHash), which
 // names the folder they are kept in on another machine. null while one cannot be read.
 // Each file is hashed as its own read brings it, one after another: Herdr ends work that runs
 // too long without a break, and all of them in one go came to that on a busy computer, where the
 // pane then said "Reading" for good. Panes that ask at once share one read.
 let coreTexts = null;
-let coreRun = sharedRun(10000);
+const coreRun = sharedRun(10000);
 async function readCore() {
   return coreTexts ?? coreRun(async () => {
     const by = new Map();
@@ -796,12 +803,15 @@ async function readCore() {
 // keep: the machine is not forgotten then (rpcOn): a dropped link says nothing of what is there.
 async function shOn(at, name, args, ms = null, tries = 1, keep = false) {
   let r;
+  // A lookup that found no room has its answer.
+  if (at.sign && at.busy) throw busyError(at.busy);
   for (const t0 = Date.now(); !r; tries--) {
     if (!at.lost) at.sign?.();
-    const ask = () => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on));
+    const ask = () => whenFree(() => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)));
     // A lookup's (sign) on another machine is asked a second time beside the first (early.js).
     try { r = await (at.on && at.sign ? askEarly(ask) : ask()); }
     catch (e) {
+      if (noteBusy(at, e)) throw e;
       if (tries > 1 && Date.now() - t0 < AGAIN_SPAN_MS) continue;
       at.lost = true; at.why = errLine(e);
       if (keep) lostBecause(at.on, at.why); else forgetMachine(at.on, at.m);
@@ -818,8 +828,9 @@ function runSh(at, name, args) {
   return at?.on ? shOn(at, name, args) : exec("sh", [SCRIPT(name), ...args]);
 }
 
-async function locate(at, ...args) {
-  const r = await runSh(at, "locate.sh", args).catch(() => null);
+// What a script prints, trimmed, or null when it fails or finds nothing.
+async function scriptOut(at, name, args) {
+  const r = await runSh(at, name, args).catch(() => null);
   return r && r.code === 0 ? r.stdout.trim() : null;
 }
 
@@ -851,6 +862,7 @@ const lostFoot = (r) => {
 // The error of a read whose machine gave no answer: "m1 can't be reached", with lost for the
 // banner (on, why when the last ask said, and how many times the read asked).
 const unreached = (on, tries = null) => Object.assign(new Error(`${on} can't be reached`), { lost: { on, why: lostWhy().get(on) ?? null, tries } });
+const unread = (on, tries) => busyError(lostWhy().get(on)) ?? unreached(on, tries);
 // How long Herdr lets a call that waits on purpose run: its wait, and room for the call itself
 // (Herdr's own 30 s would leave a 25 s wait 5 s to start, answer and come back).
 const waitRoom = (ms) => ms + 30000;
@@ -884,7 +896,7 @@ function forgetMachine(on, m = null) {
 }
 // The question machineOf asks once for the window (onceask.js), and a server's start (startServer).
 const askKey = (on) => `machine ${on ?? ""}`;
-const startKey = (on) => `start ${on ?? ""}`;
+const startKey = (on, hash) => `start ${on ?? ""} ${hash}`;
 // The machines whose scripts a call found missing: their next look writes them all again.
 const rewrite = () => (windowState().rewrite ??= new Set());
 // How long Herdr lets the copy of the scripts to a machine run: half a megabyte where it cannot
@@ -898,7 +910,7 @@ async function askMachine(on, hi = null) {
   let threw = null;
   // Another machine's session server is asked in the same call: a call is a round trip, a second
   // or more on a slow link.
-  const say = () => exec("sh", ["-c", hello, "remote.sh", "hello", core.hash, ...(on ? [JSON.stringify(rpcReq("hello", { hash: core.hash }))] : [])], onOpt(on));
+  const say = () => whenFree(() => exec("sh", ["-c", hello, "remote.sh", "hello", core.hash, ...(on ? [JSON.stringify(rpcReq("hello", { hash: core.hash }))] : [])], onOpt(on)));
   const r = hi ?? await (on ? askEarly(say) : say()).catch((e) => { threw = e; return null; });
   const m = parseHello(r?.code === 0 ? r.stdout : null);
   if (!m) return lostBecause(on, threw ? errLine(threw) : r?.code !== 0 ? `its first command ended with exit ${r?.code}${clean(r?.stderr) ? `: ${clean(r.stderr)}` : ""}` : "its first answer could not be read");
@@ -911,7 +923,7 @@ async function askMachine(on, hi = null) {
   if (!m.hashOk || rewrite().has(on)) {
     said = [];
     // To another machine the scripts go packed, and as they are where they cannot be unpacked.
-    const put = (args) => { askStep(askKey(on), BOOT_MS); return exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; }); };
+    const put = (args) => { askStep(askKey(on), BOOT_MS); return whenFree(() => exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined)).catch((e) => { threw = e; return null; }); };
     const p = on ? await exec("sh", packArgs(core.texts)).catch(() => null) : null;
     const packed = p?.code === 0 ? packedBoot(dir, core.hash, p.stdout) : null;
     let b = packed ? await put(packed) : null;
@@ -944,7 +956,7 @@ async function helloOnce(on, dir, hash) {
   const t0 = Date.now();
   for (let n = 0; n < (on ? CALL_TRIES : 1) && r?.code !== 0 && !SERVER_WHY[r?.code] && Date.now() - t0 < AGAIN_SPAN_MS; n++) {
     askStep(askKey(on), HELLO_MS);
-    const say = () => exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined);
+    const say = () => whenFree(() => exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined));
     r = await (on ? askEarly(say) : say()).catch(() => null);
   }
   return helloSaid(r, hash);
@@ -998,9 +1010,7 @@ async function serverAgain(on) {
   if (!serverDue(on)) return false;
   const m = machines().get(on).m;
   serverOffs().set(on, { n: serverOffs().get(on)?.n ?? 0, at: Date.now() + MACHINE_MS });
-  const core = await readCore();
-  if (!core) return false;
-  const got = await helloServer(on, m.dir, core.hash);
+  const got = await helloServer(on, m.dir, hashOfDir(m.dir));
   if (machines().get(on)?.m !== m) return false;
   Object.assign(m, got);
   return got.server;
@@ -1018,14 +1028,14 @@ const SERVER_START_FAR_MS = 10000;
 // the name is taken. One that has just ended stays listed a moment longer: once the list drops
 // it, the server is started. Gives what the ask gave ({ h }) once one answers, within SERVER_START_MS (on another
 // machine SERVER_START_FAR_MS: each hello crosses the network); false when the start fails or
-// nothing answers in time. One start per machine at a time in a window. A Herdr
+// nothing answers in time. One start per machine and version at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
 // could not run at all ends at once, so a short sleep on this computer paces those: without it a
 // dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on
 // this computer).
 function startServer(on, dir, hash, ask = helloOnce) {
   askStep(askKey(on));
-  return askOnce(startKey(on), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)) ?? (on ? null : windowState().ws?.owner?.mem ?? null), lost: false });
+  return askOnce(startKey(on, hash), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)) ?? (on ? null : windowState().ws?.owner?.mem ?? null), lost: false });
 }
 // On this computer only the window's link asks for a server, so a start ends, with no terminal run,
 // once the window has none (the switch turned off). One opened meanwhile joins it.
@@ -1040,7 +1050,7 @@ async function startServerNow(on, dir, hash, ask) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
     }
-    askStep(startKey(on));
+    askStep(startKey(on, hash));
     const h = await ask(on, dir, hash);
     if (h.h || (h.why !== "no answer" && h.code !== 7)) return h.h ? h : false;
     if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
@@ -1096,8 +1106,7 @@ async function rpcOn(on, op, fields, owner = null, ms = null) {
   let r = await send();
   // No server running there any more (its idle time ran out, or its terminal was ended): one
   // is started again as a terminal and the request sent once more.
-  const hash = r?.code === 7 && at.m?.server ? (await readCore())?.hash : null;
-  if (hash && (await startServer(on, at.dir, hash))) r = await send();
+  if (r?.code === 7 && at.m?.server && (await startServer(on, at.dir, hashOfDir(at.dir)))) r = await send();
   let j = lineOf(r);
   if (!j && !SERVER_WHY[r?.code] && r?.code !== 127) j = lineOf((r = await send()));
   if (!j) {
@@ -1124,13 +1133,16 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // One call does it when the server runs (localsrv.js WS_FIRST): the hello the link then says over
 // the socket shows the server and its version, and a server that does not outlive the call that
 // started it closes the socket. The same call says hello where that is no answer, so scripts not
-// in place, or a Node that cannot run the server, cost no call more.
+// in place, or a Node that cannot run the server, cost only the short look before it (sameArgs).
 // With the window's link let go meanwhile (the switch turned off), no scripts are written here
 // and no server is started (startServerNow). w: the window this began in, so what is still out
 // when that one is gone does nothing for the next (the tests' windows follow each other).
 async function localWsInfo() {
   const w = windowState();
   forgetMachine(null);
+  const same = coreTexts || rewrite().has(null) ? null : sameSaid(await exec("sh", sameArgs(`${appHome()}/mods/${MOD}`)).catch(() => null));
+  if (same?.info || !w.ws) return same?.info ?? null;
+  if (same) return (await startServer(null, same.dir, same.hash, wsOnce)).h ?? null;
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
   if (!hello || !w.ws) return null;
@@ -1179,8 +1191,12 @@ function serverAddr(file) {
 async function machineOf(on, said = null, owner = null) {
   const map = machines();
   const was = map.get(on);
-  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) return was.m ?? was.ask;
-  const ask = askOnce(askKey(on), () => askMachine(on, said), { owner });
+  const askNow = () => askOnce(askKey(on), () => askMachine(on, said), { owner });
+  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) {
+    if (was.due != null) askBeside(on, was, readCore, askNow).catch(() => null);
+    return was.m ?? was.ask;
+  }
+  const ask = askNow();
   map.set(on, { ask, at: Date.now() });
   const m = await ask;
   const rec = map.get(on);
@@ -1188,36 +1204,8 @@ async function machineOf(on, said = null, owner = null) {
   return m;
 }
 
-async function listFolder(at, dir) {
-  const out = await locate(at, "list", dir);
-  return (out ?? "").split("\n").filter(Boolean).map((l) => {
-    const [mtime, size, ...rest] = l.split(" ");
-    return { mtime: Number(mtime) * 1000, size: Number(size), path: rest.join(" ") };
-  });
-}
-
-// A Codex session file's first line never changes: its folder, start and origin, by fileKey.
-const codexMeta = new Map();
-
-// The last write of each file, in ms, by path (locate.sh mtimes).
-async function listMtimes(at, files) {
-  const out = await locate(at, "mtimes", ...files);
-  const m = new Map();
-  for (const l of (out ?? "").split("\n")) {
-    const at = l.indexOf(" ");
-    if (at > 0) m.set(l.slice(at + 1), Number(l.slice(0, at)) * 1000);
-  }
-  return m;
-}
-
-async function heldIds(at, root, pid) {
-  const out = await locate(at, "held", root, String(pid ?? ""));
-  return new Set((out ?? "").split("\n").filter(Boolean));
-}
-
-// Terminal -> transcript, in this order:
-// foreground pid -> <claude home>/sessions/<pid>.json, then --resume/--session-id in argv,
-// then the transcripts for the folder (a guess, with up to five to choose from).
+// Terminal -> transcript: what Herdr says of the terminal here, and the lookup from that in
+// core/locate.js, which the session server's op locate runs too.
 // A terminal on another machine ("m1/t4") is looked up the same way on that machine, and what
 // is found carries its name (on).
 async function resolve(address, claudeHome, current = null, shown = null, left = null, owner = null, sign = null) {
@@ -1228,7 +1216,7 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   // each is a round trip.
   const get = askEarly(() => hc(["get", address, "--json"])).then((r) => r, (e) => ({ threw: e }));
   const m = await machineOf(on, null, owner);
-  if (!m) return { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
+  if (!m) return noRoom(on, lostWhy().get(on)) ?? { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
   // sign: told as each step begins, until one is lost, so a slow lookup is not taken for a lost one.
@@ -1239,6 +1227,7 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   if (why != null) return { kind: "remote", on, unreachable: true, why };
   const r = await resolveOn(at, address, claudeHome, current, shown, left);
   if (at.lost) return { kind: "remote", on, unreachable: true, why: at.why ?? null };
+  if (at.busy) return noRoom(on, at.busy);
   // A machine that does not get to answer for its terminals: Herdr tells of the terminal and not of
   // the program in it (no foreground, exit 0). What the lookup makes of that is looked at again (the
   // 5 s timer), and a pane that shows a session stays as it was (adopt).
@@ -1265,8 +1254,6 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   const term = terminals().find((t) => t.address === address);
   if (!term) return { kind: "gone" };
   const pane = panes().find((p) => p.terminal === address);
-  const P = paths(claudeHome, at);
-  const tried = {};
   let info = {};
   try { info = JSON.parse((await (at?.get ?? hc(["get", address, "--json"]))).stdout); } catch { /* keep going */ }
   const fg = info.foreground ?? {};
@@ -1290,270 +1277,40 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   const cwds = [...new Set([fg.cwd, pane?.cwd, term.cwd, info.cwd].filter(Boolean)
     .flatMap((c) => [c, c.replace(/^\/private(?=\/(tmp|var|etc)\/)/, "")]))];
   const harness = harnessOf(fg, pane);
-  if (harness === "codex") return resolveCodex(at, { argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "pi") return resolvePi(at, { argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "cursor") return resolveCursor(at, { argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "opencode") return resolveOpenCode(at, { argv, pid, cwd, cwds, cmd, title: info.title ?? pane?.title ?? term.title }, current);
-  if (harness === "antigravity") return resolveAntigravity(at, { argv, pid, cwd, cmd });
-  const who = { claude, live, pid, cwd };
-  tried.program = { what: "Program in pane", detail: `${claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?"}${pid ? ` · pid ${pid}` : ""}`, ok: claude };
-  const fromArgv = argvSession(argv);
-  tried.argv = {
-    what: "Session id in arguments", ok: Boolean(fromArgv),
-    detail: fromArgv ? fromArgv.slice(0, 8) : argv.includes("--fork-session") ? "--fork-session writes a new id" : "no --resume or --session-id",
+  const other = harness && harness !== "claude";
+  const q = {
+    harness: other ? harness : live ? "claude" : null,
+    argv, pid, cwd, cwds, current, shown, left, title: info.title ?? pane?.title ?? term.title,
   };
-  let id = null;
-  let via = null;
-  let told = null;
-  if (live && pid) {
-    const path = P.record(pid);
+  // A test pane's claudeHome is not the home this computer's server reads.
+  const on = at?.on ?? null;
+  const rev = claudeHome && !on ? 0 : serverRev(on, "locate");
+  const send = (f, timeout) => (on ? whenFree(() => exec("sh", [`${at.dir}/core/rpc.sh`, JSON.stringify(rpcReq("locate", f))], { on, timeout })) : rpcOn(null, "locate", f));
+  const r = (await askLocate(at, rev, q, send)) ?? (await findSession(lookupOn(at, claudeHome), q));
+  const what = other ? cmd : claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?";
+  const first = { what: "Program in pane", detail: `${what}${pid ? ` · pid ${pid}` : ""}`, ok: Boolean(other || claude) };
+  // A step that ends in a time is worded here, in this computer's clock.
+  const tried = r.tried.map(({ at: ts, ...step }) => (ts == null ? step : { ...step, detail: `${step.detail}${when(ts)}` }));
+  return { ...r, ...(other ? { harness, claude: false, live: true } : { claude, live }), pid, cwd, tried: [first, ...tried] };
+}
+
+// What the lookup (core/locate.js, io) runs and reads, here or on the machine at names. claudeHome
+// is this computer's (a test pane sets it), so it is not used on another.
+function lookupOn(at, claudeHome = null) {
+  const where = at?.home ?? home();
+  return {
+    script: (name, args) => scriptOut(at, name, args),
     // A read there that cannot run marks the lookup lost (a missing file is null, not a failure).
-    // There, its record, its transcript and that one's copy come in one call.
-    if (at) told = sessionLines(await runSh(at, "locate.sh", ["session", P.root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null));
-    if (at && !told && !at.lost) at.sign?.();
-    const text = told ? told.text : at?.lost ? null : await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
-    id = recordSession(text);
-    tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
-    if (id) via = "record";
-  } else {
-    tried.record = { what: "Live session record", detail: "no claude process to look up", ok: false };
-  }
-  if (!id && fromArgv) { id = fromArgv; via = "argv"; }
-  // claude attach <id|name>: a background session (claude --bg), whose own record names it.
-  const attach = claudeAttach(argv);
-  if (!id && attach && cmd === "claude") {
-    const sid = await locate(at, "claude-bg", P.sessions, attach);
-    tried.attach = { what: "Background session it attached to", detail: sid ? sid.slice(0, 8) : `no claude --bg session ${attach}`, ok: Boolean(sid) };
-    if (sid) { id = sid; via = "attach"; }
-  }
-  const order = () => ["program", "argv", "record", "attach", "copy", "file", "newest"].map((k) => tried[k]).filter(Boolean);
-  if (id) {
-    if (told?.id !== id) told = null;
-    let file = told ? told.file : await locate(at, "find", P.root, id);
-    if (file) {
-      // Claude Code went on in a copy of the conversation under a new id (after a login to
-      // another account), and its record can still name the id it left: the newest copy
-      // written after that file, unless another live claude records it (issue 540).
-      const copy = told ? told.copy : await locate(at, "copy", P.root, file, String(pid ?? ""));
-      const recorded = id;
-      if (copy) {
-        tried.copy = { what: "Copy Claude Code went on in", detail: `${idOf(copy).slice(0, 8)} · the session record still names ${id.slice(0, 8)}`, ok: true };
-        id = idOf(copy);
-        file = copy;
-      }
-      // Another file than the one shown that went on from its end is its copy (copyOf): it takes
-      // that session's place in the pane (adopt), where a /clear's new session follows it.
-      const back = Boolean(shown && current && left && left === file && shown !== file);
-      const moved = back || (shown && current && shown !== file && (await locate(at, "same-start", shown, file)));
-      if (moved && !copy) tried.copy = back ? { what: "Session Claude Code went back to", detail: `${id.slice(0, 8)} · the pane left it for its copy`, ok: true } : { what: "Copy Claude Code went on in", detail: `${id.slice(0, 8)} · the session record names it`, ok: true };
-      // copied: which of the two the lookup saw, for the debug report ("left": the record
-      // still names the session Claude Code left; "named": it names the copy; "back": it names
-      // the session the pane had left for a copy).
-      return { kind: "found", id, file, via, ...who, guess: false, ...(moved ? { copyOf: current } : {}), ...(copy ? { copied: "left", leftId: recorded } : back ? { copied: "back" } : moved ? { copied: "named" } : {}), tried: order() };
-    }
-    tried.file = { what: "Transcript for that id", detail: `${id.slice(0, 8)}….jsonl not written yet`, ok: false };
-    // A fresh claude writes its transcript with the first prompt.
-    if (live) return { kind: "pending", id, via, ...who, tried: order(), watch: P.projects };
-  }
-  let choices = [];
-  if (cwd) {
-    let dir = null;
-    for (const c of cwds) if (!dir) dir = await locate(at, "folder", P.projects, slug(c));
-    for (const c of cwds) if (!dir) dir = await locate(at, "folder", P.projects, slug(c), JSON.stringify(c).slice(1, -1));
-    const files = dir ? await listFolder(at, dir) : [];
-    choices = candidates(files, files.length ? await heldIds(at, P.root, pid) : new Set(), 5);
-    tried.newest = {
-      what: "Newest transcript in project folder", ok: choices.length === 1,
-      detail: !choices.length ? `none for ${tilde(cwd)}`
-        : choices.length === 1 ? `${idOf(choices[0].path).slice(0, 8)} · modified ${when(choices[0].mtime)}`
-          : `${choices.length} candidates in ${tilde(cwd)}, too close to call`,
-    };
-    if (choices.length && live)
-      return { kind: "found", id: idOf(choices[0].path), file: choices[0].path, via: "cwd", ...who, guess: true, choices, tried: order() };
-  } else {
-    tried.newest = { what: "Newest transcript in project folder", detail: "the terminal reports no folder", ok: false };
-  }
-  return { kind: "none", ...who, tried: order(), choices };
-}
-
-// A Codex process keeps its session file open, which names it exactly (codex --no-daemon).
-// Plain codex runs the session in Codex's app-server daemon, which holds the file instead
-// (pickCodexDaemon). Codex writes no file until the first prompt, so a process with none is
-// waiting for one.
-async function resolveCodex(at, { argv, pid, cwd, cwds, cmd }, current) {
-  const who = { harness: "codex", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const open = pid ? await locate(at, "codex-open", String(pid)) : null;
-  const openStep = { what: "Session file the process has open", detail: open ? idOf(open).slice(0, 8) : "none", ok: Boolean(open) };
-  if (open) return { kind: "found", id: idOf(open), file: open, via: "open file", ...who, guess: false, tried: [program, openStep] };
-  const named = codexArgvSession(argv);
-  if (named) {
-    const file = await locate(at, "codex-find", named);
-    if (file) return { kind: "found", id: named, file, via: "argv", ...who, guess: false, tried: [program, openStep] };
-  }
-  // The files Codex's app servers hold; each one's first line is read once (codexMeta).
-  const paths = ((await locate(at, "codex-held")) ?? "").split("\n").filter(Boolean);
-  const metaKey = (p) => fileKey(at?.on, p);
-  const fresh = paths.filter((p) => !codexMeta.has(metaKey(p)));
-  if (fresh.length) {
-    for (const l of ((await locate(at, "codex-meta", ...fresh)) ?? "").split("\n")) {
-      try { const m = JSON.parse(l); codexMeta.set(metaKey(m.path), m); } catch { /* not a line */ }
-    }
-    if (codexMeta.size > 500) for (const k of [...codexMeta.keys()].slice(0, 250)) codexMeta.delete(k);
-  }
-  const mtimes = paths.length ? await listMtimes(at, paths) : new Map();
-  const held = paths.map((p) => codexMeta.get(metaKey(p))).filter(Boolean).map((m) => ({ ...m, mtime: mtimes.get(m.path) ?? m.mtime }));
-  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
-  const where = cwds ?? [cwd].filter(Boolean);
-  const resumed = (argv ?? []).includes("resume");
-  const near = held.some((f) => where.includes(f.cwd));
-  const peers = near && pid && cwd ? Number(await locate(at, "codex-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed });
-  const daemonStep = {
-    what: "Session file the Codex daemon has open",
-    detail: !pick.file ? "none yet" : `${idOf(pick.file).slice(0, 8)}${pick.choices.length ? ` · ${pick.choices.length} in this folder` : ""}${peers ? ` · ${plural(peers + 1, "Codex terminal")} here` : ""}`,
-    ok: Boolean(pick.file),
+    // Once lost, none is tried: its answer would be as long in coming.
+    read: async (path) => {
+      if (at?.lost || at?.busy) return null;
+      at?.sign?.();
+      return (at ? whenFree(() => readTextFile(path, { on: at.on })) : readTextFile(path)).catch((e) => { if (at && !noteBusy(at, e)) { at.lost = true; at.why = errLine(e); } return null; });
+    },
+    // On another machine a process's record and the two lookups after it come in one call.
+    session: at ? (root, pid) => runSh(at, "locate.sh", ["session", root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null) : null,
+    home: where, claude: claudePaths(where, at ? null : claudeHome), key: (p) => fileKey(at?.on, p), tilde,
   };
-  const tried = [program, openStep, daemonStep];
-  const choices = pick.choices.map((x) => ({ mtime: x.mtime, size: null, path: x.path }));
-  if (pick.file) return { kind: "found", id: idOf(pick.file), file: pick.file, via: "daemon", ...who, guess: pick.guess, choices, tried };
-  const watch = await locate(at, "codex-dir");
-  return { kind: "pending", id: null, via: null, ...who, tried, watch };
-}
-
-// OpenCode records no process for a session, so the terminal title, its folder and its start time
-// decide (pickOpenCode).
-async function resolveOpenCode(at, { argv, pid, cwd, cwds, cmd, title }, current) {
-  const who = { harness: "opencode", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const script = async (...args) => {
-    const r = await runSh(at, "core/opencode.sh", args).catch(() => null);
-    return r && r.code === 0 ? r.stdout.trim() : null;
-  };
-  const db = await script("db");
-  if (!db) return { kind: "none", ...who, tried: [program, { what: "OpenCode's database", detail: "not found", ok: false }], choices: [] };
-  // opencode attach <url>: the sessions are the server's, under --dir or the server's folder.
-  const attach = opencodeAttach(argv);
-  const tried = [program];
-  if (attach) {
-    const dir = attach.dir ?? (attach.local ? await script("server-dir", String(attach.port)) : null);
-    tried.push({ what: "Folder of the OpenCode server", detail: dir ? tilde(dir) : attach.local ? "server not found" : `${attach.url} is on another machine`, ok: Boolean(dir) });
-    if (dir) cwds = [dir, dir.replace(/^\/private(?=\/(tmp|var|etc)\/)/, ""), ...cwds];
-  }
-  const lines = (await script("sessions", db, ...cwds)) ?? "";
-  const list = lines.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await script("peers", String(pid), cwd)) || 0 : 0;
-  const file = (id) => `${db}#${id}`;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, opencodeArgv(argv), current, title);
-  const step = {
-    what: "Sessions in this folder since the process started",
-    detail: !pick.id ? "none yet" : `${pick.id.slice(0, 12)}${peers ? ` · ${plural(peers + 1, "OpenCode terminal")} here` : ""}`,
-    ok: Boolean(pick.id),
-  };
-  const choices = pick.choices.map((x) => ({ mtime: x.updated, size: null, path: file(x.id), label: openCodeLabel(x) }));
-  tried.push(step);
-  if (!pick.id) return { kind: "pending", id: null, via: null, ...who, tried, watch: dirname(db), choices };
-  return { kind: "found", id: pick.id, file: file(pick.id), via: pick.via, ...who, guess: pick.guess, choices, tried };
-}
-
-// Pi keeps no session file open and records no process, so its sessions folder for the working
-// directory, the process's start time and the command line decide, as for OpenCode
-// (pickOpenCode). Pi writes only the session it is on, so a file's last write is when its last
-// turn ran.
-async function resolvePi(at, { argv, pid, cwd, cwds, cmd }, current) {
-  const who = { harness: "pi", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const root = (await locate(at, "pi-dir")) ?? `${at?.home ?? home()}/.pi/agent/sessions`;
-  const named = piArgv(argv);
-  // --session <path>: that file. One not written yet reads as missing until it is.
-  if (named.path)
-    return { kind: "found", id: named.id, file: named.path, via: "argv", ...who, guess: false, tried: [program] };
-  let dir = null;
-  let files = [];
-  for (const c of cwds) {
-    if (files.length) break;
-    dir = piFolder(root, c);
-    files = (await listFolder(at, dir)).filter((f) => harnessOfFile(f.path) === "pi");
-  }
-  const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: piStartMs(f.path) ?? f.mtime, updated: f.mtime, busy: f.mtime }));
-  const byId = named.id ? list.find((x) => x.id === named.id || x.id.startsWith(named.id)) : null;
-  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await locate(at, "pi-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: byId?.id ?? null, cont: named.cont }, current, null);
-  const step = {
-    what: "Sessions in this folder since the process started",
-    detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Pi terminal")} here` : ""}`,
-    ok: Boolean(pick.id),
-  };
-  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate(at, "pi-label", x.path)) || null })));
-  const found = pick.id && list.find((x) => x.id === pick.id);
-  // A fresh Pi writes its file with the first reply; the folder may not exist before then.
-  if (!found) return { kind: "pending", id: null, via: null, ...who, tried: [program, step], watch: files.length ? dir : root, choices };
-  return { kind: "found", id: found.id, file: found.path, via: pick.via, ...who, guess: pick.guess, choices, tried: [program, step] };
-}
-
-// A Cursor process keeps its chat's store open, and the store's path names the chat id; its
-// transcript is written with the first reply, under Cursor's data folder (cursorRoots). Without that, --resume <id>,
-// else the folder's newest transcript since the process started, as for Pi.
-async function resolveCursor(at, { argv, pid, cwd, cwds, cmd }, current) {
-  const who = { harness: "cursor", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const store = pid ? cursorStore(await locate(at, "cursor-open", String(pid))) : null;
-  const openStep = { what: "Chat the process has open", detail: store ? store.id.slice(0, 8) : "none", ok: Boolean(store) };
-  // The transcripts' folder first: a newer Cursor keeps the store elsewhere (cursorRoots).
-  const roots = cursorRoots((await locate(at, "cursor-dir")) ?? `${at?.home ?? home()}/.cursor`, store);
-  const data = roots[0];
-  const named = cursorArgv(argv);
-  const id = store?.id ?? named.id;
-  if (id) {
-    let file = null;
-    for (const r of roots) if (!file) file = await locate(at, "cursor-find", r, id);
-    const via = store ? "open file" : "argv";
-    if (file) return { kind: "found", id, file, via, ...who, guess: false, tried: [program, openStep] };
-    if (store) return { kind: "pending", id, via, ...who, tried: [program, openStep], watch: `${data}/projects` };
-  }
-  let dir = null;
-  let files = [];
-  for (const c of cwds) {
-    if (files.length) break;
-    dir = cursorFolder(data, c);
-    const out = await locate(at, "cursor-list", dir);
-    files = (out ?? "").split("\n").filter(Boolean).map((l) => {
-      const [mtime, size, ...rest] = l.split(" ");
-      return { mtime: Number(mtime) * 1000, size: Number(size), path: rest.join(" ") };
-    });
-  }
-  const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: f.mtime, updated: f.mtime, busy: f.mtime }));
-  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await locate(at, "cursor-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: null, cont: named.cont }, current, null);
-  const step = {
-    what: "Chats in this folder since the process started",
-    detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Cursor terminal")} here` : ""}`,
-    ok: Boolean(pick.id),
-  };
-  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate(at, "cursor-label", x.path)) || null })));
-  const found = pick.id && list.find((x) => x.id === pick.id);
-  if (!found) return { kind: "pending", id: null, via: null, ...who, tried: [program, openStep, step], watch: files.length ? dir : `${data}/projects`, choices };
-  return { kind: "found", id: found.id, file: found.path, via: pick.via, ...who, guess: pick.guess, choices, tried: [program, openStep, step] };
-}
-
-// An agy process keeps its conversation's folder open (<data>/brain/<id>), which names it
-// exactly; its transcript is written with the first prompt. Else --conversation <id>.
-async function resolveAntigravity(at, { argv, pid, cwd, cmd }) {
-  const who = { harness: "antigravity", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const brain = pid ? agyBrain(await locate(at, "agy-open", String(pid))) : null;
-  const openStep = { what: "Conversation the process has open", detail: brain ? brain.id.slice(0, 8) : "none yet", ok: Boolean(brain) };
-  const data = brain?.data ?? (await locate(at, "agy-dir")) ?? `${at?.home ?? home()}/.gemini/antigravity-cli`;
-  const id = brain?.id ?? agyArgv(argv).id;
-  if (!id) return { kind: "pending", id: null, via: null, ...who, tried: [program, openStep], watch: `${data}/brain` };
-  const file = agyFile(data, id);
-  const via = brain ? "open file" : "argv";
-  const written = (await listFolder(at, dirname(file))).some((f) => f.path.endsWith("/transcript_full.jsonl"));
-  if (!written) return { kind: "pending", id, via, ...who, tried: [program, openStep], watch: `${data}/brain` };
-  return { kind: "found", id, file, via, ...who, guess: false, tried: [program, openStep] };
 }
 
 // What a session's file takes to read one chunk.
@@ -1646,7 +1403,7 @@ function readChunk(s, offset, chunk) {
 // folder came from; throws when the machine can't be reached or has no scripts in place.
 async function atOf(on) {
   const m = await machineOf(on);
-  if (!m?.ready) throw unreached(on);
+  if (!m?.ready) throw unread(on);
   return { on, home: m.home, dir: m.dir, m };
 }
 async function readOn(s, offset, chunk) {
@@ -1999,10 +1756,12 @@ export default class Threads extends View {
     // still runs (budget.js stopped).
     this.mem.clock = cx.timer.every(1000, (cx) => hostScope(() => {
       if (this.forgotten) return;
+      this.ownCx = cx; // a timer's cx redraws its own pane, wherever it is used
       // This copy is alive; the copies a reload replaced let go (budget.js sweepGhosts), unless
-      // this timer itself was held up (a sleep). A read of the scripts that one of them began
-      // ended with it: the next to need them begins its own.
-      if (this.mem) { const at = Date.now(); if ((this.lastTick == null || at - this.lastTick <= TICK_GAP) && sweepGhosts(this.mem, at)) coreRun = sharedRun(10000); this.mem.beat = at; pruneWindow(); }
+      // this timer itself was held up (a sleep). A read of the scripts that one of them began, or a
+      // pane that closed, ended with it: it is made again.
+      if (this.mem) { const at = Date.now(); if ((this.lastTick == null || at - this.lastTick <= TICK_GAP) && sweepGhosts(this.mem, at)) coreRun.left = true; this.mem.beat = at; pruneWindow(); }
+      if (coreRun.left) coreRun.again();
       this.watchRead(cx);
       this.lookWatch(cx);
       this.wsTend(cx);
@@ -2072,6 +1831,7 @@ export default class Threads extends View {
     this.detailTick(cx);
     this.thinkTick(cx);
     this.stepsTick(cx);
+    this.schemaTick(cx);
     return asked;
   }
   // A draw Herdr stopped is asked for again, in the render or, after it, in the list's rows. From
@@ -2091,7 +1851,7 @@ export default class Threads extends View {
   // stopped draw, or a Trajectory detail still settling or being read.
   fastBusy() {
     if (this.renderOpen || this.listOpen || this.scrollSeenAt || this.stickyDue || this.shareDue) return true;
-    if (this.thinkBusy() || this.stepsBusy()) return true;
+    if (this.thinkBusy() || this.stepsBusy() || this.schemaBusy()) return true;
     const w = this.traj ? this.dwant : null;
     if (!w) return false;
     if (now() - w.at < DETAIL_SETTLE_MS + FAST_MS) return true;
@@ -2404,6 +2164,7 @@ export default class Threads extends View {
   // failed keeps running this code: it draws a note (render) and its timers do nothing.
   forget() {
     if (this.forgotten) return;
+    coreRun.left = true;
     // The sessions first: they are what the memory is, whatever the calls below do. One another
     // pane still holds stays whole for it (leaveWindow lets go of this pane's hold; the last
     // holder empties it).
@@ -2871,17 +2632,32 @@ export default class Threads extends View {
   // The pins key: "claude:<id>" here, "<machine>|claude:<id>" for a session on another machine.
   sessionKey(s) { return sessionKeyOn(s.on, harnessOfFile(s.file), s.id); }
 
+  pinsIn(s) { return this.pinStore.sessions[this.sessionKey(s)]?.pins ?? []; }
+  // Gives a pin the number of its turn. A session shown by its tail does not know its turns'
+  // numbers: the pin keeps the one it has. One made then has none (togglePin) until it is known:
+  // every pane fills it in for itself, and the pane that made the pin saves it, at its next 1 s
+  // tick (savePins).
+  numberPin(s, pin, turn) {
+    if (s.endTail) return;
+    const n = turn.n + droppedOf(s);
+    const k = this.sessionKey(s);
+    if (pin.n == null && this.pinNums.has(`${k} ${pin.id}`)) {
+      this.pinNums.set(`${k} ${pin.id}`, { k, id: pin.id, n });
+      this.pinDueAt ??= Date.now();
+    }
+    pin.n = n;
+  }
   // The pins of every session in the pane, oldest turn first: { pin, s, si, turn, key, state }.
   // Their place in this order is their number (1 to 7) and digit key.
   pinnedAll() {
     // No terminal status in the key: whether a pin's turn is live does not depend on it
     // (isLive), and reading it here, once per row drawn, read Herdr's panes thousands of
     // times a draw in a long session.
-    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}.${pinsComing(this, s) ? 1 : 0}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
+    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}.${pinsComing(this, s) ? 1 : 0}.${pinSeen(s)}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
     if (this.pinMemoKey === memoKey) return this.pinMemo;
     const out = [];
     this.sessions.forEach((s, si) => {
-      const pins = this.pinStore.sessions[this.sessionKey(s)]?.pins ?? [];
+      const pins = this.pinsIn(s);
       if (!pins.length) return;
       const ids = turnIds(s.turns, pins.map((p) => p.id), idsBefore(s));
       // A session the memory guard cut (budget.js trim): its turns are numbered from 1 in the
@@ -2890,6 +2666,10 @@ export default class Threads extends View {
       const dropped = droppedOf(s);
       for (const pin of pins) {
         let turn = ids.get(pin.id) ?? null;
+        // One held beside the run is in no list of a Chat's: only the Pinned pane shows it. Its
+        // number is known all the same.
+        if (turn && turn.n < 1 && !this.pinnedPane) { this.numberPin(s, pin, turn); turn = null; }
+        const had = turn ? null : pinHad(s, pin);
         // A pin brought to a copy (carryPins) whose prompts were given new times: the turn of
         // the pin's number with the same prompt is its turn, and the pin takes its id. Not in a
         // tail (s.endTail), whose turns' numbers are not known.
@@ -2906,18 +2686,7 @@ export default class Threads extends View {
           }
         }
         const key = turn ? `${si}:${turn.n}` : null;
-        // A session shown by its tail does not know its turns' numbers: the pin keeps the one it
-        // has. One made then has none (togglePin) until it is known: every pane fills it in for
-        // itself, and the pane that made the pin saves it, at its next 1 s tick (savePins).
-        if (turn && !s.endTail) {
-          const n = turn.n + dropped;
-          const k = this.sessionKey(s);
-          if (pin.n == null && this.pinNums.has(`${k} ${pin.id}`)) {
-            this.pinNums.set(`${k} ${pin.id}`, { k, id: pin.id, n });
-            this.pinDueAt ??= Date.now();
-          }
-          pin.n = n;
-        }
+        if (turn) this.numberPin(s, pin, turn);
         const live = turn ? this.isLive(s, si, placeOf(s.turns, turn.n)) : false;
         // An open, selected turn is being read, so nothing in it is new.
         if (turn && !live && key === this.sel && this.open.has(key)) {
@@ -2926,7 +2695,7 @@ export default class Threads extends View {
         }
         // A session shown by its tail (endwin.js) is not read yet, nor one whose turns before are on
         // their way to this Pinned pane: a pin before the turns held is not gone.
-        out.push({ pin, s, si, turn, key, state: pinState({ turn, loaded: s.loaded && !s.endTail && !pinsComing(this, s), live, seen: pin.seen, n: pin.n, dropped }) });
+        out.push({ pin, s, si, turn, key, state: had === false && this.pinnedPane ? "gone" : pinState({ turn, loaded: s.loaded && !s.endTail && (had === "big" || !pinsComing(this, s)), live, seen: pin.seen, n: pin.n, dropped }) });
       }
     });
     out.sort(byTime);
@@ -3038,6 +2807,7 @@ export default class Threads extends View {
     const p = this.pinnedList()[i];
     if (!p) return false;
     // Also a pin of a Pinned pane whose turns are on their way already (pinsComing).
+    if (!p.turn && cx && p.state === "loading" && pinGo(this, p.s, p.pin)) { this.olderCheck(cx); return true; }
     if (!p.turn && p.state === "loading" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
     if (!p.turn) {
       // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
@@ -3154,7 +2924,7 @@ export default class Threads extends View {
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const look = () => { this.lookAt = Date.now(); const c = this.taken ? null : this.current(); return resolve(this.terminal, this.claudeHome, c?.id ?? null, c?.file ?? null, c?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); };
+          const look = () => ownTurn(cx, () => !over(), () => { this.lookAt = Date.now(); const c = this.taken ? null : this.current(); return resolve(this.terminal, this.claudeHome, c?.id ?? null, c?.file ?? null, c?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); });
           // The span of the tries is counted from before the first (LOST_SPAN_MS).
           const t0 = Date.now();
           let r = this.pinned ? this.pinnedResult() : await look();
@@ -3194,6 +2964,7 @@ export default class Threads extends View {
   lookWatch(cx) {
     sweepAsks();
     askAgain();
+    askFree(this, cx);
     const { on } = splitAddress(this.terminal ?? "");
     if (!lookLost(this, askKey(on))) return;
     if (on && !this.current()) { this.res = { kind: "remote", on, unreachable: true, why: LOOK_LOST, tries: this.lookStalls }; this.lostSince ??= Date.now(); }
@@ -3338,7 +3109,7 @@ export default class Threads extends View {
     }
     this.res = { ...r, ...this.endState(ended) };
     // A reader who left the newest turn stays where they are through a move to a copy.
-    if (!moved) this.follow = true;
+    if (!moved) { this.follow = true; this.keepPlace = null; }
     if (back && s.loaded) this.followNewest();
     this.known.add(fileKey(r.on, r.file));
     this.watch(dirname(r.file), cx);
@@ -3500,7 +3271,9 @@ export default class Threads extends View {
     // the copy was begun (remark marks s's own turns only). Whoever waits asks live() and compares
     // the rules again after it, with no wait between that and showing the copy.
     const marked = (t, cx) => { const rules = (t.senders = s.senders); return sliced(t.turns, (x) => markTurn(x, rules), cx); };
-    cx.spawn(async (cx) => {
+    cx.spawn(async (its) => {
+      // A push comes in the timer of the pane that opened the link, and its cx then redraws that pane.
+      const cx = this.ownCx ?? its;
       try {
         do {
           this.readAgain = false;
@@ -3528,7 +3301,7 @@ export default class Threads extends View {
           if (s.on && (s.srv ? !serverOn(s.on) : !machines().get(s.on)?.m?.ready)) {
             const m = await this.reach(s.on, cx, live);
             if (!live()) return;
-            if (!m?.ready) throw unreached(s.on, this.reachTries);
+            if (!m?.ready) throw unread(s.on, this.reachTries);
           }
           // Waiting on this computer's link (opened, or connected again on its schedule, about
           // 18 s at most) is a wait like the extractor's, not a stalled read (watchRead).
@@ -3605,7 +3378,7 @@ export default class Threads extends View {
               forgetMachine(s.on);
               const m = await this.reach(s.on, cx, live);
               if (!live()) return;
-              if (!m?.ready) throw unreached(s.on, this.reachTries);
+              if (!m?.ready) throw unread(s.on, this.reachTries);
               // A server that says hello and answers nothing else is none.
               if (m.server && tries >= LOST_TRIES) { Object.assign(m, { server: false, serverWhy: "no answer" }); serverOff(s.on); }
               if (!m.server) break;
@@ -3658,6 +3431,7 @@ export default class Threads extends View {
               this.readWaiting = false;
               beat();
               if (r.code !== 0) throw new Error(`The extractor stopped (exit ${r.code}): ${clean(r.stderr) || "no message"}`);
+              if (sameRead(rd, r.stdout)) { if (this.mem) dropRead(this.mem, gen); break; }
               c = newChunk();
               if (!(await sliced(r.stdout.split("\n"), (line) => parseLine(c, line), cx))) return;
             } catch (e) {
@@ -3670,7 +3444,7 @@ export default class Threads extends View {
                 if (this.mem) dropRead(this.mem, gen);
                 const m = await this.reach(s.on, cx, live);
                 if (!live()) return;
-                if (!m?.ready) throw unreached(s.on, this.reachTries);
+                if (!m?.ready) throw unread(s.on, this.reachTries);
               }
               chunk = Math.max(1 << 20, Math.floor(chunk / 4));
               continue;
@@ -3695,7 +3469,7 @@ export default class Threads extends View {
             rd.size = c.size;
             // More of the file is to come after this chunk: no figure is of the whole session until
             // the read is at its end (endwin.js totalsOf). OpenCode's sizes count turns, and a call
-            // reads OC_WINDOW of them at most. Not for a call that found no whole line.
+            // reads OC_WINDOW of them, or all that wait. Not for a call that found no whole line.
             if (rd === s && c.used > 0 && rd.offset + (harnessOfFile(s.file) === "opencode" ? OC_WINDOW : chunk) < c.size) s.behind = true;
             // From here until the offset moves, rd holds part of this chunk.
             rd.partial = true;
@@ -3719,6 +3493,7 @@ export default class Threads extends View {
             rd.partial = false;
             // The chunk is applied: its output and events go now, before anything waits.
             const { cut, used } = c;
+            keepRead(rd, r.stdout, c.rewind && !used);
             c = null;
             r = null;
             // The chunk's turns measured in slices, then the window's guard (budget.js), still
@@ -3881,15 +3656,6 @@ export default class Threads extends View {
       let last = null;
       let again = false;
       do {
-        // One read at a time in the window (budget.js), held while the call is out.
-        while (this.mem && !takeRead(this.mem, gen)) {
-          this.readWaiting = true;
-          beat();
-          await cx.sleep(READ_TURN_MS);
-          if (!live()) return null;
-        }
-        this.readWaiting = true;
-        if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
         if (!io.of && !this.wsPush) this.catchLate(s, cx, gen, readId);
         // A push this computer's server sent, or the page a follow brought (wsTake), stands for
@@ -3898,7 +3664,10 @@ export default class Threads extends View {
         try {
           r = first ? this.wsTake(s) : null;
           if (!r) {
-            const asked = rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }), this);
+            // The window's read turn is not held while the call is out: the reply waits for it.
+            const place = await this.callTurn(s.on, io, cx);
+            if (!place) return null;
+            const asked = rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }), this).finally(() => dropCall(place));
             r = await (first && s.on && s.cursor ? this.orPushed(s, asked) : asked);
           }
         } catch (e) {
@@ -3908,7 +3677,7 @@ export default class Threads extends View {
           if (e?.code === "cancelled" && !live()) return null;
           if (e?.code !== "bad_cursor" || !next || ++rounds > ROUND_RESTARTS) throw e;
           r = null;
-        } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+        }
         if (!live()) return null;
         // The push held nothing the pane lacks: no page, and nothing asked of the server.
         if (r === SAME) {
@@ -3918,8 +3687,7 @@ export default class Threads extends View {
           return grew;
         }
         if (!r) { again = true; break; }
-        this.readWaiting = false;
-        beat();
+        if (!(await this.readTurn(io, cx))) return null;
         page++;
         // The file was replaced, or the server is another one: it sends every turn again.
         if (r.replaced && page === 1 && s.cursor) {
@@ -3950,10 +3718,11 @@ export default class Threads extends View {
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         let other = false;
         for (const w of r.turns ?? []) {
+          passedBy(s, w.n);
           // A turn before the ones held changed: its rows from the server are asked for again.
           // One held beside the run (core/held.js) is taken as it is now.
           if (w.n <= droppedOf(s)) { feedStale(s, w.n); sumsMoved(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
-          const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
+          const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call, s.on)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
@@ -4108,17 +3877,18 @@ export default class Threads extends View {
   // goes on from its cursor. null: the read stopped. "tail": a tail is shown. true: the page is
   // in. false: the whole pull.
   pullEnd(s, cx, io) { return paneOpen(this, s, capsOn(s.on), () => this.endIo(s, cx, io)); }
-  // What endwin.js needs of this pane for session s. io: a read's (serverPull), which holds the
-  // window's read turn while a request is out; none for a page before, asked outside a read.
+  // What endwin.js needs of this pane for session s. io: a read's (serverPull), whose replies wait
+  // for the window's read turn (heldAsk); none for a page before, asked outside a read.
   endIo(s, cx, io = null) {
     const addr = serverAddr(s.file);
     const live = io?.live ?? (() => !this.forgotten && this.sessions.includes(s));
     const ask = (f) => rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, ...f, wait_ms: SERVER_PULL_MS }), this);
-    const held = io ? (call) => this.heldAsk(io, cx, call) : (call) => call();
+    const held = io ? (call) => this.heldAsk(io, cx, call, s.on) : (call) => call();
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: (f) => held(() => ask(f)),
       big: (n, on = live) => this.serverTurn(s, addr, n, on, held),
+      turn: (f, first) => this.serverTurn(s, { ...addr, ...f }, f.n, live, held, first),
       mark: (t) => markTurn(t, s.senders),
       count: () => this.countRules(s),
       sleep: (ms) => cx.sleep(ms),
@@ -4131,25 +3901,6 @@ export default class Threads extends View {
         this.tellSharers(s);
       },
     };
-  }
-  // One call of a read (a page, or a piece of a large turn), which waits for the window's read
-  // turn and holds it while the call is out (budget.js takeRead), as serverPull's own pages do.
-  // null when the read stopped.
-  async heldAsk({ gen, live, beat }, cx, call) {
-    while (this.mem && !takeRead(this.mem, gen)) {
-      this.readWaiting = true;
-      beat();
-      await cx.sleep(READ_TURN_MS);
-      if (!live()) return null;
-    }
-    this.readWaiting = true;
-    if (this.mem) holdRead(this.mem, gen, Date.now(), true);
-    let r;
-    try { r = await call(); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
-    if (!live()) return null;
-    this.readWaiting = false;
-    beat();
-    return r;
   }
   // Whether this pane wants every turn before the ones held of s, wherever its reader is: it
   // shows its Trajectory, with no rows from the session's server (fedBy). Or it searches, and s
@@ -4299,7 +4050,7 @@ export default class Threads extends View {
   localOn() { return this.serverLocal === true && !localNo(); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // Never when localOn is false: no link is opened, and no server started here.
-  wsUp(cx) { return this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false); }
+  wsUp(cx) { return linkTurn(this, () => this.wsUp(cx)) ?? (this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false)); }
   // The switch turned off: this pane no longer follows through the link, and once no pane
   // does, the window lets it go. Left open, a link with nothing to follow would see the server
   // end after its idle time, and reconnecting would start the server here again, switch off.
@@ -4330,7 +4081,7 @@ export default class Threads extends View {
   // Before that, a link its pane has left, or that will never open, is let go (localsrv.js endLeft).
   wsTend(cx) {
     const w = windowState();
-    endLeft();
+    endLeft(this);
     const link = w.ws;
     if (!link || link.state === "down") return;
     const s = this.current();
@@ -4350,7 +4101,7 @@ export default class Threads extends View {
     this.wsSubbed = s;
     link.subscribe(this, {
       addr: serverAddr(s.file),
-      cursor: () => (this.current() === s ? (s.cursor ?? null) : null),
+      cursor: () => (!this.forgotten && this.current() === s ? (s.cursor ?? null) : null),
       push: (p) => this.wsPushed(s, p, cx),
       // Resting: the subscription is let go at once, and the read waits for the window (wake).
       lost: () => { if (this.wsSubbed === s) this.wsSubbed = null; if (!this.forgotten && !this.resting && this.current() === s && s.srv) { this.read(cx); cx.notify(); } },
@@ -4481,7 +4232,9 @@ export default class Threads extends View {
   // that asked still stands; once it does not (its pane closed, or it was superseded) no further
   // piece is asked for and the answer is null. ask: how each piece is asked for. A read's goes
   // through heldAsk, as its pages do, so one that is slow to come is not a read that stopped.
-  async serverTurn(s, addr, n, live = () => true, ask = (call) => call()) {
+  // first: given each first piece's reply, which of a turn asked for by its id (addr.turn_id) says
+  // what the text is as of, or that there is none.
+  async serverTurn(s, addr, n, live = () => true, ask = (call) => call(), first = null) {
     let json = "";
     let tv = null;
     let restarts = 0;
@@ -4494,7 +4247,7 @@ export default class Threads extends View {
         tv = null;
         continue;
       }
-      if (!json) tv = r.tv ?? null;
+      if (!json) { tv = r.tv ?? null; first?.(r); if (r.n === null) return null; }
       json += r.json ?? "";
       if (json.length >= r.of || !r.json) break;
     }
@@ -4594,6 +4347,7 @@ export default class Threads extends View {
     // The thinking read for a turn of the session is of the old transcript (tabview.js): it
     // goes, shown or not (its entry names its session), and a read still out answers no one.
     if (this.dthink?.of === s) this.thinkAgain();
+    this.schemaForget(s);
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
@@ -4607,6 +4361,8 @@ export default class Threads extends View {
     this.dropAnchor();
     this.stay = null;
     this.stayPad = 0;
+    // A landing's later asks name a turn by the number it had.
+    this.landN = (this.landN ?? 0) + 1;
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
@@ -4642,7 +4398,7 @@ export default class Threads extends View {
     // Turns that came (k below 0) leave the rows of the ones held as they are, but for their numbers.
     // A Chat back from its own Inspector lets them go.
     if (!(k < 0) || !this.traj) this.sweepLedger(s);
-    this.moveKeys((x) => shiftKey(x, si, k, apartOf(s?.turns)));
+    this.moveKeys((x) => shiftKey(x, si, k, apartKeys(this, s)));
   }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
   moveKeys(sh) {
@@ -4732,6 +4488,7 @@ export default class Threads extends View {
     this.tmoved = true;
     this.tfollow = false;
     this.tmoves = (this.tmoves ?? 0) + 1;
+    this.dmore = null;
     this.tback = null;
     this.tend = null;
     this.tatEnd = false;
@@ -4855,7 +4612,7 @@ export default class Threads extends View {
     const gen = (this.watchGen = (this.watchGen ?? 0) + 1);
     cx.spawn(async (cx) => {
       // The folder's real path, then the transcripts in it.
-      const [real, ...names] = ((await locate(null, "names", dir)) ?? "").split("\n");
+      const [real, ...names] = ((await scriptOut(null, "locate.sh", ["names", dir])) ?? "").split("\n");
       // Emptied meanwhile by a reload that failed, which stops no task (forget).
       if (this.forgotten) return;
       // Transcripts already in the folder are other sessions, not a new one of ours.
@@ -5155,9 +4912,8 @@ export default class Threads extends View {
 
   // ---- what is shown ----
 
-  // List items and their heights, rebuilt only when something they show changed.
-  rows() {
-    const status = this.openStatus();
+  // What the rows are of now (key), and its parts: rows() builds them again when it is another one.
+  rowsAsk(status) {
     const P = this.prefs;
     const sess = this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",");
     // What the rows depend on besides the sessions: the open and shown parts of each turn
@@ -5167,7 +4923,7 @@ export default class Threads extends View {
       Math.round(this.width), Boolean(this.res.ended),
       `${P.textSize}.${this.chars()}.${P.promptLines}.${P.replyLines}.${P.truncate ? 1 : 0}.${P.agentTurns ? 1 : 0}.${P.agentRail === true ? 1 : 0}`, this.selecting ?? "",
       this.linksVer, this.sendersVer, this.repoSig(), this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
-      this.view, this.view === "pinned" ? this.pinVer : "", dayKey(Date.now()), this.outlined() ? "outline" : "",
+      this.view, this.view === "pinned" ? `${this.pinVer}.${this.sessions.map(pinSeen)}` : "", dayKey(Date.now()), this.outlined() ? "outline" : "",
       // A server's search result as it is now: the rows it filters are built again when it changes.
       this.srvSearch ? this.sessions.map((s) => this.searchMark(s, this.filterText())).join(",") : "",
       // The line over a session held by its end says what it would now.
@@ -5175,6 +4931,13 @@ export default class Threads extends View {
     ].join("|");
     const rest = `${this.turnSets().map((x) => [...x].join(",")).join("|")}|${this.callVer ?? 0}|${other}`;
     const key = this.openHeld(rest) ?? `${sess}|${rest}`;
+    return { key, rest, other };
+  }
+
+  // List items and their heights, rebuilt only when something they show changed.
+  rows() {
+    const status = this.openStatus();
+    const { key, rest, other } = this.rowsAsk(status);
     // A splice Herdr stopped halfway (spliceRows) is followed by a build of every row, even when
     // the key is back to the rows' own: a card closed again before the next draw.
     if (this.splicing) this.rowsKey = null;
@@ -5187,7 +4950,7 @@ export default class Threads extends View {
       const goesOn = this.rowJob && this.rowJob.began !== this.renders;
       this.buildStep(status, key, rest, other);
       if (goesOn) this.textInView(true);
-    }
+    } else if (this.rowJob && this.renderOpen) this.dropBuild();
     // Only the running turn depends on the selection (one-line row, or the card when
     // selected), and it is always the last item, so moving the selection rebuilds nothing.
     // The running turn's own row: last, or followed by its open steps and its answer so far.
@@ -5412,6 +5175,9 @@ export default class Threads extends View {
     // and their index apart: a splice from there found the turn in no row, and the card never drew.
     // The build of every row can take several draws, so the ones on screen are put right first.
     if (this.splicing) { this.mendSplice(); this.splicing = false; this.rowsKey = null; }
+    // Done this draw, and behind already: the next draw goes on (render). Only while nothing more
+    // came: a key or a read before that draw is to get the rows of now.
+    if (!job && this.behind != null && this.behind === this.renders && this.behindKey === key && this.rowsKey != null && this.baseRows?.length) return;
     if (!job && other != null && this.spliceRows(status, key, rest, other)) return;
     if (job) {
       job.key = key;
@@ -5480,6 +5246,9 @@ export default class Threads extends View {
         // the build began (textInView).
         job.sizes = this.baseSizes.slice(0, f.row);
       }
+      // What the rows are built from. The slice can wait a draw to size them, and what comes
+      // meanwhile is not in them: the build is recorded as of then, so the next one brings it.
+      job.of = { key, vers: this.sessions.map((x) => x.version), lens: this.sessions.map((x) => x.turns.length), open: firstOpen(this.sessions.at(-1)?.turns ?? []) };
       out = this.buildRows(status, job.from, until);
       if (job.from?.before && job.from.dayRow != null && !this.buildInfo.resume) job.sizes[job.from.dayRow] = this.height(out[job.from.dayRow]);
       // The trim's note, kept with new counts (buildRows): sized again, and no longer the same
@@ -5514,9 +5283,11 @@ export default class Threads extends View {
     const res = this.buildInfo.resume;
     if (res) {
       job.from = { ...res, rows: out, railRows: this.buildRail, own: true };
-      job.vers = this.sessions.map((x) => x.version);
-      job.lens = this.sessions.map((x) => x.turns.length);
-      job.open = firstOpen(this.sessions.at(-1)?.turns ?? []);
+      job.vers = job.of.vers;
+      job.lens = job.of.lens;
+      job.open = job.of.open;
+      // Not the key of now: the next slice then asks whether it can go on (jobGoesOn).
+      job.key = job.of.key;
       this.buildsLeft = (this.buildsLeft ?? 0) + 1;
       if (!this.baseRows) { this.baseRows = []; this.baseSizes = []; this.baseIndex = new Map(); this.probeList(); this.fitKey = null; }
       return;
@@ -5544,14 +5315,17 @@ export default class Threads extends View {
     this.baseIndex = job.index;
     this.staleRows = job.stale;
     this.probeList();
-    this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), open: firstOpen(this.sessions.at(-1)?.turns ?? []), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
+    this.rowBuild = { rest, sessions: this.sessions.slice(), lens: job.of.lens, vers: job.of.vers, open: job.of.open, multi: this.buildInfo.multi, marks: this.buildInfo.marks,
       other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0, loaded: this.sessions.every((x) => x.loaded) };
-    this.rowsKey = key;
+    this.rowsKey = job.of.key;
+    this.behind = job.of.key !== key ? this.renders : null;
+    this.behindKey = key;
     this.fitKey = null;
     // The selection is on a turn the list no longer shows: agent turns were hidden, or a
     // hidden agent turn that showed while it was live has finished.
     if (this.reselect || this.selHidden()) this.reselectVisible();
-    this.latestAfterBuild();
+    // Behind: the newest turn can be one that the next build brings.
+    if (this.behind == null) this.latestAfterBuild();
     // The change is noted last: a draw Herdr stopped in the note leaves the rows recorded and
     // the steps above done, and the window's memos, finding no note, count afresh. Noted before
     // the record, a stop there left the rows under no key, and the next build was of every row.
@@ -5650,6 +5424,7 @@ export default class Threads extends View {
     this.otherLeft = 0;
     // Not turns the opening's rows do not hold yet (openHeld): they are shaped when taken in.
     if (!this.opening?.behind) { this.shapeInView(status); this.textInView(); }
+    const hold = fillWaits(this);
     const left = [];
     // Nearest the newest first when following, where the view is. Once this draw's time is
     // spent the rest wait as they are, without a look at each.
@@ -5658,7 +5433,7 @@ export default class Threads extends View {
     const cg = order.length ? this.closedLookNow() : null;
     for (let k = 0; k < order.length; k++) {
       const i = order[k];
-      if ((this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft += order.length - k; for (; k < order.length; k++) left.push(order[k]); break; }
+      if (hold || (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft += order.length - k; for (; k < order.length; k++) left.push(order[k]); break; }
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.turn) continue;
       const sh = this.shape(r.turn);
@@ -6043,7 +5818,10 @@ export default class Threads extends View {
     tc.set(key, e);
     this.cacheNew.push(e);
   }
-  closedSig(key, turn, si, cg) { return `${cg}|${si}|${turn.v}|${this.keptFor().meas.get(key) ?? 0}|${turn.agent ? (this.foldState({ key, turn, si }) ?? "") : ""}`; }
+  // The turn with its answer counts too: the row can show that one's reply (borrowedFrom), and
+  // it can come after the row was made.
+  closedSig(key, turn, si, cg) { return `${cg}|${si}|${turn.v}|${this.answerTurn(turn, si)?.v ?? ""}|${this.keptFor().meas.get(key) ?? 0}|${turn.agent ? (this.foldState({ key, turn, si }) ?? "") : ""}`; }
+  answerTurn(turn, si) { const n = turn.answeredBy ?? turn.answeredIn; return n ? turnBy(this.sessions[si]?.turns, n) : null; }
   // Closed turns' kept rows (closedCached) and how often the probe has changed a measure of
   // each turn's parts since (closedSig), per layout of the parts (sigBase: the width, zoom,
   // font and text size), for the last WIDTHS_KEPT of them, the last used last. A drag back to
@@ -6432,7 +6210,8 @@ export default class Threads extends View {
   detailTick(cx) {
     const w = this.dwant;
     // The pages read of another call, or of one whose detail is gone, are let go.
-    if (this.dpage && (!this.traj || this.dpage.key !== w?.key)) dropPages(this);
+    const d = this.dpage ?? this.djson;
+    if (d && (!this.traj || d.key !== w?.key)) dropPages(this);
     // Back in the Chat (leaveTraj), the want stays, so pruneCalls keeps its entry for the way
     // back, but nothing is read for a detail no one sees.
     if (!this.traj || !w || now() - w.at < DETAIL_SETTLE_MS) return;
@@ -6584,6 +6363,13 @@ export default class Threads extends View {
     return r.stdout;
   }
 
+  // One answer of core/toolschema.sh, run on the session's machine (schemaview.js).
+  async schemaRun(on, args) {
+    const r = on ? await shOn(await atOf(on), "core/toolschema.sh", args) : await exec("sh", [SCRIPT("core/toolschema.sh"), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `toolschema.sh exit ${r.code}`);
+    return r.stdout;
+  }
+
   // ---- the detail's long texts, in pages (pages.js, pagepane.js) ----
   // One page of the wanted call's input or output: its output from the session's server where
   // that pages it (detail, revision 2), else by calls.sh --page on the session's machine. A key
@@ -6700,12 +6486,13 @@ export default class Threads extends View {
 
   // v: the Pinned column beside this pane, from PIN_SPLIT_MIN (480 px) wide; narrower, the
   // switch in this pane, with a toast that says why. In the Pinned pane, v goes back to the
-  // main pane. auto: opened by a pin or by Threads opening with pins, so no switch when there
+  // main pane, or to the terminal once that has closed. auto: opened by a pin or by Threads opening with pins, so no switch when there
   // is no room, and the keyboard stays in this pane.
   openPinned(cx, auto = false) {
     if (this.pinnedPane) {
       const main = this.mainPane();
       if (main) run("pane.focus", { pane: main.pane });
+      else if (!this.dockMoving()) this.focusTerminal(cx);
       return true;
     }
     // An ask past its time ends at the press (splitBusy), before anything below reads it.
@@ -7852,7 +7639,8 @@ export default class Threads extends View {
   autoPinned(cx) {
     if (this.pinnedPane || this.trajPane) {
       // The column goes with its Threads pane: once the main pane has been seen, its closing
-      // closes the column, so opening Threads again brings both back together. A dock
+      // closes the column, so opening Threads again brings both back together; once the
+      // keyboard is on neither side pane (keysAway). A dock
       // move closes the Chat and opens it again, so no side pane closes itself here while one
       // is under way.
       const main = this.mainPane();
@@ -7860,7 +7648,7 @@ export default class Threads extends View {
       // The Inspector opened with no Chat is not that Chat's: it stays when the Chat closes.
       if (this.alone) return;
       if (main) this.mainSeen = true;
-      else if (this.mainSeen && !this.closing) {
+      else if (this.mainSeen && !this.closing && keysAway(this)) {
         const me = this.me();
         if (me) { this.closing = true; run("pane.close", { pane: me.pane }); }
       }
@@ -8002,7 +7790,7 @@ export default class Threads extends View {
     const cost = this.shapeCost(turn, text);
     if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return e?.memo ?? this.blankShape(); }
     const t0 = now();
-    const sh = this.reshape(turn, live, q, P, why, text);
+    const sh = this.shapeWhole(turn, live, q, P, why, text);
     this.shapeLearn(turn, text, now() - t0);
     const n = e ?? { key: null, memo: null, fast: null, kept: null };
     n.key = key;
@@ -8120,7 +7908,7 @@ export default class Threads extends View {
     if (own && this.textAt === this.renders) return;
     const spent = this.shapeSpent;
     if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
-    for (const { key } of (this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0]))) {
+    for (const { key } of jumpBlanks(this).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
       const i = this.baseIndex.get(key);
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.shape?.blank) continue;
@@ -8505,6 +8293,7 @@ export default class Threads extends View {
   trackOff(slots, range) {
     const ask = this.scrollAsk;
     this.scrollAsk = null;
+    if (this.landLate?.done) this.landLate = null;
     const pos = scrollPos(this.scroll);
     this.listPos = pos;
     // With the read, the height is Herdr's too (view): the list is laid out at a new height, its
@@ -8662,7 +8451,7 @@ export default class Threads extends View {
   // 1 px. Row 0, as high as that top, keeps 1 px (anchorPlan): with none to spare the lift would
   // be one of hundreds of px, and the frame it lasts shows another turn.
   landTall(slots, top, cx) {
-    const want = this.slotPre(slots)[top] - (this.floating() ? TOP_BAND - 1 : 0);
+    const want = this.slotPre(slots)[top] - (this.floating() ? TALL_TOP : 0);
     this.landAt(slots, want > 1 ? want : 0, cx);
   }
   // Whether rows top to i, a turn and what comes along with it (landTop), are taller than the list
@@ -8691,6 +8480,7 @@ export default class Threads extends View {
     const lift = Math.ceil(this.landLift ?? 0);
     const want = Math.max(0, Math.min(pre[i] - late.y, pre[slots.length] - this.listH) - lift);
     this.takePlan(anchorPlan(pre, want, this.offNow(), this.listH) ?? anchorPlan(pre, want, want - 1, this.listH), cx);
+    if (late.stay && this.scrollAsk) this.scrollAsk.stay = true;
   }
   takePlan(plan, cx) {
     if (!plan) return;
@@ -8954,6 +8744,8 @@ export default class Threads extends View {
     this.latestDue = null;
     if (!this.follow || this.sel !== due.sel) return;
     const keys = this.turnKeys(this.baseRows);
+    // A search's rows, without the turn followed: the search selects its own match (landFind).
+    if (this.filterText() && !keys.includes(due.sel)) return;
     if (keys.length) { this.sel = keys[keys.length - 1]; this.toBottom = true; }
     if (this.selAuto === due.sel) this.selAuto = this.sel;
   }
@@ -9018,7 +8810,7 @@ export default class Threads extends View {
     const w = this.openWait;
     if (w && w.key !== key) { this.openWait = null; if (this.mayOpen(w)) this.toggle(w.key, cx); }
     this.sel = key;
-    this.follow = false;
+    this.follow = this.toBottom = false;
     const gen = (this.openGen = (this.openGen ?? 0) + 1);
     this.openWait = { key, gen, filtering: Boolean(this.filtering) };
     this.after(cx, OPEN_WAIT_MS, (cx) => {
@@ -9048,7 +8840,7 @@ export default class Threads extends View {
       this.makeCode(key);
     }
     this.sel = key;
-    this.follow = false;
+    this.follow = this.toBottom = false;
     // Opening shows the whole card when it fits (seen drawn: its chips and buttons were
     // left under the footer); closing keeps the row in view. Opening waits for the card's
     // parts to be measured (until), as a return to a pin does: worked out from estimates,
@@ -9459,12 +9251,13 @@ export default class Threads extends View {
   // notice for what could not be done.
   say(text, icon, cx, ms = 2000, tone = null) {
     const at = Date.now() + Math.random();
-    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     this.after(cx, ms, (cx) => {
       if (this.copied?.at === at) this.copied = null;
       if (this.toast?.at === at) this.toast = null;
       cx.notify();
     });
+    // Shown only once its end is asked for: a draw stopped at the ask leaves no toast.
+    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     cx.notify();
     return at;
   }
@@ -11251,7 +11044,7 @@ export default class Threads extends View {
     let out;
     try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; this.probing = null; throw e; }
     this.renderOpen = false;
-    if (this.landLate?.done) this.landLate = null;
+    if (this.landLate?.done && !this.scrollAsk) this.landLate = null;
     if (this.cutWait && now() - this.cutCalm >= CUT_MS) {
       this.cutCalm = now();
       this.cutWait = this.cutWait > CUT_FIRST_MS ? this.cutWait / 2 : 0;
@@ -11274,6 +11067,7 @@ export default class Threads extends View {
   shapeMax() {
     if (this.light) return -1;
     if (this.shapeBudget != null) return this.shapeBudget;
+    if (this.apartMs != null && !this.renderOpen) return this.apartMs;
     return Math.max(SHAPE_MIN_MS, Math.min(SHAPE_MS, this.frameRoom() / 2));
   }
   askAnew() {
@@ -11328,7 +11122,7 @@ export default class Threads extends View {
     this.syncOutEditors(cx);
     // Rows left with their old shape (SHAPE_MS): the next frame goes on with them.
     // A rows build left for later slices (buildStep): the next frame goes on with it.
-    if (this.rowJob && !this.buildNext) {
+    if ((this.rowJob || this.behind === this.renders) && !this.buildNext) {
       this.buildNext = true;
       this.after(cx, 0, (cx) => { this.buildNext = false; cx.notify(); });
     }
@@ -11341,15 +11135,17 @@ export default class Threads extends View {
       this.after(cx, 0, (cx) => { this.findNext = false; cx.notify(); });
     }
     if ((this.shapeLeft > 0 || this.staleRows?.length) && !this.shapeNext) {
-      this.shapeNext = true;
-      this.after(cx, this.light ? Math.max(0, this.cutUntil - now()) : 0, (cx) => {
+      const goOn = (cx) => {
         this.shapeNext = false;
+        if (shapeApart(this, cx, (ms) => { this.shapeNext = true; this.after(cx, ms, goOn); })) return;
         // Closed rows are reshaped where they are; interim texts and estimates left out of
         // time are in open turns, which a rebuild brings back.
         // Only the open and running turns are built again (spliceRows), or every row if not.
         if (this.otherLeft) { this.againOpen = true; this.rowsKey = this.rowsKey == null ? null : "again"; } else this.reshapeDue = true;
         cx.notify();
-      });
+      };
+      this.shapeNext = true;
+      this.after(cx, this.light ? Math.max(0, this.cutUntil - now()) : 0, goOn);
     }
     const t = theme();
     const focusedPanel = this.h.is_focused() || this.input && this.filtering;
@@ -12794,8 +12590,9 @@ export default class Threads extends View {
     if (s && this.rowJob && !this.baseRows?.length && this.openActive()) return this.openCover(t, s, cx);
     if (s && this.rowJob && !this.baseRows?.length) return this.loading(t, `Reading session${s.size && harnessOfFile(s.file) !== "opencode" ? ` (${fmtBytes(s.size)})` : ""}…`, this.readPct(s));
     // Whether any turn shows is the base rows' to say: past the list's cap the rows drawn can
-    // be one open turn's last items, with no turn's head among them.
-    if (s?.loaded && !this.filterText() && this.counts().hiddenAll > 0 && !this.allRows().some((r) => TURN_KINDS.has(r.kind))) {
+    // be one open turn's last items, with no turn's head among them. The Pinned view lists pins,
+    // and says itself that there are none (pinnedRows).
+    if (s?.loaded && this.view !== "pinned" && !this.filterText() && this.counts().hiddenAll > 0 && !this.allRows().some((r) => TURN_KINDS.has(r.kind))) {
       const n = this.counts().hiddenAll;
       return this.empty(t, "bot", "No user messages yet",
         `No user messages in this session yet. ${plural(n, "agent message")} ${n === 1 ? "is" : "are"} hidden.`, null,
@@ -12809,7 +12606,7 @@ export default class Threads extends View {
     // ask for a frame, but one that never reports would not, so ask here too.
     if (this.probeLeft > 0 && !this.probeNext && !this.light) {
       this.probeNext = true;
-      this.after(cx, 16, (cx) => { this.probeNext = false; cx.notify(); });
+      this.after(cx, apartDraw(this), (cx) => { this.probeNext = false; cx.notify(); });
     }
     this.flushCode(cx);
     this.flushImages(cx);
@@ -12827,6 +12624,7 @@ export default class Threads extends View {
     else if (this.follow && rows.length && !this.scrollTo && this.view !== "pinned" && !this.outlined() && (rows !== this.endRows || slots !== this.endSlots)) this.askEnd();
     // And a reader anywhere else: what is on screen stays where it is.
     else if (this.stayDue(rows, slots)) { this.stayPut(rows, slots, cx); rows = this.rows(); slots = this.slotsMemo; }
+    const moved = this.scrollTo && heightsNew(this);
     this.endRows = rows;
     this.endSlots = slots;
     this.endAt = this.endLayout();
@@ -12865,7 +12663,7 @@ export default class Threads extends View {
     // A turn the rows do not hold yet, while they are built, is waited for as long as that takes:
     // a long session's took 13 s on a busy computer, and a jump taken before found no row to go to.
     const rowDue = Boolean(this.rowJob && this.scrollTo && !this.toBottom && this.scrollRow(this.scrollTo).i < 0);
-    if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || Date.now() - this.scrollWait < SCROLL_WAIT_MS)) {
+    if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || (jumpWaits(this) ?? Date.now() - this.scrollWait < SCROLL_WAIT_MS))) {
       // A return's wait for the probe (until, below) starts once the rows are reshaped.
       if (this.scrollTo?.until) this.scrollTo.until = Math.max(this.scrollTo.until, Date.now() + 400);
       // To the end in this frame, every frame while they settle: rows reshaped above the view
@@ -12980,8 +12778,11 @@ export default class Threads extends View {
         const late = (cx) => {
           const none = drawn === this.renders;
           drawn = this.renders;
-          if (none && still()) { this.landLate = { key, y: p.y, wheels, landN }; cx.notify(); }
+          if (none) again(cx);
         };
+        // The draw that takes the lift off lands the place too, by the heights it has: rows above
+        // that got theirs under the lift moved it, and nothing made up for that (stayDue).
+        const again = (cx) => { if (still()) { this.landLate = { key, y: p.y, wheels, landN }; cx.notify(); } };
         first(16, (cx) => { late(cx); ask(j, "top"); cx.notify(); });
         // The lift goes with the ask, and comes off with any lift left by an older landing, whose
         // own end Herdr stopped before it was asked for (liftN): a newer landing keeps its own.
@@ -12992,14 +12793,14 @@ export default class Threads extends View {
           late(cx);
           landing = true;
           if (lift > 0 && still()) {
-            this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; this.landLift = 0; this.fitKey = null; cx.notify(); });
+            this.after(cx, 72, (cx) => { if (!(this.landLift > 0) || this.liftN > landN) return; again(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
             this.landLift = lift; this.liftN = landN; this.fitKey = null;
           }
           if (still()) landed.asked = this.renders ?? 0;
           ask(p.j, p.how);
           cx.notify();
         });
-        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; if (landing) late(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
+        if (lift > 0) this.after(cx, 120, (cx) => { if ((this.liftN ?? 0) > landN) return; if (landing) again(cx); this.landLift = 0; this.fitKey = null; cx.notify(); });
       } else if (i >= 0 && how === "center" && this.tallTop(slots, lead(i), i)) {
         // Centred, a turn taller than the list has its question off the screen: its top goes
         // to the top in this frame, with no step a later key or wheel could fall between.
@@ -13021,8 +12822,9 @@ export default class Threads extends View {
         if (top !== i) this.after(cx, 48, (cx) => { ask(top, how); cx.notify(); });
       }
     }
+    if (moved && !this.toBottom) { stillHere(this, cx); rows = this.endRows = this.rows(); slots = this.endSlots = this.slotsMemo; }
     // A landing left to this draw (landLate), unless the reader has wheeled or a newer scroll
-    // has come since. It is let go once a draw ends (renderIn): one Herdr stops lands it again.
+    // has come since. It is let go once a layout has it (trackOff): a draw before that lands it again.
     const late = this.landLate;
     if (late && (this.wheelN ?? 0) === late.wheels && this.landN === late.landN && !this.scrollTo && !this.toBottom) {
       this.landLateDraw(slots, late, cx);
@@ -13040,6 +12842,7 @@ export default class Threads extends View {
     // nothing while a band is at the top), so the list does not move when the day appears.
     // The floating top shows a pill over the list instead, only while scrolling (floatTop).
     const strip = !this.floating() && this.hasDayStrip(rows);
+    this.listNew = slots; // oldLaid
     const body = v_flex().id("threads-body").flex_1().min_h(0).relative()
       .on_mouse_move((e, cx) => {
         if (this.covered()) return;
@@ -13143,8 +12946,9 @@ export default class Threads extends View {
   openTick(cx) {
     const o = this.opening;
     if (o.tick) return;
-    o.tick = true;
+    // Marked only once asked for: a draw stopped at the ask leaves the next one to ask.
     this.after(cx, Math.max(0, OPEN_QUIET_MS - (Date.now() - o.at)) + 10, (cx) => { o.tick = false; cx.notify(); });
+    o.tick = true;
   }
   // The list, built and shaped, drawn at its end under the loading state until what it shows is
   // measured (openReady); then shown in the same frame, nothing on screen left to move.
@@ -13152,12 +12956,12 @@ export default class Threads extends View {
     const o = this.opening;
     // A place kept from the Chat this one stands in for (dock.js keepLand): once the list is
     // measured at its end it goes there under the loading state, and shows in the next frame.
-    if (o.placed) { this.openFinish(false); return body; }
-    const ready = this.openReady(rows) && !this.openLate();
+    if (o.placed && !jumpBlanks(this).length) { this.openFinish(false); return body; }
+    const ready = !o.placed && this.openReady(rows) && !this.openLate();
     const place = ready ? this.keepPlace : null;
     if (ready && !place) { this.openFinish(); return body; }
     this.openDrew = true;
-    if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else {
+    if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else if (!o.placed) {
       this.follow = true;
       if (!this.bottomShown) this.toBottom = true;
     }
@@ -13201,12 +13005,13 @@ export default class Threads extends View {
     o.status = undefined;
     return true;
   }
-  // Ready to show: every row built and shaped, and the list last drawn with them at its end
+  // Ready to show: every row built and shaped (openEnough), and the list last drawn with them at its end
   // with every part in view measured (or tried three times, as the probe gives up). A short
   // session waits for the same, under the background alone (the rig showed its first rows
   // move twice in 25 ms when they were shown as soon as they were built).
   openReady(rows) {
-    if (this.rowJob || this.staleRows?.length || this.shapeLeft > 0 || !rows.length) return false;
+    if (this.rowJob || !rows.length) return false;
+    if ((this.staleRows?.length || this.shapeLeft > 0) && !openEnough(this, rows)) return false;
     const n = Number(String(this.lastRange ?? "").split("/")[1]);
     if (n !== rows.length || !this.bottomShown || !this.viewRange) return false;
     return !this.partsWaiting(rows, this.viewRange[0], this.viewRange[1]);
@@ -13292,7 +13097,7 @@ export default class Threads extends View {
     if (harnessOfFile(s.file) === "opencode") return;
     const look = openLook(s);
     const seq = (look.statSeq = (look.statSeq ?? 0) + 1);
-    (s.on ? atOf(s.on) : Promise.resolve(null)).then((at) => listMtimes(at, [s.file])).then((m) => {
+    (s.on ? atOf(s.on) : Promise.resolve(null)).then((at) => listMtimes(lookupOn(at), [s.file])).then((m) => {
       if (this.forgotten || lookOf(s) !== look || !m.get(s.file) || seq < (look.statKept ?? 0)) return;
       look.statKept = seq;
       look.mtime = m.get(s.file);
@@ -14277,51 +14082,6 @@ export default class Threads extends View {
     }
   }
 
-  // A probe entry reported its size: keep it, and update only that part's list size.
-  probed(key, sig, size, cx) {
-    const h = Math.ceil(size.height / this.zoom() - 1e-6);
-    if (!(h > 0)) return;
-    this.meas ??= new Map();
-    // A reply block with text that measured no taller than its gap: Herdr drew nothing, so it
-    // is drawn again as plain text (partContent), and measured again.
-    const part = key.startsWith("md:") ? this.baseRows?.[this.baseIndex?.get(key)] : null;
-    if (part?.kind === "md" && part.key === key && !this.mdBroken?.has(key) && h <= (part.gap ?? 6) + 2 && (part.src ?? part.md ?? "").trim()) {
-      (this.mdBroken ??= new Set()).add(key);
-      this.meas.delete(key);
-      this.measVer = (this.measVer ?? 0) + 1;
-      cx.notify();
-      return;
-    }
-    if (this.measOf(key, sig) === h) return;
-    // Every closed row's reply block is measured: a cap under the turns a long session has
-    // made the probe measure the same parts again and again.
-    // PR 81 (kept rows' sizes) and PR 83 (the probe's walk) each start over when measures go.
-    if (this.meas.size > 20000) { this.meas.clear(); this.measEpoch = (this.measEpoch ?? 0) + 1; this.probeEpoch = (this.probeEpoch ?? 0) + 1; }
-    this.measPut(key, sig, h);
-    this.measVer = (this.measVer ?? 0) + 1;
-    const rowKey = key.startsWith("cmd:") ? key.slice(4) : key.startsWith("wyou:") ? key.slice(5) : key;
-    const i = this.baseIndex?.get(rowKey);
-    const r = i != null ? this.baseRows[i] : null;
-    if (r?.key === rowKey) {
-      this.baseSizes[i] = this.height(r);
-      this.sizesVer = (this.sizesVer ?? 0) + 1;
-      // The turn's kept rows (closedCached) have the old size: built again next time.
-      // A row kept for this layout gets the new size too, so a drag back to this width builds
-      // it from what was kept. Measured at another layout (a width the pane has just left),
-      // the turn's rows kept for that one are built again next time (closedSig's count).
-      const base = sig.split("|", 5).join("|");
-      const kept = r.turn && r.si != null ? this.keptBases?.get(base) : null;
-      if (kept) {
-        const tk = `${r.si}:${r.turn.n}`;
-        const e = kept.rows.get(tk);
-        const j = e?.sizes && base === this.sigBase() ? e.rows.indexOf(r) : -1;
-        if (j >= 0) e.sizes[j] = this.baseSizes[i];
-        else kept.meas.set(tk, (kept.meas.get(tk) ?? 0) + 1);
-      }
-    }
-    cx.notify();
-  }
-
   // Whether the probe has time in this draw for its part i. A part a draw was stopped in has a
   // draw of its own (probeSolo). In a draw that did not reshape or build rows (alone) the first
   // part goes whatever it is expected to take, if the draw is not late already. A draw with no
@@ -14398,7 +14158,7 @@ export default class Threads extends View {
     if (qm && qm.ver === (this.probeVer ?? 0) && qm.base === base && qm.mv === (this.measVer ?? 0) && qm.broken === (this.mdBroken?.size ?? 0)) { this.probeLeft = 0; return want; }
     // Rows being built for a new layout: the ones shown now are about to go. The walk waits
     // for the new ones (a draw that builds rows has no time for it as well).
-    if (this.rowJob && this.baseRows?.length) { this.probeLeft = 1; return want; }
+    if ((this.rowJob && this.baseRows?.length) || apartFirst(this)) { this.probeLeft = 1; return want; }
     const rows = this.baseRows ?? [];
     const n = rows.length;
     // A closed turn's reply block found measured in this layout, pane width and rail, with no
@@ -14519,6 +14279,9 @@ export default class Threads extends View {
   // until it scrolls or resizes, and Herdr reports nothing, so each item is drawn on its own:
   // one that fails shows as a short error row, and the error is kept for the owner.
   listItems(...a) {
+    // A copy of the pane that a hot reload replaced is empty (forget), and Herdr can paint its list
+    // once more before the new copy's.
+    if (this.forgotten) return Array.from({ length: Math.max(0, a[3].end - a[3].start) }, () => div());
     // Herdr may repaint the list with no render between: the new list it needs comes with one.
     if (this.drawingRow) { this.rowCut(this.drawingRow); this.stickyDue = true; }
     // Asked for item 0 alone, to measure (listRows), a list stopped before is not drawn yet.
@@ -14537,7 +14300,12 @@ export default class Threads extends View {
   listRows(t, rows, slots, range, focusedPanel, dim, cx) {
     // gpui also asks for item 0 alone, to measure the list's width. That is not the top of
     // the pane, and taking it as the top would move a pin's place to the first row.
-    if (!(range.start === 0 && range.end === 1 && rows.length > 1)) {
+    // Nor is a layout with no row at its start (of more rows than this list has, or of none): it says
+    // nothing of where the reader is, so the place noted before stands. With rows, another draw is due.
+    if (!rows[range.start] && this.view !== "pinned" && !this.outlined()) {
+      this.scrollAsk = null;
+      if (rows.length) { this.stickyDue = true; if (cx?.timer) this.fastWake(cx); }
+    } else if (!(range.start === 0 && range.end === 1 && rows.length > 1) && !oldLaid(this, slots, range)) {
       this.trackOff(slots, range);
       this.noteStay(rows, slots, range);
       this.topKey = rows[range.start]?.key ?? null;
@@ -14639,7 +14407,7 @@ export default class Threads extends View {
     // A jump asked for since goes first, and one not laid out yet is asked for again.
     if (this.scrollTo || (this.scrollTo = landingDue(this))) return;
     if (this.bottomShown) this.toBottom = true;
-    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top", own: true };
+    else if (this.topKey != null && !(this.landLate = cutPlace(this))) this.scrollTo = { key: this.topKey, how: "top", own: true };
   }
 
   // Kept for render(), which publishes it: the drawing pass may not notify or write state.
@@ -14671,9 +14439,10 @@ export default class Threads extends View {
   publishDrawError(cx) {
     const d = this.drawError;
     if (!d || d.sent) return;
-    d.sent = true;
-    try { setShared("threads.drawError", { ...d, count: this.drawErrors, terminal: this.terminal ?? null }); } catch { /* the toast still says it */ }
+    try { setShared("threads.drawError", { ...d, sent: true, count: this.drawErrors, terminal: this.terminal ?? null }); } catch { /* the toast still says it */ }
     this.say("Part of a turn could not be drawn. The details are saved for the owner.", "circle-x", cx, 5000);
+    // Last: a draw stopped before the toast's end was asked for says it again.
+    d.sent = true;
   }
 
   item(t, r, focusedPanel, size) {
@@ -16035,8 +15804,8 @@ export default class Threads extends View {
     const w = this.dwant;
     const c = this.calls.get(w.key);
     const v = c?.view;
-    // tab: the one shown, which is Output where the pick is a tab this call does not have.
-    return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: (r ? this.rowTabs(r, true).tab : null) ?? this.dtab ?? "result", labels: tabLabels(v),
+    // tab: the one shown, which is Summary where the pick is a tab this call does not have.
+    return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: (r ? this.rowTabs(r, true).tab : null) ?? this.dtab ?? TAB_FIRST.call, labels: tabLabels(v),
       input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
       result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this) };
   }
@@ -16282,7 +16051,7 @@ export default class Threads extends View {
     const s = this.sessions[si];
     if (!s || !id) return null;
     const turn = turnIds(s.turns, [id], idsBefore(s)).get(id);
-    return turn ? `${si}:${turn.n}` : null;
+    return turn && (turn.n >= 1 || this.pinnedPane) ? `${si}:${turn.n}` : null;
   }
 
   // Whether the Chat's list shows a turn: one it hides (an agent turn while those are hidden,
@@ -16587,7 +16356,7 @@ export default class Threads extends View {
       case "dock": return this.dockMove(cx);
       case "escape":
         if (this.keysOpen || this.settingsOpen) return this.action("escape", cx);
-        if (this.detailOpen()) { this.tdetail = false; return true; }
+        if (this.detailOpen()) { if (this.dmore) this.dmore = null; else this.tdetail = false; return true; }
         if (this.traj && !this.trajPane) { this.leaveTraj(); return true; }
         return false;
       // The few of the Chat's actions the Trajectory means. Any other (a bound pin, copy, the
@@ -16607,6 +16376,7 @@ export default class Threads extends View {
     const side = this.trajShape(false).side;
     if (side === "none") return false;
     this.tdetail = !this.detailOpen();
+    this.dmore = null;
     if (this.tdetail && key && side === "under") this.tscrollTo = key;
     return true;
   }
@@ -16712,6 +16482,8 @@ export default class Threads extends View {
     this.twant = detail ? this.thinkWant(selRow) : null;
     // The subagent whose steps the detail shows (tabview.js stepsWant).
     this.swant = detail ? this.stepsWant(selRow) : null;
+    // The call whose tool the detail can show (schemaview.js schemaWant).
+    this.cwant = detail ? this.schemaWant(selRow) : null;
     if (!detail) this.dmsg = null;
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
     // The bars go with the area they were drawn for (callDetail).
@@ -16911,7 +16683,9 @@ export default class Threads extends View {
     // The tab's text in pages (pagepane.js), once it has them: [the rows drawn, between two
     // spaces as tall as the rows left out; the line that says what is shown, or null]. The rows
     // are measured, so the spaces fit at any zoom and the widest row keeps the sideways scroll.
+    const js = this.jsonNow(tab);
     const pg = pageNow(this);
+    const handle = js ? js.handle : pg?.handle;
     const wake = (_e, cx) => { if (cx?.timer) this.fastWake(cx); };
     const paged = (pre) => {
       const P = pg.pager;
@@ -16935,6 +16709,7 @@ export default class Threads extends View {
       const st = bodyState(c, "input", { open, held });
       if (st && early) return [textBox(`${pre}-text`, early), dim(`${pre}-state`, st)];
       if (st) return [dim(`${pre}-state`, st)];
+      if (js) return [this.jsonBox(t, js, inner, pre)];
       if (pg) return paged(pre).filter(Boolean);
       return [textBox(`${pre}-text`, v?.input?.text ?? String(c?.whole ?? c?.input ?? "")),
         v?.summary ? dim(`${pre}-summary`, `The summary only: ${c?.miss === "due" || (c?.whole === undefined && !NO_WHOLE.has(harnessOfFile(this.dwant?.file))) ? "the whole input is being read" : typeof c?.miss === "number" ? "the whole input could not be read" : "Threads does not read this agent's whole input"}`) : null].filter(Boolean);
@@ -16948,7 +16723,7 @@ export default class Threads extends View {
       if (cmd) out.push(div().id(`${pre}-dollar`).w(inner).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, inner + 24, dollarRows(h))));
       // An interrupted call with no result: its state line has said so, and no result is to come.
       const over = r.interrupted && st === "No result yet";
-      const [rows, note] = !st && pg ? paged(pre) : [];
+      const [rows, note] = st ? [] : js ? [this.jsonBox(t, js, inner - (c?.err === true ? 10 : 0), pre)] : pg ? paged(pre) : [];
       if (st && !over) out.push(dim(`${pre}-state`, st));
       else if (!st) out.push(h_flex().id(`${pre}-box`).flex_none().self_start().gap(8).items_start()
         .when(c?.err === true, (el) => el.child(div().flex_none().w(2).h_full().bg(t.blocked)))
@@ -16984,34 +16759,32 @@ export default class Threads extends View {
       .child(div().id("th-traj-detail-title").flex_1().min_w(0).truncate().text_size(12.5).font_semibold().when(d.code, (el) => el.font_family(mono))
         .when(titleCut(d.title, d.tag, figs, bodyW), (el) => el.tooltip(d.title)).child(d.title))
       .children(figs.map((x, j) => div().id(`th-traj-detail-fig-${j}`).flex_none().text_size(11.5).text_color(t.dim).child(x)))
-      .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; cx.notify(); }));
+      .child(this.iconButton(t, "th-traj-detail-close", "x", "Close the detail (Esc)", (_e, cx) => { this.tdetail = false; this.dmore = null; cx.notify(); }));
     const box = v_flex().id("th-traj-detail").flex_none().min_h(0).bg(t.background)
       .when(right, (el) => el.w(width ?? 300).h_full().border_l(1).border_color(t.border))
       .when(!right, (el) => el.w_full().h(h).border_t(1).border_color(t.border));
     const L = { ...TAB_NAMES, ...tabLabels(v) };
-    // With four tabs, a detail under DETAIL_FIGS_MIN leaves the line count out of Output, so
-    // the four names fit.
-    if (tabs.length > 3 && bodyW < DETAIL_FIGS_MIN) L.result = TAB_NAMES.result;
-    const tight = tabs.length > 4 && bodyW < TABS_TIGHT_W;
+    let line;
     const area = this.dwant.area = `th-traj-detail-scroll:${this.dwant.key}:${tab}`;
     // Input holds the input alone: the call's fields (its turn, start, time and result) are the
     // Timing tab's (core/timing.js callTiming).
     return box.child(head())
-      .child(h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(tight ? 3 : 6).items_center().border_b(1).border_color(t.border).children(this.tabButtons(t, kind, tabs, tab, L, tight))
-        .when(place !== "line" && !sheet, (el) => addButtons(el.child(div().flex_1().min_w(0)), tab)))
+      .child((line = this.tabsLine(t, r, kind, tabs, tab, L, bodyW, h, sheet ? 0 : BUTTONS_W[place])).row
+        .when(place !== "line" && !sheet, (el) => addButtons(line.full ? el : el.child(div().flex_1().min_w(0)), tab)))
       .child(sheet ? this.sheetBody(t, r, tab, inner, inks) : v_flex().id("th-traj-detail-body").flex_1().min_h(0)
         // In Herdr 0.1.21 on Linux an overflow_scrollbar() area scrolls sideways only. This one scrolls
         // both ways and draws no bar: its bars are elements beside it (scrollBars), from the first
         // turn of the wheel. Drawn with the area's first frame they warn in Herdr's log.
         .relative().child(v_flex().id(area).flex_1().min_h(0).overflow_scroll()
-          .on_scroll_wheel((_e, cx) => { if (pg?.handle) wake(_e, cx); if (this.dbars !== area) { this.dbars = area; cx.notify(); } })
-          .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle))
+          .on_scroll_wheel((_e, cx) => { if (handle) wake(_e, cx); if (this.dbars !== area) { this.dbars = area; cx.notify(); } })
+          .when(Boolean(handle), (el) => el.track_scroll(handle))
           // The space around the text is this element's: Herdr counts an area's own twice, and a
           // text that fits would scroll by it.
           .child(v_flex().id("th-traj-detail-in").flex_none().self_start().px(12).py(8).gap(6)
             .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))))
         .children(this.dbars === area ? scrollBars(area) : []))
-      .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
+      .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)))
+      .when(Boolean(line?.menu), (el) => el.relative().child(line.menu));
   }
 
   // The foot: the Chat's status line, with the Trajectory's numbers (ledger.js ledgerStatus).
@@ -17193,4 +16966,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, SchemaViewMethods, JsonViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods, ReadTurnMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));

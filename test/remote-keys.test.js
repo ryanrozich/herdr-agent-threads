@@ -84,6 +84,31 @@ test("a run is shared while it is under way, and one that never ends does not ho
   // Ended, well or not: the next to ask starts its own.
   await expect(share(async () => { runs++; throw new Error("no"); })).rejects.toThrow("no");
   expect([await share(good), runs]).toEqual(["ok", 4]);
+  // Those who waited for the first run have the answer of the one that took its place.
+  expect(await first).toBe("ok");
+});
+
+test("a run that ended with its pane is made again for those who wait, once another pane's timer says so", async () => {
+  const share = sharedRun(10000, () => 0);
+  let runs = 0;
+  const outs = [];
+  const start = () => { runs++; return new Promise((yes, no) => { outs.push({ yes, no }); }); };
+  share.again();
+  expect(runs).toBe(0);
+  const waits = [share(start), share(start)];
+  share.left = true;
+  share.again();
+  expect([runs, share.left]).toEqual([2, false]);
+  // The first was not dead after all: it failing is no answer while the second is out.
+  outs[0].no(new Error("no"));
+  await Promise.resolve();
+  expect(share(start)).toBe(waits[0]);
+  outs[1].yes("ok");
+  expect([await Promise.all(waits), runs]).toEqual([["ok", "ok"], 2]);
+  // Its answer coming late changes nothing for the next.
+  const next = share(start);
+  outs[2].no(new Error("later"));
+  await expect(next).rejects.toThrow("later");
 });
 
 describe("coreHash", () => {

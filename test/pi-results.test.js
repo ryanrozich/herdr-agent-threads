@@ -33,7 +33,7 @@ const events = (file, env = {}) => {
 
 const at = (sec) => `2026-01-02T03:00:${String(sec).padStart(2, "0")}.000Z`;
 const ms = (sec) => Date.parse(at(sec));
-const line = (sec, message) => `${JSON.stringify({ type: "message", id: `e${sec}`, parentId: null, timestamp: at(sec), message: { timestamp: ms(sec), ...message } })}\n`;
+const line = (sec, message) => `${JSON.stringify({ type: "message", id: `e${sec}`, parentId: null, timestamp: at(sec), message: { ...message, timestamp: ms(sec) } })}\n`; // a message's time last, as Pi writes it
 const text = (t) => ({ type: "text", text: t });
 const call = (id, name, command) => ({ type: "toolCall", id, name, arguments: { command } });
 const said = (sec, content, stopReason) => line(sec, { role: "assistant", content, model: "stub-1", stopReason, usage: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 10 } });
@@ -109,12 +109,14 @@ test("the Inspector's row for a Pi call has its start, how long it took, its fai
   for (const e of events(session())) apply(s, e);
   const rows = ledgerTurn(s, s.turns[0], 0).steps.filter((r) => r.tool);
   const by = Object.fromEntries(s.turns[0].steps.find((x) => x.k === "group").ids.map((id, i) => [id, s.turns[0].steps.find((x) => x.k === "group").info[i]]));
-  expect([by.c_ok.at, by.c_ok.rt, by.c_ok.f, by.c_ok.o]).toEqual([ms(2), ms(5), false, "src tests"]);
-  expect([by["c_fail|fc_1"].rt, by["c_fail|fc_1"].f]).toEqual([ms(9), true]);
+  // Of several calls of one answer, one whose result says how long it ran (durationMs) has that
+  // time: c_ok ran beside the others, and c_fail's result was written as it ended, 4 s after c_ok's.
+  expect([by.c_ok.at, by.c_ok.rt, by.c_ok.f, by.c_ok.o]).toEqual([ms(2), ms(2) + 40, false, "src tests"]);
+  expect([by["c_fail|fc_1"].at, by["c_fail|fc_1"].rt, by["c_fail|fc_1"].f]).toEqual([ms(9) - 2350, ms(9), true]);
   expect(by.c_unknown.f).toBeNull();
   expect(rows.length).toBe(7);
   expect(rows.map((r) => [r.start, r.dur, r.failed])).toEqual([
-    [1000, 3000, false], [1000, 7000, true], [1000, 8000, false], [1000, 9000, false], [1000, 10000, false], [1000, 11000, false], [1000, 12000, false],
+    [1000, 40, false], [5650, 2350, true], [1000, 8000, false], [1000, 9000, false], [1000, 10000, false], [1000, 11000, false], [1000, 12000, false],
   ]);
   expect(rows.map((r) => r.out)).toEqual(WANT.map((w) => w[3]));
 });

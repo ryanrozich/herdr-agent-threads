@@ -63,12 +63,12 @@ function onlySh() {
   return bin;
 }
 
-test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.sh, core's scripts, the session server and the turns, ledger, thinking, steps, export and pins code it runs", () => {
+test("REMOTE_FILES is every script the mod runs on a machine: locate.sh, image.sh, core's scripts, the session server and the turns, ledger, thinking, steps, export, pins and lookup code it runs", () => {
   const core = readdirSync(join(modDir, "core")).filter((n) => !n.endsWith(".js")).map((n) => `core/${n}`);
   const server = readdirSync(join(modDir, "server")).filter((n) => n.endsWith(".js")).map((n) => `server/${n}`);
   expect(core).toContain("core/rpc.sh");
-  expect(server.length).toBe(16);
-  expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core, "core/turns.js", "core/held.js", "core/read.js", "core/burn.js", "core/senders.js", "core/ledger.js", "core/trajectory.js", "core/words.js", "core/ids.js", "core/thinking.js", "core/steps.js", "core/timing.js", "core/atif.js", "core/pinfile.js", ...server].sort());
+  expect(server.length).toBe(20);
+  expect([...REMOTE_FILES].sort()).toEqual(["image.sh", "locate.sh", ...core, "core/turns.js", "core/held.js", "core/again.js", "core/together.js", "core/ran.js", "core/read.js", "core/burn.js", "core/senders.js", "core/ledger.js", "core/trajectory.js", "core/words.js", "core/ids.js", "core/thinking.js", "core/steps.js", "core/timing.js", "core/atif.js", "core/pinfile.js", "core/locate.js", ...server].sort());
 }, 30000);
 
 test("hello on a machine with jq gives its home, its tools and whether the scripts for a hash are there", () => {
@@ -414,7 +414,8 @@ test("every file BOOT sends fits one argument (Linux takes 128 KiB), and all of 
 // the first such throw, and stayed on the card until Retry. H.machines without m1 is the
 // harness's failed command ("hc exec: machine m1 is not connected"); a test puts it back in the
 // pane's wait between tries (cx.sleep), as a machine that answers the next command.
-const waitsOf = (cx, during = () => {}) => { const ms = []; cx.sleepHook = (n) => { ms.push(n); during(ms.length); return new Promise((r) => setTimeout(r, 0)); }; return ms; };
+// The 50 ms a pane takes to go on in a timer of its own (localsrv.js ownTurn) is no wait between tries.
+const waitsOf = (cx, during = () => {}) => { const ms = []; cx.sleepHook = (n) => { if (n !== 50) { ms.push(n); during(ms.length); } return new Promise((r) => setTimeout(r, 0)); }; return ms; };
 const hellos = (on) => onCalls(on).filter((e) => e[3] === "-c" && e[5] === "remote.sh");
 // A test that ends with its session found lets the read finish and closes the pane, so no read
 // of its own is still writing to the window when the next test starts.

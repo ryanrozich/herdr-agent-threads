@@ -1,5 +1,102 @@
 # Changelog
 
+## [1.6.0](https://github.com/ryanrozich/herdr-agent-threads/compare/v1.5.0...v1.6.0) (2026-12-31)
+
+
+### Features
+
+* --inline-helpers puts helpers' steps inline (TRD-59) ([#998](https://github.com/ryanrozich/herdr-agent-threads/issues/998)) ([2197a9a](https://github.com/ryanrozich/herdr-agent-threads/commit/2197a9a35af4b2d43c564781c5d8b0261b3e3955))
+* **inspector:** a call opens on a Summary, a Schema tab says what its tool does, and its JSON has colours and folds ([#1039](https://github.com/ryanrozich/herdr-agent-threads/issues/1039)) ([92b36e7](https://github.com/ryanrozich/herdr-agent-threads/commit/92b36e7f62240c460e8db96f68c4961f7455716a))
+* **server:** a client can ask the session server which session an agent's process is in ([#802](https://github.com/ryanrozich/herdr-agent-threads/issues/802)) ([09f9102](https://github.com/ryanrozich/herdr-agent-threads/commit/09f9102fad0bd72b159bae7e5854e5acbf0d8dfb))
+* **threads:** a Pinned pane shows old pins at once, without loading the turns in between ([#993](https://github.com/ryanrozich/herdr-agent-threads/issues/993)) ([f263c05](https://github.com/ryanrozich/herdr-agent-threads/commit/f263c05d7c50cdb53eba16fc8423b429c0382bb3))
+
+
+### Bug Fixes
+
+* **codex:** a compaction keeps the last response's tokens, and a message sent by a tool and an error at a turn's end are read ([#1037](https://github.com/ryanrozich/herdr-agent-threads/issues/1037)) ([202d0fe](https://github.com/ryanrozich/herdr-agent-threads/commit/202d0fed119e1e4c9eb92fc442ffa7885ae304f8))
+* **inspector:** a reload in the middle of the Inspector's move opens no second Chat ([#1101](https://github.com/ryanrozich/herdr-agent-threads/issues/1101)) ([019b831](https://github.com/ryanrozich/herdr-agent-threads/commit/019b8311aa3e96e156c14773982afc936a85c7b8))
+* **inspector:** a subagent's row keeps its own run's time and tokens after it is written to again ([#1083](https://github.com/ryanrozich/herdr-agent-threads/issues/1083)) ([d8afa98](https://github.com/ryanrozich/herdr-agent-threads/commit/d8afa98170e62196217f40f1975a75ce65057ae4))
+* **threads:** a Chat keeps getting new turns after its Inspector closes ([#1017](https://github.com/ryanrozich/herdr-agent-threads/issues/1017)) ([c9c1186](https://github.com/ryanrozich/herdr-agent-threads/commit/c9c1186bae99c5169c016f2fad6033fabb75aa78))
+* **threads:** a Codex subagent's chat shows its own part, and an OpenCode subagent's task is not shown as yours ([#1118](https://github.com/ryanrozich/herdr-agent-threads/issues/1118)) ([b86978c](https://github.com/ryanrozich/herdr-agent-threads/commit/b86978ca93776f39252f03ab5302492caea272e2))
+* **threads:** a jump made while older turns come in no longer shows far turns without their text first ([#1143](https://github.com/ryanrozich/herdr-agent-threads/issues/1143)) ([194f19c](https://github.com/ryanrozich/herdr-agent-threads/commit/194f19ce0150ef0ed4d26d179b7f7cc2c66c6661))
+* **threads:** a new turn shows at once in every pane on this computer, after an update too ([#1152](https://github.com/ryanrozich/herdr-agent-threads/issues/1152)) ([1ed261a](https://github.com/ryanrozich/herdr-agent-threads/commit/1ed261ac096532e05402f9a2065ffff99271f76b))
+* **threads:** a Pi session's lines are read by their own fields, calls made at once have each its own time, and a skill shows as it was typed ([#1064](https://github.com/ryanrozich/herdr-agent-threads/issues/1064)) ([942faa1](https://github.com/ryanrozich/herdr-agent-threads/commit/942faa1d5f29e26639f79d503632f02cfc47eaea))
+* **threads:** a Pi turn is shown as running while Pi tries again ([#1062](https://github.com/ryanrozich/herdr-agent-threads/issues/1062)) ([c46f130](https://github.com/ryanrozich/herdr-agent-threads/commit/c46f130f1b389da2ab2c1086fd219a086ed82a65))
+* **threads:** a pin whose turn is no longer in the session says so, and no longer stays at "reading this session" ([#1146](https://github.com/ryanrozich/herdr-agent-threads/issues/1146)) ([7d1674b](https://github.com/ryanrozich/herdr-agent-threads/commit/7d1674b563dd7c598564aa0c72a0b591c05132ac))
+* **threads:** a question's row shows the answer it shares with an agent's message that came later ([#1129](https://github.com/ryanrozich/herdr-agent-threads/issues/1129)) ([06e2df6](https://github.com/ryanrozich/herdr-agent-threads/commit/06e2df6a79870c012b0c3cfaaebc91b20ad83a9f))
+* **threads:** a reader deep in a long open reply keeps their place, and its parts keep their heights ([#1080](https://github.com/ryanrozich/herdr-agent-threads/issues/1080)) ([0a3ae93](https://github.com/ryanrozich/herdr-agent-threads/commit/0a3ae9380ef687d02f9e7ca9656dbf5617edb973))
+* **threads:** a session server started again goes by the hash of the folder it runs from ([#1056](https://github.com/ryanrozich/herdr-agent-threads/issues/1056)) ([ff49782](https://github.com/ryanrozich/herdr-agent-threads/commit/ff49782bc3d576a38a9e2ed914eef5fd0d674cf0))
+* **threads:** a short Inspector shows the newest turn's steps and reply, also while it runs ([#1044](https://github.com/ryanrozich/herdr-agent-threads/issues/1044)) ([0430608](https://github.com/ryanrozich/herdr-agent-threads/commit/04306083420f12283c279485452f5d2bb7b4e831))
+* **threads:** a slow machine no longer holds up the other panes, and one with no room for a command is asked again ([#1094](https://github.com/ryanrozich/herdr-agent-threads/issues/1094)) ([ab5e341](https://github.com/ryanrozich/herdr-agent-threads/commit/ab5e341485693b529f9d367178690f2606de1dc5))
+* **threads:** a stopped draw leaves no stuck flash or notice (TRD-154) ([#1058](https://github.com/ryanrozich/herdr-agent-threads/issues/1058)) ([f38566e](https://github.com/ryanrozich/herdr-agent-threads/commit/f38566e01da3ebf359442590f2977667c93ef925))
+* **threads:** a turn no longer says it took hours when Claude Code's own figure is too long ([#1019](https://github.com/ryanrozich/herdr-agent-threads/issues/1019)) ([1a4715c](https://github.com/ryanrozich/herdr-agent-threads/commit/1a4715c5ab42d830ae12bc3b3333402cd48f50a0))
+* **threads:** a very long session shows its list on a slow computer, and a jump in it lands on its turn ([#1061](https://github.com/ryanrozich/herdr-agent-threads/issues/1061)) ([4dd6cef](https://github.com/ryanrozich/herdr-agent-threads/commit/4dd6cef067aa8f8ef3bce6672758a96346960a91))
+* **threads:** after a jump to a tall turn an update of the mod keeps the Chat on it ([#1138](https://github.com/ryanrozich/herdr-agent-threads/issues/1138)) ([dcb566a](https://github.com/ryanrozich/herdr-agent-threads/commit/dcb566a47e5366a3039b42c4bc27545c49edb416))
+* **threads:** after an update a pane on another machine soon reads with the new scripts ([#1048](https://github.com/ryanrozich/herdr-agent-threads/issues/1048)) ([89d6c49](https://github.com/ryanrozich/herdr-agent-threads/commit/89d6c498ff12e762e0a12cfb6b441bb25cb92941))
+* **threads:** an OpenCode 2 turn goes on after the session is shortened, and background results, shell commands and skills are turns ([#1112](https://github.com/ryanrozich/herdr-agent-threads/issues/1112)) ([68d3d7b](https://github.com/ryanrozich/herdr-agent-threads/commit/68d3d7b3ca8df7895d41d4033d98bc7f13c818d9))
+* **threads:** an OpenCode session shows its newest prompts also when more than 40 wait ([#997](https://github.com/ryanrozich/herdr-agent-threads/issues/997)) ([cd056e3](https://github.com/ryanrozich/herdr-agent-threads/commit/cd056e3c5202501b8fef32ebb3f5624d14191c73))
+* **threads:** an OpenCode session's waiting turns are not made anew at every read without a session server ([#1045](https://github.com/ryanrozich/herdr-agent-threads/issues/1045)) ([b8235c3](https://github.com/ryanrozich/herdr-agent-threads/commit/b8235c32286bd16eeb72d35e48f549db3c367ecf))
+* **threads:** an OpenCode turn stays whole when the session is shortened in the middle of it, and /review, shell commands and refused calls show as they were ([#1059](https://github.com/ryanrozich/herdr-agent-threads/issues/1059)) ([8aafc24](https://github.com/ryanrozich/herdr-agent-threads/commit/8aafc24fbde26f33a2fe437efabe78913aa56ea5))
+* **threads:** closing the Chat by its key leaves the side pane for the next press, not the agent's terminal ([#1026](https://github.com/ryanrozich/herdr-agent-threads/issues/1026)) ([6b63bb9](https://github.com/ryanrozich/herdr-agent-threads/commit/6b63bb9add4f5d5454086f89b04c9709496a2302))
+* **threads:** the Chat keeps its reader's place over an update of the mod ([#1110](https://github.com/ryanrozich/herdr-agent-threads/issues/1110)) ([60401ba](https://github.com/ryanrozich/herdr-agent-threads/commit/60401bad765a6822b4ae89dab2670f823517f0bd))
+* **threads:** the Inspector opened right after the pane no longer waits 17 seconds ([#1051](https://github.com/ryanrozich/herdr-agent-threads/issues/1051)) ([90fe6f2](https://github.com/ryanrozich/herdr-agent-threads/commit/90fe6f29a67287d22c49aff237dcff4b29c8144a))
+* **threads:** the pane follows /new in a Pi that was started with --session ([#1132](https://github.com/ryanrozich/herdr-agent-threads/issues/1132)) ([b659f3b](https://github.com/ryanrozich/herdr-agent-threads/commit/b659f3b604c1166423b9dacd0571e8cb60ef9732))
+* **threads:** the replies and calls of an OpenCode 2.4 or newer session show again ([#1078](https://github.com/ryanrozich/herdr-agent-threads/issues/1078)) ([d4e7bb2](https://github.com/ryanrozich/herdr-agent-threads/commit/d4e7bb2c101a77d623bf08679b7cde0e99701a3c))
+* **threads:** with two Pinned panes on a session, both say at once that a pin is gone ([#1149](https://github.com/ryanrozich/herdr-agent-threads/issues/1149)) ([4678b7c](https://github.com/ryanrozich/herdr-agent-threads/commit/4678b7c357d2a8aedc45e946a0012d0a70533c36))
+
+
+### Performance Improvements
+
+* **threads:** a pane asks the session server which session its agent is in, with one request ([#1119](https://github.com/ryanrozich/herdr-agent-threads/issues/1119)) ([f63672a](https://github.com/ryanrozich/herdr-agent-threads/commit/f63672a1a746cc8f9da46fa03a074e9312ffd3d6))
+* **threads:** a very long session shows its list soon after it is read, and jumps in it land on their turn ([#1111](https://github.com/ryanrozich/herdr-agent-threads/issues/1111)) ([815e61a](https://github.com/ryanrozich/herdr-agent-threads/commit/815e61aaa1c54d91c4b34de59f72b73f641d7c07))
+* **threads:** the first pane after a start no longer reads the mod's own scripts when they are in place ([#1068](https://github.com/ryanrozich/herdr-agent-threads/issues/1068)) ([15d3ff2](https://github.com/ryanrozich/herdr-agent-threads/commit/15d3ff229ace71019ff855c3b487501979348d8f))
+
+## [1.5.0](https://github.com/ryanrozich/herdr-agent-threads/compare/v1.4.0...v1.5.0) (2026-12-31)
+
+
+### Features
+
+* **inspector:** the Message tab draws the model's words as the Chat does ([#982](https://github.com/ryanrozich/herdr-agent-threads/issues/982)) ([dfdf401](https://github.com/ryanrozich/herdr-agent-threads/commit/dfdf40123b60afd46523ff3d00d95a080e3627c5))
+* **inspector:** the Thinking tab draws Markdown as the Chat does ([#979](https://github.com/ryanrozich/herdr-agent-threads/issues/979)) ([dde4349](https://github.com/ryanrozich/herdr-agent-threads/commit/dde43498000691004dd6132cae1c40576a707d1d))
+* **server:** a client can read a session's pins from the session server ([#755](https://github.com/ryanrozich/herdr-agent-threads/issues/755)) ([997f9c2](https://github.com/ryanrozich/herdr-agent-threads/commit/997f9c2572585245374bcad6402d99a6e83f18b3))
+
+
+### Bug Fixes
+
+* An export should attach every helper's calls to that helper (TRD-44) ([#948](https://github.com/ryanrozich/herdr-agent-threads/issues/948)) ([8c98985](https://github.com/ryanrozich/herdr-agent-threads/commit/8c98985f28c3f18faf36b9db3e4d25a4a59c8462))
+* **chat:** a teammate's message shows its bold words in bold, not between asterisks ([#956](https://github.com/ryanrozich/herdr-agent-threads/issues/956)) ([352b0ea](https://github.com/ryanrozich/herdr-agent-threads/commit/352b0ea04980899ef671e7f2b5fa89b36d3032ab))
+* **chat:** Home stays on the first turn when Herdr stops a row's drawing ([#969](https://github.com/ryanrozich/herdr-agent-threads/issues/969)) ([f0abbee](https://github.com/ryanrozich/herdr-agent-threads/commit/f0abbeebe149314580a249ba455acac4e5f58470))
+* count the totals from turn headings only (TRD-149) ([#887](https://github.com/ryanrozich/herdr-agent-threads/issues/887)) ([7a97d38](https://github.com/ryanrozich/herdr-agent-threads/commit/7a97d383c2851c62a13ce3990ea9c4de36d9b5be))
+* **inspector:** a call's output that fits stays still under the wheel ([#962](https://github.com/ryanrozich/herdr-agent-threads/issues/962)) ([2ab87b5](https://github.com/ryanrozich/herdr-agent-threads/commit/2ab87b5f6aed3d354b73e324637dca5df4555ebd))
+* **inspector:** Home after a click goes to the first turn and stays there ([#936](https://github.com/ryanrozich/herdr-agent-threads/issues/936)) ([9a8efbb](https://github.com/ryanrozich/herdr-agent-threads/commit/9a8efbbac8158bcd68c7ae57ce2f61604371d133))
+* **inspector:** Show more leaves the text of a message or of thinking where it is ([#1042](https://github.com/ryanrozich/herdr-agent-threads/issues/1042)) ([a4cdfd9](https://github.com/ryanrozich/herdr-agent-threads/commit/a4cdfd92c43da9596fccb88866942b7682f91955))
+* **inspector:** the list stays whole while Home brings in a very long session ([#939](https://github.com/ryanrozich/herdr-agent-threads/issues/939)) ([a090ce1](https://github.com/ryanrozich/herdr-agent-threads/commit/a090ce16c605eea5289505b19bee2c1854f0239e))
+* **inspector:** the status line gives no figure of a part of the session ([#891](https://github.com/ryanrozich/herdr-agent-threads/issues/891)) ([cf420e7](https://github.com/ryanrozich/herdr-agent-threads/commit/cf420e77a4061ef3b60be85ad097653cdf5b58d2))
+* **inspector:** the time worked leaves out Cursor turns whose time was only first seen ([#1040](https://github.com/ryanrozich/herdr-agent-threads/issues/1040)) ([ecdeea9](https://github.com/ryanrozich/herdr-agent-threads/commit/ecdeea9a6e9c84d02d91223c914078ecede0e578))
+* **inspector:** the timeline says why its lanes are empty for an agent whose calls have no times ([#922](https://github.com/ryanrozich/herdr-agent-threads/issues/922)) ([76a89e1](https://github.com/ryanrozich/herdr-agent-threads/commit/76a89e1a952b52afb3ff62e23d8558653c5bef00))
+* keep the debug report current on long sessions (TRD-120) ([#919](https://github.com/ryanrozich/herdr-agent-threads/issues/919)) ([284190c](https://github.com/ryanrozich/herdr-agent-threads/commit/284190c4e95d68b1d171bd8565b68abc3d279d24))
+* **server:** the session server ends after going back to a version without one ([#960](https://github.com/ryanrozich/herdr-agent-threads/issues/960)) ([186a55d](https://github.com/ryanrozich/herdr-agent-threads/commit/186a55dd2f82d4a8d6921cbb13c8b80e39796bde))
+* **server:** two agents' sessions at one path stay apart, four new sessions are read at a time, and no script outlives the server ([#908](https://github.com/ryanrozich/herdr-agent-threads/issues/908)) ([af7ad08](https://github.com/ryanrozich/herdr-agent-threads/commit/af7ad081eb957a3600496394a0c047aafc0cf25d))
+* show when an untimed Cursor prompt was first seen (TRD-285) ([#879](https://github.com/ryanrozich/herdr-agent-threads/issues/879)) ([0f9f11b](https://github.com/ryanrozich/herdr-agent-threads/commit/0f9f11b12fcd8eec15b427393eaf627a8ac5d7d5))
+* **threads:** a call that could not be read is read again when you open it again ([#961](https://github.com/ryanrozich/herdr-agent-threads/issues/961)) ([1283390](https://github.com/ryanrozich/herdr-agent-threads/commit/1283390a050f8998b02e63e04a27fde6a5a2b677))
+* **threads:** a click while the session opens leaves the keyboard with the pane ([#932](https://github.com/ryanrozich/herdr-agent-threads/issues/932)) ([8874005](https://github.com/ryanrozich/herdr-agent-threads/commit/8874005ed739c93f5e9fe4cc730383053cd6c0e9))
+* **threads:** a long paragraph in the open turn no longer stops draw after draw ([#931](https://github.com/ryanrozich/herdr-agent-threads/issues/931)) ([95beb40](https://github.com/ryanrozich/herdr-agent-threads/commit/95beb4098e234783af44ce74764312425a245d08))
+* **threads:** an OpenCode session keeps its totals while prompts wait, and is not read over and over ([#957](https://github.com/ryanrozich/herdr-agent-threads/issues/957)) ([e5211d7](https://github.com/ryanrozich/herdr-agent-threads/commit/e5211d7795014712e60bff7be15cde4d9a685b5c))
+* **threads:** Home reaches the first turn in a session of thousands of turns ([#933](https://github.com/ryanrozich/herdr-agent-threads/issues/933)) ([d409871](https://github.com/ryanrozich/herdr-agent-threads/commit/d40987142d3f73365ea2abbbdf61ab4c8eb23e1e))
+* **threads:** no empty bubble while the newest prompt of a very large session is still being read ([#953](https://github.com/ryanrozich/herdr-agent-threads/issues/953)) ([c88600e](https://github.com/ryanrozich/herdr-agent-threads/commit/c88600efa8d1767d3e38104b18a498af87c2d430))
+* **threads:** older turns and rows go on coming after Herdr stopped a request for them ([#983](https://github.com/ryanrozich/herdr-agent-threads/issues/983)) ([e85409c](https://github.com/ryanrozich/herdr-agent-threads/commit/e85409c8c1d771537c9879094061e01ce5bfca62))
+* **threads:** on a bad link a running agent is not said to have exited, and a slow lookup is not taken for lost ([#959](https://github.com/ryanrozich/herdr-agent-threads/issues/959)) ([dae21b4](https://github.com/ryanrozich/herdr-agent-threads/commit/dae21b40d810dc83f5dd301eba7d76cddcaef2f3))
+* **threads:** one lost answer no longer keeps a pane at "Finding…" for half a minute ([#975](https://github.com/ryanrozich/herdr-agent-threads/issues/975)) ([392a10c](https://github.com/ryanrozich/herdr-agent-threads/commit/392a10c10ab35ced9a9c01f8f86ffb1a0a8425ae))
+* **threads:** open panes show the session again within seconds after an update ([#991](https://github.com/ryanrozich/herdr-agent-threads/issues/991)) ([e3c4d43](https://github.com/ryanrozich/herdr-agent-threads/commit/e3c4d43c9f5ce78bd04b64a5bf3f02ba10003773))
+* **threads:** p no longer makes a pin that is soon lost while a very large session is still being read ([#954](https://github.com/ryanrozich/herdr-agent-threads/issues/954)) ([2155b2c](https://github.com/ryanrozich/herdr-agent-threads/commit/2155b2cd0d74d0b79af12dae4b90a62093560ca9))
+* **threads:** rows drawn while a long read is still coming in do not stay old ([#907](https://github.com/ryanrozich/herdr-agent-threads/issues/907)) ([c091582](https://github.com/ryanrozich/herdr-agent-threads/commit/c091582afbebef3d4e4087625311d4a0c014eded))
+* **threads:** the Chat keeps its turns when the Inspector opens along the bottom ([#974](https://github.com/ryanrozich/herdr-agent-threads/issues/974)) ([63c393a](https://github.com/ryanrozich/herdr-agent-threads/commit/63c393a084c4211671b3a9ca478af6c401109540))
+* **threads:** the header's tooltip gives the whole session's tokens, and totals say they are loading while a file is read again ([#937](https://github.com/ryanrozich/herdr-agent-threads/issues/937)) ([4887ccf](https://github.com/ryanrozich/herdr-agent-threads/commit/4887ccf11cff73726cbe7b06a069c2125b745e27))
+* **threads:** the header's turn count leaves out hidden agent messages that are not loaded ([#889](https://github.com/ryanrozich/herdr-agent-threads/issues/889)) ([166cbe9](https://github.com/ryanrozich/herdr-agent-threads/commit/166cbe9aa2a817d01811cbe237460cf4544b2167))
+* **threads:** the Inspector no longer freezes when a very long session gets a new turn ([#986](https://github.com/ryanrozich/herdr-agent-threads/issues/986)) ([091009f](https://github.com/ryanrozich/herdr-agent-threads/commit/091009f8a2bd4884f27ed907a9cffd99d71889f2))
+* **threads:** the loading card counts every prompt also after a sender rule changed ([#951](https://github.com/ryanrozich/herdr-agent-threads/issues/951)) ([4bb91e9](https://github.com/ryanrozich/herdr-agent-threads/commit/4bb91e903fb61c1e2ee47e460dcf870c9dd5aa19))
+* **threads:** the turns in view have their text while a long session's list is still being built ([#905](https://github.com/ryanrozich/herdr-agent-threads/issues/905)) ([d2891d3](https://github.com/ryanrozich/herdr-agent-threads/commit/d2891d360737187f0b83a81be8b5e3a09564318e))
+
 ## [1.4.0](https://github.com/ryanrozich/herdr-agent-threads/compare/v1.3.0...v1.4.0) (2026-12-30)
 
 

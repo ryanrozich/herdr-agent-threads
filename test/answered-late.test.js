@@ -106,3 +106,33 @@ test("a sliced build does not go on once the old prompt it built as open is answ
   expect(s.turns[2].answeredBy).toBe(5);
   expect(v.jobGoesOn(job)).toBe(false);
 });
+
+// The slice that built turn A ends before the last turn, and waits a draw to size its rows: what
+// came in that time was in no row, and nothing built turn A again.
+test("a prompt left with no reply shows its answer when that comes while the rows of a slice in the middle wait to be sized", async () => {
+  const { v, cx, s } = await chat([...answered(40, 1), prompt("Turn A: the alpha question.", 1, 2000), ...answered(110, 1, 42).filter((e) => e.k !== "d"), prompt("Turn C: the gamma question.", 1, 2003)]);
+  v.dropKept();
+  v.rowsKey = null;
+  v.rowBuild = null;
+  // One turn a slice, up to before turn A.
+  v.buildMax = () => -1;
+  for (let k = 0; k < 60 && !(v.rowJob?.from?.own && v.rowJob.from.ti >= 10 && !v.rowJob.sizing); k++) { draw(v, cx); cx.flush(0); }
+  expect(v.rowJob.from.ti).toBeLessThan(40);
+  // Then one of about 100 turns, the last of which takes the time that is left.
+  v.buildMax = () => 200;
+  const { turnRows } = v;
+  let n = 0;
+  v.turnRows = function (...a) {
+    if (++n === 100) { const t = performance.now(); while (performance.now() - t < 220); }
+    return turnRows.apply(this, a);
+  };
+  draw(v, cx);
+  v.turnRows = turnRows;
+  const upTo = v.rowJob.sizing.info.resume.ti;
+  expect([upTo > 41, upTo < 151]).toEqual([true, true]);
+  for (const e of ends(1)) apply(s, e);
+  expect(s.turns[40].answeredBy).toBe(152);
+  v.buildMax = () => 1000;
+  settleRows(v, cx);
+  expect(row(v, 41)).toContain("Answered together with #152");
+});

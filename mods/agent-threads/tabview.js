@@ -3,7 +3,7 @@
 // `this` is the pane, as in a method written there. Nothing here keeps state: the pane's own
 // fields are dtab (the tab picked for a call), dtabs (the tab picked for a turn's heading and
 // for a text the model wrote) and dsheet (the last sheet made, kept until what it was made
-// from changes).
+// from changes) and dmore (the row whose menu of tabs is open).
 //
 // What a tab says is made in core/ as data (core/usage.js: a sheet of blocks and rows) and only
 // drawn here, so the session server can answer the same sheet.
@@ -11,12 +11,13 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { droppedOf } from "./budget.js";
 import { ICON } from "./shared.js";
-import { rowTabs, tabKind, tabNow, stepTab, sheetTab, callRead, TAB_FIRST, THINK_PAGE } from "./detail.js";
+import { rowTabs, tabFit, TAB_MENU_W, TAB_NAMES, tabKind, tabNow, stepTab, callRead, TAB_FIRST, THINK_PAGE } from "./detail.js";
 import { harnessOfFile } from "./harness.js";
 import { keepsThinking, mayThink, readThinking, showsThinking, thinkingView, thinkChunks, PROMPT_HEAD } from "./core/thinking.js";
 import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
 import { LEDGER_KINDS } from "./ledger.js";
 import { thinkPage } from "./thinkmd.js";
+import { summaryLines } from "./sumtab.js";
 import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
 import { turnTiming, callTiming } from "./core/timing.js";
 
@@ -53,7 +54,8 @@ export class TabViewMethods {
     // Steps: on a call that started a subagent, for an agent that writes the subagent's own
     // transcript where the session names it (core/steps.js keepsSteps).
     const steps = kind === "call" && Boolean(r.sub) && Boolean(s?.file) && keepsSteps(harnessOfFile(s.file));
-    const tabs = rowTabs(kind, { usage: sessionCounted(s), thinking, steps });
+    // Schema: on a call, once the session is known to keep its tools' definitions (schemaview.js).
+    const tabs = rowTabs(kind, { usage: sessionCounted(s), thinking, steps, schema: kind === "call" && this.schemaKept(s) });
     const picked = kind === "call" ? this.dtab : this.dtabs?.[kind];
     return { kind, tabs, tab: tabNow(tabs, picked, TAB_FIRST[kind]) };
   }
@@ -66,6 +68,7 @@ export class TabViewMethods {
   }
   // A press on a tab, or [ and ]: the tab stays for the next row of the same kind.
   pickTab(kind, tab) {
+    this.dmore = null;
     if (kind === "call") this.dtab = tab;
     else this.dtabs = { ...(this.dtabs ?? {}), [kind]: tab };
   }
@@ -80,7 +83,7 @@ export class TabViewMethods {
   // until the session, its turns, the turn's counts or the row itself change (a turn's rows are
   // made again when the turn moves on). null for a tab that is no sheet.
   tabSheet(r, tab) {
-    if (!sheetTab(tab) || tab === "thinking" || tab === "steps") return null;
+    if (tab !== "usage" && tab !== "timing") return null;
     const s = this.sessions[r.si];
     const turn = r.turn;
     // A row of a turn the pane does not hold (ledgerfeed.js, r.old) has no turn: its times are
@@ -97,7 +100,7 @@ export class TabViewMethods {
       // session's own number.
       const h = this.headOf(r);
       const hn = h ? { ...h, n: h.old ? h.n : h.n + dropped } : null;
-      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read);
+      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read, harnessOfFile(s.file ?? "") === "pi");
     } else sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
     this.dsheet = { k, r, sheet };
     return sheet;
@@ -114,7 +117,7 @@ export class TabViewMethods {
   // listed, so the pane says so and nothing moves.
   pickRow(key, cx) {
     if (!this.ledgerRows().some((r) => r.key === key)) {
-      this.say("That call is not in the list: a filter leaves it out", "info", cx, 4000);
+      this.say("That row is not in the list: a filter leaves it out", "info", cx, 4000);
       return false;
     }
     this.tsel = key;
@@ -126,20 +129,53 @@ export class TabViewMethods {
   // sheet a figures tab shows.
   tabReport(r) {
     const { kind, tabs, tab } = this.rowTabs(r);
-    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null, thinking: tab === "thinking" ? this.thinkReport() : null, steps: tab === "steps" ? this.stepsReport() : null };
+    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null, thinking: tab === "thinking" ? this.thinkReport() : null, steps: tab === "steps" ? this.stepsReport() : null, schema: tab === "schema" ? this.schemaReport() : null };
   }
   // The tab buttons of a detail, in a row's chain: each takes a press, and the one shown is
   // raised. labels: each tab's words (detail.js tabLabels).
-  // tight: five tabs in a narrow detail, drawn closer and a little smaller (detail.js TABS_TIGHT_W).
-  tabButtons(t, kind, tabs, tab, labels, tight = false) {
+  tabButtons(t, kind, tabs, tab, labels, look = { size: 12, px: 8 }) {
     return tabs.map((key) => {
       const on = tab === key;
-      return h_flex().id(`th-traj-tab-${key}`).flex_none().h(24).px(tight ? 5 : 8).items_center().rounded(5).cursor_pointer()
-        .text_size(tight ? 11.5 : 12).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
+      return h_flex().id(`th-traj-tab-${key}`).flex_none().h(24).px(look.px).items_center().rounded(5).cursor_pointer()
+        .text_size(look.size).text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.raised))
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => { cx.stop_propagation(); this.pickTab(kind, key); cx.notify(); })
         .child(labels[key]);
     });
+  }
+  // The tabs line of a call's detail bodyW px wide and h px tall: { row, menu, full }. Names that do not fit are in a
+  // menu at its end (detail.js tabFit); the tab shown is always on the line. more: the px the
+  // detail's own buttons take there. menu: what the detail draws over its body while the menu is
+  // open (this.dmore, the key of the row it was opened on), else null. full: the names take
+  // all the room the line has, so the detail's buttons need no space before them.
+  tabsLine(t, r, kind, tabs, tab, labels, bodyW, h, more = 0) {
+    // The line count goes from Output's name before any name goes from the line.
+    const on = tabs.indexOf(tab);
+    let names = labels;
+    let fit = tabFit(tabs.map((k) => names[k]), bodyW, on, more);
+    if (fit.rest.length) { names = { ...labels, result: TAB_NAMES.result }; fit = tabFit(tabs.map((k) => names[k]), bodyW, on, more); }
+    const open = fit.rest.length > 0 && this.dmore === r.key;
+    const buttons = () => this.tabButtons(t, kind, fit.shown.map((i) => tabs[i]), tab, names, fit);
+    // A menu that is not drawn (the names fit now, or another row shows) is closed, so Esc closes
+    // what is on screen.
+    if (!open) this.dmore = null;
+    const row = h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(fit.gap).items_center().border_b(1).border_color(t.border)
+      // In a font wider than reckoned the last name is cut, not the menu's button.
+      .when(!fit.rest.length, (el) => el.children(buttons()))
+      .when(fit.rest.length > 0, (el) => el.child(h_flex().flex_1().min_w(0).overflow_hidden().gap(fit.gap).children(buttons())).child(h_flex().id("th-traj-tab-more").flex_none().w(TAB_MENU_W - 3).h(24).justify_center().items_center().rounded(5).cursor_pointer()
+        .when(open, (b) => b.bg(t.raised)).hover((s) => s.bg(t.hover)).tooltip(`More tabs: ${fit.rest.map((i) => names[tabs[i]]).join(", ")}`)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.dmore = open ? null : r.key; cx.notify(); })
+        .child(svg(ICON("chevron-down")).size(12).text_color(open ? t.foreground : t.dim))));
+    // Under the line, or as high as it must be to fit in a short detail.
+    const top = Math.max(2, Math.min(64, h - 12 - 28 * fit.rest.length));
+    const menu = open && div().id("th-traj-tab-catch").absolute().top(0).left(0).right(0).bottom(0)
+      .on_click((_e, cx) => { cx.stop_propagation(); this.dmore = null; cx.notify(); })
+      .child(v_flex().id("th-traj-tab-menu").absolute().top(top).right(8).p(4).gap(2).rounded(6).bg(t.raised).border_1().border_color(t.border)
+        .children(fit.rest.map((i) => h_flex().id(`th-traj-tab-${tabs[i]}`).h(26).px(10).items_center().rounded(4).cursor_pointer()
+          .text_size(12).text_color(t.foreground).hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.pickTab(kind, tabs[i]); cx.notify(); })
+          .child(names[tabs[i]]))));
+    return { row, menu: menu || null, full: fit.rest.length > 0 };
   }
   // A sheet's lines for a body `inner` px wide: each block's title, its rows (the label, then
   // the value; a number is set at the right of its column, in the pane's monospace font, so a
@@ -171,7 +207,7 @@ export class TabViewMethods {
   sheetBody(t, r, tab, inner, inks = null) {
     return v_flex().id("th-traj-detail-body").flex_1().min_h(0)
       .child(v_flex().id(`th-traj-detail-scroll:${r.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(tab === "steps" ? 2 : 6)
-        .children(tab === "thinking" ? this.thinkLines(t, r, inner) : tab === "steps" ? this.stepLines(t, r, inner, inks) : this.sheetLines(t, this.tabSheet(r, tab), inner)));
+        .children(tab === "summary" ? summaryLines(this, t, r, inner) : tab === "thinking" ? this.thinkLines(t, r, inner) : tab === "steps" ? this.stepLines(t, r, inner, inks) : tab === "schema" ? this.schemaLines(t, r, inner) : this.sheetLines(t, this.tabSheet(r, tab), inner)));
   }
 
   // ---- Steps: what a subagent did, read from its own transcript when its tab is picked ----
@@ -187,7 +223,8 @@ export class TabViewMethods {
     let id = null;
     // The subagent's record under its id is the call's own record; in a session that came from
     // a session server the two are copies, told by the call's id on the record.
-    if (a) for (const [k, v] of s.agentIds ?? []) if (v === a || (v?.id != null && v.id === r.call)) { id = k; break; }
+    if (a?.of) id = a.of;
+    else if (a) for (const [k, v] of s.agentIds ?? []) if (v === a || (v?.id != null && v.id === r.call)) { id = k; break; }
     const file = subFile(s.file, harnessOfFile(s.file), id);
     const key = `${s.on ?? ""}|${file ?? `${s.file}#${r.call}`}`;
     // Running by the row's own words, which follow the running rule (core/ledger.js): a
