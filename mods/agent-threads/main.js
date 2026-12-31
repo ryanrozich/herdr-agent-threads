@@ -125,7 +125,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink, ownTurn } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink, ownTurn, startedLate, lateServer } from "./localsrv.js";
 import { HARNESS, NO_WHOLE, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, quotePaste, MARKS, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -1053,6 +1053,7 @@ async function startServerNow(on, dir, hash, ask) {
     if (h.h || (h.why !== "no answer" && h.code !== 7)) return h.h ? h : false;
     if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
   }
+  if (!on) startedLate();
   return false;
 }
 // Herdr-core's refusal of a name a live terminal on the machine has: its error kind name_taken,
@@ -3313,6 +3314,7 @@ export default class Threads extends View {
           // Node cannot run one (localOn).
           const srv = s.on ? serverOn(s.on) : this.localOn() && (await linkUp());
           if (!live()) return;
+          if (!s.on && !srv) lateServer(this, s, cx);
           if (!s.on && !srv && this.serverLocal !== true) this.wsLetGo();
           else if (!s.on && !srv && this.wsSubbed) { windowState().ws?.unsubscribe(this); this.wsSubbed = null; }
           const moved = Boolean(s.srv) !== srv && (s.srv || s.offset || s.turns.length);

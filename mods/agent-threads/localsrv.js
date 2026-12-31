@@ -51,6 +51,7 @@ export function clearLocalNo() {
   w.localNo = null;
   w.wsFails = 0;
   w.wsDownAt = null;
+  w.wsLate = null;
   if (w.ws?.state === "down") w.ws.downAt = null;
 }
 
@@ -106,6 +107,26 @@ export function parseWsInfo(r) {
 export const WS_RETRY_MS = 10 * 60 * 1000;
 export const WS_RETRY_MAX = 4 * 60 * 60 * 1000;
 export const retryAfter = (fails) => Math.min(WS_RETRY_MS * 2 ** Math.max(0, fails - 1), WS_RETRY_MAX);
+// A server Herdr did start, and that gave no answer in the start's time (main.js startServerNow),
+// may be about to: a busy computer, right after an update. So the window asks once more,
+// WS_LATE_MS after that link went down, before the long wait, and the first try is no failure.
+// wsLate: "due" until that one more try, then "asked" until it ends.
+export const WS_LATE_MS = 2000;
+export function startedLate() {
+  const w = windowState();
+  if (w.wsLate !== "asked") w.wsLate = "due";
+}
+// A pane begins to read session s without the server: where that one more try is due it asks again
+// then, and once the link is up the pane goes over to the server. A first read still going on starts
+// over, as with Retry (the server gives the newest turns first); one that has ended keeps its turns.
+export function lateServer(pane, s, cx) {
+  if (windowState().wsLate !== "due" || !pane.localOn()) return;
+  pane.after(cx, WS_LATE_MS + 100, async (cx) => {
+    if (pane.current() !== s || !pane.localOn() || !(await pane.wsUp(cx)) || pane.current() !== s || s.srv) return;
+    if (s.loaded) pane.read(cx);
+    else pane.retryRead(cx);
+  });
+}
 const NO_LINK = { request: () => Promise.reject(Object.assign(new Error("No connection to this computer's session server"), { lost: true })), up: false, ready: () => Promise.resolve(false) };
 export const localLinkOf = () => windowState().ws ?? NO_LINK;
 // The link, opened when the window has none (or one that went down long enough ago; inside
@@ -125,7 +146,8 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
   const was = w.ws;
   if (was && was.state !== "down") return was;
   const downAt = (was ? was.downAt : w.wsDownAt) ?? 0;
-  if (Date.now() - downAt <= retryAfter(w.wsFails ?? 0)) return was ?? NO_LINK;
+  if (Date.now() - downAt <= (w.wsLate === "due" ? WS_LATE_MS : retryAfter(w.wsFails ?? 0))) return was ?? NO_LINK;
+  if (w.wsLate) w.wsLate = "asked";
   const ws = async () => {
     const m = await Promise.resolve().then(mod).catch(() => null);
     return typeof m?.WebSocket?.connect === "function" ? m.WebSocket : null;
@@ -150,8 +172,9 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
   // (localNo, which has its own wait): one more. A link closed before either (the switch, its
   // pane) counts as neither.
   link.start().then((up) => {
-    if (up) { w.wsFails = 0; w.wsDownAt = null; }
-    else if (link.downAt != null && !w.localNo) w.wsFails = (w.wsFails ?? 0) + 1;
+    if (up) { w.wsFails = 0; w.wsDownAt = null; w.wsLate = null; }
+    else if (w.wsLate === "due") return;
+    else if (link.downAt != null && !w.localNo) { w.wsFails = (w.wsFails ?? 0) + 1; w.wsLate = null; }
   });
   return link;
 }
