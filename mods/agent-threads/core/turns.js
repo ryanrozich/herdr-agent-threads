@@ -357,9 +357,10 @@ function newTurn(s, e) {
 // Steps (turn.steps): the text said since the last call becomes an interim text step, and the
 // call joins the group of calls in a row, or starts one. Herdr draws nothing for Markdown
 // over 4,096 characters, so a text step keeps STEP_TEXT; a group keeps its first STEP_CALLS
-// names and counts the rest. Past STEP_MAX steps, later text is dropped (counted) and
-// calls join the last group, so a turn of thousands of calls stays small. STEP_TEXT is under
-// ui.js MD_MAX, the size the reply's Markdown blocks are cut to. A "final" step (takeFinal) is
+// names and counts the rest (the ATIF export's reader, keepWakes, names them all). Past
+// STEP_MAX steps, later text is dropped (counted) and calls join the last group, so a turn of
+// thousands of calls stays small. STEP_TEXT is under ui.js MD_MAX, the size the reply's
+// Markdown blocks are cut to. A "final" step (takeFinal) is
 // a marked answer in its place: whole, and kept past STEP_MAX.
 //
 // Times: a text step's at is when its first text was written. A group with a call that has an
@@ -498,7 +499,7 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   // (g.count, which goes on past the calls the group names).
   if ((!text || held > withheld) && reason) (g.rc ??= {})[g.count] = reason;
   if (Math.min(withheld, held)) (g.hc ??= {})[g.count] = Math.min(withheld, held);
-  if (g.calls.length < STEP_CALLS) {
+  if (s.keepWakes || g.calls.length < STEP_CALLS) {
     g.calls.push(String(name ?? "tool"));
     // The call's id in the transcript, for calls.sh to find its input and output on demand.
     // A group gets ids only once a call has one, so agents that record none carry no list.

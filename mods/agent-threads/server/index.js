@@ -39,6 +39,13 @@ const READ_ERR_CHARS = 200;
 const RUN_MS = 120000;
 // How long an extractor that was told to end has to remove its temporary files.
 const END_MS = 2000;
+// How many scripts read sessions for the first time at once. The rest wait, first come first
+// served; a script's time (RUN_MS) counts from its own start. One that has run for PLACE_MS keeps
+// no other out any more: with four that hang, the next waits for that long and not for RUN_MS.
+export const EXTRACTORS = 4;
+const PLACE_MS = 5000;
+// How long a server that closes lets its scripts end by themselves.
+const CLOSE_MS = 1000;
 // How long a session's watchers stay after its last follow returned.
 const WATCH_KEEP_MS = 30000;
 // The least time between two reads that a followed session's changes start: the first change
@@ -125,8 +132,9 @@ class ReadFailed extends Error {
 // so a stalled read fails and lets go of its session. signal: the request's own (cancelled, or
 // past its deadline), which ends it the same way, with exit 125. spawn, not execFile, which
 // does not pass `detached` on: the script must lead a process group of its own for the group
-// to be ended, or only the sh goes and its perl and jq read on.
-function run(args, env, ms = RUN_MS, signal = null) {
+// to be ended, or only the sh goes and its perl and jq read on. live: a set that holds the
+// script's way to be signalled while it runs (createServer close).
+function runGroup(args, env, ms = RUN_MS, signal = null, live = null) {
   return new Promise((resolve) => {
     let timer = null;
     let settled = false;
@@ -142,6 +150,7 @@ function run(args, env, ms = RUN_MS, signal = null) {
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
     const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
     try { child = spawn("sh", args, { env, detached: true }); } catch (err) { failed(String(err?.message ?? err)); return; }
+    live?.add(send);
     const take = (stream, add) => {
       stream.setEncoding("utf8");
       stream.on("data", (d) => {
@@ -152,8 +161,9 @@ function run(args, env, ms = RUN_MS, signal = null) {
     };
     take(child.stdout, (d) => { stdout += d; });
     take(child.stderr, (d) => { stderr += d; });
-    child.on("error", (err) => failed(String(err?.message ?? err)));
+    child.on("error", (err) => { if (child.pid == null) live?.delete(send); failed(String(err?.message ?? err)); });
     child.on("close", (code, sig) => {
+      live?.delete(send);
       // A child of the sh can outlive it: the timer is for that one.
       try { if (killer) process.kill(-child.pid, 0); } catch { clearTimeout(killer); }
       if (typeof code === "number") done({ code, stdout, stderr });
@@ -217,11 +227,15 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   e.readAt = now();
   s.error = null;
 }
-// script: a tail's read (tailOf), which stays with the script.
+// script: a tail's read (tailOf), which stays with the script. place: waits for one of the server's
+// places (EXTRACTORS), for this chunk only, so a long session keeps no other out. A tail's read has
+// none and waits for no other: it is what a client sees first, and small. Neither has the read
+// of what a session gained since it was read to its end.
 async function extract(e, chunk) {
   const out = e.script ? null : await extractChunk({ file: e.file, offset: e.s.offset, max: chunk, harness: e.harness, env: e.env, ms: e.runMs });
   if (out !== null) return out;
-  const r = await run(readArgs(e, e.s.offset, chunk), e.env, e.runMs);
+  const read = () => (e.run ?? runGroup)(readArgs(e, e.s.offset, chunk), e.env, e.runMs);
+  const r = await (e.place && !e.s.loaded ? e.place(read) : read());
   if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
   return r.stdout;
 }
@@ -368,13 +382,18 @@ export function restartSession(e) {
   if (e.ledger) e.ledger = null;
 }
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
+// What one session is held by: its agent, its file and, in OpenCode, its database and id. One
+// path asked for as another agent's is another session.
+const keyOf = (x) => [x.harness, x.file, ...(x.harness === "opencode" ? [x.db ?? "", x.oid ?? ""] : [])].join("\u0000");
+
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, placeMs = PLACE_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
+  // By keyOf, as retired, senders and the search's streams are.
   const sessions = new Map();
-  // The version each session let go of had, by file: one asked for again starts above it, so a
+  // The version each session let go of had: one asked for again starts above it, so a
   // cursor or next token from before is stale.
   const retired = new Map();
-  // The sender rules a client sent for a file with open, by file: { sig, rules, notes }. Kept
+  // The sender rules a client sent for a session with open: { sig, rules, notes }. Kept
   // for the server's run, so a session let go of and named again is marked as it was.
   const senders = new Map();
   const timers = new Set();
@@ -389,6 +408,24 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const had = (e) => Boolean(e.s.loaded && !e.s.missing);
   const stats = () => ({ up_ms: now() - born, fresh, memory, dropped, held: { n: sessions.size, bytes: [...sessions.values()].reduce((n, e) => n + heldBytes(e), 0) } });
   let closed = false;
+  let muted = false;
+  // The scripts running now, each as the function that signals its process group. None starts
+  // once the server is closed.
+  const live = new Set();
+  const run = (args, env, ms, signal) => (closed ? Promise.resolve({ code: 125, stdout: "", stderr: "the server is closed" }) : runGroup(args, env, ms, signal, live));
+  // One of the EXTRACTORS places, for as long as fn takes, or placeMs if that is less.
+  let reads = 0;
+  const line = [];
+  const place = async (fn) => {
+    if (reads < EXTRACTORS) reads++;
+    else await new Promise((r) => line.push(r));
+    // A place goes from one to the next in line.
+    let mine = true;
+    const give = () => { if (!mine) return; mine = false; if (line.length) line.shift()(); else reads--; };
+    const timer = setTimeout(give, placeMs);
+    timer.unref?.();
+    try { return await fn(); } finally { clearTimeout(timer); give(); }
+  };
   let subs = 0;
   let images = null;
   // The search index of a long session (searchindex.js). Only a server given a folder for it
@@ -420,12 +457,13 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const exports = createExports({ gen: GEN, run, env, now, later, cancel, keepMs, runMs: exportMs, ReadFailed });
 
   function entryOf(req) {
-    let e = sessions.get(req.file);
+    const key = keyOf(req);
+    let e = sessions.get(key);
     if (!e) {
-      const s = freshSession(req.file, req.harness, senders.get(req.file)?.rules ?? null);
-      s.version = retired.has(req.file) ? retired.get(req.file) + 1 : 0;
-      e = { file: req.file, back: retired.has(req.file), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
-      sessions.set(req.file, e);
+      const s = freshSession(req.file, req.harness, senders.get(key)?.rules ?? null);
+      s.version = retired.has(key) ? retired.get(key) + 1 : 0;
+      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
+      sessions.set(key, e);
     }
     e.used = now();
     sweep(e);
@@ -463,8 +501,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     cancel(e.keep);
     e.tail = null;
     index.forget(e);
-    sessions.delete(e.file);
-    retired.set(e.file, e.s.version);
+    sessions.delete(e.key);
+    retired.set(e.key, e.s.version);
   }
 
   // A gap since the last read, noted before a follow puts a watch on the file.
@@ -548,27 +586,27 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   const state = (e) => ({ loaded: Boolean(e.s.loaded), missing: Boolean(e.s.missing) });
 
-  // The file's sender rules from an open's senders list (the settings file's form), compiled by
+  // The session's sender rules from an open's senders list (the settings file's form), compiled by
   // the mod's own parseSenders. New rules mark the turns read so far again (turns.js
   // remarkSenders: a turn whose sender changes takes the session's next version, so every
   // client's cursor sees it), markMs at a time with other requests let in between, and the
-  // turns read from then on as they are made. A later list for the same file ends an earlier
+  // turns read from then on as they are made. A later list for the same session ends an earlier
   // one's marking. The session is not let go of while it is marked (sweep). Returns the file's
   // rules; marking is the promise of the marking still going, or null.
   function setSenders(e, list) {
     const sig = JSON.stringify(list);
-    let cur = senders.get(e.file);
+    let cur = senders.get(e.key);
     if (cur?.sig === sig) return cur;
     const p = parseSenders(list);
     const mine = { sig, rules: p.rules, notes: p.notes, marking: null };
     cur = mine;
-    senders.set(e.file, mine);
+    senders.set(e.key, mine);
     e.s.senders = mine.rules;
     e.marking++;
     let done = false;
     const mark = async () => {
       try {
-        for (let i = 0; i < e.s.turns.length && senders.get(e.file) === mine && !closed;) {
+        for (let i = 0; i < e.s.turns.length && senders.get(e.key) === mine && !closed;) {
           i = remarkSenders(e.s, mine.rules, i, performance.now() + markMs);
           if (i < e.s.turns.length) await new Promise((r) => setImmediate(r));
         }
@@ -720,7 +758,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     if (tl.dead) return null;
     if (!tl.reading && (!tl.ready || size > tl.s.offset)) {
-      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, s: tl.s, script: true };
+      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, run, s: tl.s, script: true };
       // A file replaced while its tail is read has no tail to show, and a tail the session let
       // go of (read to its end, forgotten, the server closed) stops at its next chunk.
       const stop = (why) => { throw new Error(why); };
@@ -899,8 +937,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   };
   // The name of the call in a session this server holds, or null: the transcript's readers
   // give calls.sh no name, and the session's steps have it beside each id.
-  function callName(file, id) {
-    const e = sessions.get(file);
+  function callName({ file, harness }, id) {
+    const e = [...sessions.values()].find((x) => x.file === file && x.harness === harness);
     if (!e) return null;
     e.used = now();
     const turns = e.s.turns;
@@ -1010,7 +1048,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           if (done(d)) keepDetail(d);
         }
       }
-      d.fields.name ??= callName(req.file, req.call);
+      d.fields.name ??= callName(req, req.call);
     }
     d.used = now();
     // The one asked for last is the last to be let go.
@@ -1063,7 +1101,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     let ok;
     // The store's timer is one of this server's own (ended by close), and does not hold the
     // process open.
-    images ??= imageStore({ now, later: (ms, fn) => { const t = later(ms, fn); t.unref?.(); return t; } });
+    images ??= imageStore({ now, live, later: (ms, fn) => { const t = later(ms, fn); t.unref?.(); return t; } });
     try { ok = await imagePage(req, images, env); }
     catch (err) { if (err instanceof RangeError) return JSON.stringify(failure(req.id, "bad_request", err.message, req.v)); throw err; }
     if (!ok) return JSON.stringify(failure(req.id, "read_failed", "the prompt's line or its images were not found", req.v, { retry: "no" }));
@@ -1203,7 +1241,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     });
   }
 
-  // search: the newest seq of each stream (file and stream name). A scan looks at searchSlice
+  // search: the newest seq of each stream (session and stream name). A scan looks at searchSlice
   // turns, then lets every other request run, and stops once its stream has a newer seq.
   const streams = new Map();
   // The scans under way, by stream.
@@ -1215,7 +1253,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // is in: it answers the matches so far (partial) and the next to go on from.
   async function search(req, signal = null) {
     const end = req.deadline_ms == null ? Infinity : now() + req.deadline_ms;
-    const key = `${req.file}\u0000${req.stream}`;
+    const key = `${keyOf(req)}\u0000${req.stream}`;
     const gone = () => JSON.stringify(failure(req.id, "cancelled", "a newer search took this one's place", req.v));
     // The stream's newest seq: the one remembered, or that of a scan still under way when the
     // stream itself was let go of below, so a late older request does not end that scan.
@@ -1606,20 +1644,32 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     // The connection is gone: everything it started ends.
     function close() { for (const list of [...flights.values()]) stopAll(list, "cancelled"); }
 
-    return { handle, close };
+    return { handle: async (input) => { const out = await handle(input); return muted ? new Promise(() => {}) : out; }, close };
   }
   // Requests with no connection of their own (tests, and one stdio stream) share this one.
   const shared = connection();
   const handle = (input) => shared.handle(input);
 
-  function close() {
+  // Ends the scripts it runs, too. Returns null, or with any still running a promise for when
+  // they are gone: SIGTERM lets a script remove its temporary files, and one that has not ended
+  // CLOSE_MS later gets SIGKILL. A process that exits after this waits for it (daemon.js, serve.js);
+  // mute: it answers nothing from here on, as a server that is gone.
+  function close({ mute = false } = {}) {
     closed = true;
+    muted = mute;
     for (const e of sessions.values()) { for (const f of [...e.follows]) f.check(); if (e.watch) { e.watch(); e.watch = null; } }
     index.close();
     exports.close();
     rest();
     for (const t of timers) clearTimeout(t);
     timers.clear();
+    for (const r of line.splice(0)) r();
+    for (const send of live) send("SIGTERM");
+    return live.size ? gone() : null;
+  }
+  async function gone() {
+    for (const end = Date.now() + CLOSE_MS; live.size && Date.now() < end;) await new Promise((r) => setTimeout(r, 10));
+    for (const send of live) send("SIGKILL");
   }
 
   // Whether a follow waits or an index is being built (the daemon does not idle out meanwhile).
@@ -1637,7 +1687,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const exportsKept = () => exports.kept();
 
   // What a session's search index is doing (tests and the bench), or null for one not held.
-  const searchIndexOf = (file) => (sessions.has(file) ? index.stateOf(sessions.get(file)) : null);
+  const searchIndexOf = (file) => { const e = [...sessions.values()].find((x) => x.file === file); return e ? index.stateOf(e) : null; };
 
   return { handle, connection, close, waiting, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
 }
