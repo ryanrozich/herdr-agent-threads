@@ -34,6 +34,8 @@ async function detailPane([, w, trajPane, dock], { n = 120, bodyH = 526, rootH =
   v.rootH = rootH;
   v.tlistH = bodyH;
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   const real = v.ledgerRows;
   if (row) v.ledgerRows = function (...a) { const rs = real.apply(this, a); Object.assign(rs.find((r) => r.tool), row); return rs; };
   const rows = () => v.ledgerRows().filter((r) => r.tool);
@@ -67,9 +69,11 @@ test("Input and Output are tabs in every place a call's detail is drawn, whateve
     expect([p[0], has(c, "th-traj-tabs"), v.trajReport().call.tabs]).toEqual([p[0], true, true]);
     expect([p[0], has(c, "th-traj-in-label"), has(c, "th-traj-out-label")]).toEqual([p[0], false, false]);
     expect([p[0], body(c)[0], body(c).includes("bun test")]).toEqual([p[0], "$ bun test", false]);
-    // ] from Output is Timing, the third tab, and ] from it goes round to Input.
+    // ] from Output is Timing, the last tab, and ] from it goes round to Summary, then Input.
     expect(v.ledgerAction("ltabNext", cx)).toBe(true);
     expect([p[0], v.dtab, body(frame(v, cx))[0]]).toEqual([p[0], "timing", "This call"]);
+    expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+    expect([p[0], v.dtab]).toEqual([p[0], "summary"]);
     expect(v.ledgerAction("ltabNext", cx)).toBe(true);
     expect([p[0], v.dtab]).toEqual([p[0], "input"]);
     c = frame(v, cx);
@@ -314,9 +318,9 @@ test("the $ line has two lines where the body, as it really is, holds six: the b
 
 test("on the tabs line the viewer's button says Viewer, with the same tooltip and press; the button line keeps Open in viewer", async () => {
   const tip = "Open the output in the viewer (o)";
-  // The narrowest with words: 317 px and what the Timing tab takes of the line.
-  const MIN = 317 + detail.tabsExtra(["input", "result", "timing"]);
-  expect(MIN).toBe(384);
+  // The narrowest with words: 317 px and what Summary and Timing take of the line.
+  const MIN = 317 + detail.tabsExtra(["summary", "input", "result", "timing"]);
+  expect(MIN).toBe(459);
   // Under the list at that width and a pixel under it, and the bottom dock's 360 px detail.
   for (const [p, wordy] of [[["under", MIN, false, "right"], true], [["under", MIN - 1, false, "right"], false], [["bottom", 1213, true, "bottom"], false]]) {
     // 200 lines, more than one window draws: the viewer gets all of them.
@@ -324,7 +328,7 @@ test("on the tabs line the viewer's button says Viewer, with the same tooltip an
     tick(v, cx);
     const c = frame(v, cx);
     const line = c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"));
-    expect([p, words(line).slice(2), line.filter((e) => e[0] === "tooltip").map((e) => e[1])]).toEqual([p, ["Timing", ...(wordy ? ["Copy", "Viewer"] : [])], ["Copy the output", tip]]);
+    expect([p, words(line).slice(3), line.filter((e) => e[0] === "tooltip").map((e) => e[1])]).toEqual([p, ["Timing", ...(wordy ? ["Copy", "Viewer"] : [])], ["Copy the output", tip]]);
     const n = overlays.length;
     press(c, "th-traj-detail-view", cx);
     expect([p, overlays.length, overlays.at(-1).props.output.text]).toEqual([p, n + 1, out(200)]);

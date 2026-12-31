@@ -125,7 +125,9 @@ export function resultText(r, read = null) {
   if (r.reading) return "";
   const settled = readSettles(r, read);
   if (r.lk === "running" && !settled) return "Running, no result yet";
-  if ((r.lk === "noresult" || r.noResult) && !settled) return r.interrupted ? "No result: the turn was interrupted" : "No result";
+  // A background subagent whose end nobody recorded: the call itself came back, and its output is shown.
+  const none = r.sub && read && !read.pending ? "not recorded" : "No result";
+  if ((r.lk === "noresult" || r.noResult) && !settled) return r.interrupted ? `${none}: the turn was interrupted` : none;
   if ((!r.durQ || r.sub?.bg) && (r.dur != null || r.start != null || r.startQ)) return "ok";
   return read?.failed ? "failed" : read?.good ? "ok" : read?.pending ? "" : "not recorded";
 }

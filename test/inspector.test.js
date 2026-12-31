@@ -493,7 +493,8 @@ async function inspector(alone) {
   return { v, cx };
 }
 const chatOpens = () => { H.state.panes.splice(1, 0, threads("p2")); H.state.shared["threads.byTerminal"] = { t4: { pane: "p2" } }; };
-const chatCloses = () => { H.state.panes = H.state.panes.filter((p) => p.pane !== "p2"); delete H.state.shared["threads.byTerminal"]; };
+// With the keyboard on the terminal: its side panes may go.
+const chatCloses = () => { H.state.panes = H.state.panes.filter((p) => p.pane !== "p2"); delete H.state.shared["threads.byTerminal"]; H.focusNow = { pane: "p1", terminal: "t4" }; };
 
 test("the Inspector opened alone stays when a Chat opened beside it later closes", async () => {
   const { v, cx } = await inspector(true);

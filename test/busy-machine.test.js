@@ -1,11 +1,11 @@
 // bun test: a machine whose Herdr core runs all the programs it lets run at once refuses the next one
 // at once, and is well. The command is made again until there is room, the pane never says that the
-// machine can't be reached, and where the refusal lasts it says the machine's own words. Made-up
+// machine can't be reached, and where the refusal lasts it says that the machine is busy. Made-up
 // sessions only.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BUSY_MS, BUSY_TRIES, askFree, isBusy, whenFree } from "../mods/agent-threads/busy.js";
+import { BUSY_MS, BUSY_TRIES, askFree, busySaid, isBusy, whenFree } from "../mods/agent-threads/busy.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { setup, draw, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
@@ -16,6 +16,7 @@ import { TEST_LIMIT_MS } from "./limits.js";
 setup();
 setDefaultTimeout(TEST_LIMIT_MS);
 const SAID = "16 execs are running already";
+const CARD = ["m1 is busy", "Herdr runs at most 16 commands there at once, and all 16 are taken. Threads keeps trying."];
 const NONE = { current: () => null };
 const open = [];
 afterEach(() => { for (const { v, timer } of open.splice(0)) { clearInterval(timer); v.close(); } cleanup(); });
@@ -72,6 +73,13 @@ test("a refused command is made again a moment later, up to its number of tries,
   expect([isBusy(gone), gone.message]).toEqual([false, "hc exec: machine m1 is not connected"]);
 });
 
+test("the words for a full machine take its name and Herdr's own number, and are for that refusal only", () => {
+  expect(busySaid("m1", SAID)).toEqual(CARD);
+  expect(busySaid("m2", new Error("`herdr.exec`: 32 execs are running already"))).toEqual(["m2 is busy", "Herdr runs at most 32 commands there at once, and all 32 are taken. Threads keeps trying."]);
+  expect(busySaid(null, SAID)).toEqual(["This computer is busy", "Herdr runs at most 16 commands here at once, and all 16 are taken. Threads keeps trying."]);
+  for (const why of [null, undefined, "", "extract.sh exit 3", "m1 can't be reached"]) expect(busySaid("m1", why)).toBe(null);
+});
+
 test("a pane opened on a machine that is full for some seconds finds its session, and never says the machine can't be reached", async () => {
   const { m, v, said } = await paneOn(true);
   await sleep(4000);
@@ -81,7 +89,7 @@ test("a pane opened on a machine that is full for some seconds finds its session
   expect([v.current().turns.length, [...said]]).toEqual([3, []]);
 });
 
-test("a pane opened on a machine that stays full says its words, and finds the session once there is room", async () => {
+test("a pane opened on a machine that stays full says that it is busy, and finds the session once there is room", async () => {
   const { m, v, cx, said } = await paneOn(true, true);
   expect(await waitFor(() => v.res.kind === "error", 25000)).toBe(true);
   expect([...said]).toEqual([SAID]);
@@ -89,14 +97,14 @@ test("a pane opened on a machine that stays full says its words, and finds the s
   const { empty } = v;
   v.empty = function (t, icon, title, body, ...rest) { cards.push([title, body]); return empty.call(this, t, icon, title, body, ...rest); };
   draw(v, cx);
-  expect(cards).toEqual([["Something went wrong", SAID]]);
+  expect(cards).toEqual([CARD]);
   m.full = false;
   const five = cx.everies.find((e) => e.ms === 5000);
   expect(await waitFor(() => { five.fn(cx); return loaded(v)(); }, 15000)).toBe(true);
   expect([v.current().turns.length, said.has("lost")]).toEqual([3, false]);
 });
 
-test("a pane with turns keeps them while its machine is full, says its words, and reads on from there", async () => {
+test("a pane with turns keeps them while its machine is full, says that it is busy, and reads on from there", async () => {
   const { m, v, cx, file, said } = await paneOn(false, true);
   expect(await waitFor(loaded(v), 15000)).toBe(true);
   const hellos = () => H.log.filter((e) => e[0] === "exec-on" && e.includes("hello")).length;
@@ -105,7 +113,16 @@ test("a pane with turns keeps them while its machine is full, says its words, an
   appendFileSync(file, turnLines(4, 4));
   v.read(cx);
   expect(await waitFor(() => Boolean(v.current().error), 25000)).toBe(true);
-  expect([v.current().turns.length, v.bannerTitles(), [...said]]).toEqual([3, ["Could not read the transcript"], [SAID]]);
+  expect([v.current().turns.length, v.bannerTitles(), [...said]]).toEqual([3, [CARD[0]], [SAID]]);
+  expect(v.bannerSpecs({})[0].slice(2, 4)).toEqual(CARD);
+  // The Inspector's.
+  const told = [];
+  v.banner = (_t, _c, _i, ...words) => { told.push(words.slice(0, 2)); return null; };
+  v.button = () => null;
+  v.readFault({});
+  delete v.banner;
+  delete v.button;
+  expect(told).toEqual([CARD]);
   m.full = false;
   // By itself.
   expect(await waitFor(() => v.current().turns.length === 4 && !v.reading, 15000)).toBe(true);
@@ -178,7 +195,7 @@ test("a record that has to be read apart waits for room as well", async () => {
   }
 });
 
-test("a pane that knows its session and has not read it says the words, and reads it by itself once there is room", async () => {
+test("a pane that knows its session and has not read it says that the machine is busy, and reads it by itself once there is room", async () => {
   const { m, v, cx, said } = await paneOn(true, true);
   // The look finds room, and the read after it does not. The machine has a session server: its follow
   // waits for the first read, and makes none.
@@ -190,7 +207,7 @@ test("a pane that knows its session and has not read it says the words, and read
   const { empty } = v;
   v.empty = function (t, icon, title, body, ...rest) { cards.push([title, body]); return empty.call(this, t, icon, title, body, ...rest); };
   draw(v, cx);
-  expect([v.current().turns.length, cards]).toEqual([0, [["Couldn't read this session", SAID]]]);
+  expect([v.current().turns.length, cards]).toEqual([0, [CARD]]);
   v.read = read;
   m.full = false;
   expect(await waitFor(loaded(v), 15000)).toBe(true);

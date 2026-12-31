@@ -32,9 +32,9 @@ test("a subagent's transcript is beside its session, named by the id the session
   expect(["claude", "codex", "opencode", "pi", "cursor", "antigravity"].map(keepsSteps)).toEqual([true, false, false, false, false, false]);
   expect(subFile("/work/p/rollout-1.jsonl", "codex", AGENT)).toBe(null);
   // Steps comes after Output, before Timing.
-  expect(rowTabs("call", { steps: true })).toEqual(["input", "result", "steps", "timing"]);
-  expect(rowTabs("call", { steps: true, thinking: true })).toEqual(["input", "result", "steps", "timing", "thinking"]);
-  expect(rowTabs("call", {})).toEqual(["input", "result", "timing"]);
+  expect(rowTabs("call", { steps: true })).toEqual(["summary", "input", "result", "steps", "timing"]);
+  expect(rowTabs("call", { steps: true, thinking: true })).toEqual(["summary", "input", "result", "steps", "timing", "thinking"]);
+  expect(rowTabs("call", {})).toEqual(["summary", "input", "result", "timing"]);
 });
 
 test("a subagent of 12 calls and 3 texts lists 15 steps, oldest first, with a first line of its steps, calls, failures, tokens and time", async () => {

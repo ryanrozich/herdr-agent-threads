@@ -5,17 +5,17 @@
 // and its pageRead, say and copy. Tested through a pane (test/detail-pages.test.js).
 import { Pager, readAll, MSG_PAGE } from "./pages.js";
 import { scrollPos } from "./ui.js";
+import { TAB_FIRST } from "./detail.js";
 import { rowWhole } from "./core/ledger.js";
 
-// The pages belong to Input and Output. Any other pick (Timing, Thinking, or one a call does
-// not have, where the detail shows Output) goes with Output's.
+// The pages belong to Input and Output.
 // The text the detail shows: "input" or "result", or null on a tab that shows neither (a tab
-// of figures, Thinking), where no page is read. The frame notes the tab shown on the want
+// of figures, Summary, Thinking), where no page is read. The frame notes the tab shown on the want
 // (main.js trajFrame, with the pick it was found for); with none noted for the pick as it is
-// now, it is the tab picked.
-const tabOf = (pane) => {
+// now, it is the tab picked, or the one a call opens on.
+export const tabOf = (pane) => {
   const w = pane.dwant;
-  const t = (w?.tab && w.tabFor === pane.dtab ? w.tab : pane.dtab) ?? "result";
+  const t = (w?.tab && w.tabFor === pane.dtab ? w.tab : pane.dtab) ?? TAB_FIRST.call;
   return t === "input" || t === "result" ? t : null;
 };
 
@@ -31,8 +31,10 @@ const tabOf = (pane) => {
 export function pageTick(pane, cx, w, c, newHandle) {
   const v = c.view;
   if (!v) return;
+  // A text that is JSON has rows of its own (jsonview.js) and needs no pages.
+  if (pane.jsonTick(cx, w, c, newHandle)) return;
   if (pane.dpage?.view !== v) {
-    if (pane.dpage?.key !== w.key) dropPages(pane);
+    if (pane.dpage?.key !== w.key) letGo(pane);
     const old = pane.dpage;
     let changed = false;
     const mk = (name, part, cut, seed, whole, lines) => {
@@ -65,6 +67,8 @@ export function pageNow(pane) {
 // Whether the wanted call's pages have work for the timer: texts it has not looked at yet, a
 // page of the shown tab to read or being read, or a window to draw where the view went.
 export function pageBusy(pane) {
+  if (pane.jsonBusy()) return true;
+  if (pane.jsonNow(tabOf(pane))) return false;
   const v = pane.calls.get(pane.dwant?.key)?.view;
   if (v && pane.dpage?.view !== v) return true;
   const p = pageNow(pane);
@@ -73,12 +77,19 @@ export function pageBusy(pane) {
 // What to draw of the shown tab's pages now (pages.js Pager window).
 export const pageWindow = (p) => p.pager.window(scrollPos(p.handle));
 export function dropPages(pane) {
+  pane.jsonDrop();
+  letGo(pane);
+}
+function letGo(pane) {
   const d = pane.dpage;
   pane.dpage = null;
   for (const p of [d?.input, d?.result]) { p?.pager.release(); p?.handle?.release?.(); }
 }
-// The debug report's part: the rows read, the first one drawn and whether all are read.
+// The debug report's part: the rows read, the first one drawn and whether all are read, or the
+// same of a JSON text (jsonview.js).
 export function pageReport(pane) {
+  const json = pane.jsonReport();
+  if (json) return { json };
   const p = pageNow(pane)?.pager;
   return p ? { rows: p.rows, a: p.a, done: p.done, busy: p.busy, pages: p.pages.length } : null;
 }
