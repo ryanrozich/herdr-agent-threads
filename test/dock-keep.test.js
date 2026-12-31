@@ -148,3 +148,60 @@ test("an opening that ends with nothing drawn takes the place too", async () => 
   b.openFinish();
   expect([b.opening.done, b.sel, b.follow, b.toBottom]).toEqual([true, "0:1", false, false]);
 });
+
+// The newest turns of a long session, shown before their numbers are known (endwin.js endTail).
+async function tail() {
+  const { a, b } = await two();
+  Object.assign(a, { sel: "1:2", follow: false, topKey: "1:2" });
+  const keep = a.keepState();
+  // What the whole session numbers 3 is this tail's first turn.
+  const [s] = b.sessions;
+  const whole = [...s.turns];
+  s.turns = whole.slice(2).map((x) => ({ ...x, n: 1 }));
+  s.endTail = { size: 1 };
+  b.sel = null;
+  land(b, keep);
+  const count = () => { s.turns = whole; s.endTail = null; };
+  return { b, count };
+}
+
+test("a place waits until the turns shown have their numbers, and is taken then", async () => {
+  const { b, count } = await tail();
+  expect([b.sel, b.scrollTo ?? null, Boolean(b.keepBack)]).toEqual([null, null, true]);
+  count();
+  b.keepLand();
+  expect([b.sel, b.follow, b.scrollTo?.key, b.keepBack]).toEqual(["0:2", false, "0:2", null]);
+});
+
+test("a reader who moved while the place waited stays where they went", async () => {
+  for (const early of [true, false]) {
+    const { b, count } = await tail();
+    b.readerMoved();
+    if (early) b.keepLand();
+    count();
+    b.keepLand();
+    expect([b.sel, b.scrollTo ?? null, b.keepBack]).toEqual([null, null, null]);
+  }
+});
+
+test("a place kept while a tail was shown is taken in that tail, and not by its numbers in the whole session", async () => {
+  for (const [size, sel] of [[1, "0:1"], [2, null], [null, null]]) {
+    const { a, b } = await two();
+    Object.assign(a, { sel: "1:1", follow: false, topKey: "1:1" });
+    a.sessions[1].endTail = { size: 1 };
+    const keep = a.keepState();
+    b.sel = null;
+    b.sessions[0].endTail = size && { size };
+    land(b, keep);
+    expect([b.sel, b.keepBack]).toEqual([sel, null]);
+  }
+});
+
+test("the height is an update's: a move under the whole tab makes the Chat lower", async () => {
+  for (const over of [true, false]) {
+    const { a, b } = await two();
+    Object.assign(a, { sel: "1:2", follow: false, topKey: "1:2" });
+    land(b, { ...a.keepState(), anchor: { key: "1:3", y: 400 }, over });
+    expect(b.scrollTo).toEqual(over ? { key: "0:3", how: "land", at: 400, or: ["0:2", "0:2"] } : { key: "0:2", how: "land", or: ["0:2"] });
+  }
+});

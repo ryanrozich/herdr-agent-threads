@@ -511,8 +511,21 @@ function clips(t) {
   }
   return { t: out, paths: ms.map((m) => m[0]) };
 }
+// extract-pi.jq as_typed: the skill command as it was typed.
+const PI_SKILL = /^<skill name="([^"\n]+)" location="[^"\n]+">\nReferences are relative to /;
+const PI_SKILL_END = "\n</skill>";
+function piTyped(t) {
+  const head = PI_SKILL.exec(t);
+  if (!head) return t;
+  for (let i = t.indexOf(PI_SKILL_END); i >= 0; i = t.indexOf(PI_SKILL_END, i + 1)) {
+    const at = i + PI_SKILL_END.length;
+    if (at === t.length) return `/skill:${head[1]}`;
+    if (t.startsWith("\n\n", at) && t.length > at + 2) return `/skill:${head[1]} ${t.slice(at + 2)}`;
+  }
+  return t;
+}
 function piPrompt(l, m, emit) {
-  const c = clips(piText(get(m, "content")));
+  const c = clips(piTyped(piText(get(m, "content"))));
   const blocks = piImages(get(m, "content"));
   const img = [...c.paths.map(piMime), ...blocks];
   if (len(c.t) === 0 && img.length === 0) return;
@@ -549,10 +562,10 @@ function piReply(l, m, emit, named) {
   else if (stop === "stop") emit({ k: "d", ts });
   else if (stop === "error" || stop === "length") emit({ k: "d", ts, er: get(l, "id"), ...(stop === "length" ? { len: 1 } : {}) });
 }
-function piResult(id, ts, err, o, emit) {
+function piResult(id, ts, err, o, ms, emit) {
   if (typeof id !== "string") return;
   const f = firstLine(o);
-  emit({ k: "x", id, ts, f: typeof err === "boolean" ? err : null, ...(f !== null ? { o: f } : {}) });
+  emit({ k: "x", id, ts, f: typeof err === "boolean" ? err : null, ...(f !== null ? { o: f } : {}), ...(typeof ms === "number" ? { ms } : {}) });
 }
 function extractPi(l, emit, named) {
   const ty = get(l, "type");
@@ -564,11 +577,11 @@ function extractPi(l, emit, named) {
     else if (role === "toolResult") {
       const c = get(m, "content");
       const o = typeof c === "string" ? c : Array.isArray(c) && isObj(c[0]) && c[0].type === "text" ? get(c[0], "text") : null;
-      piResult(get(m, "toolCallId"), get(l, "timestamp"), get(m, "isError"), o, emit);
+      piResult(get(m, "toolCallId"), get(l, "timestamp"), get(m, "isError"), o, get(m, "durationMs"), emit);
     }
   } else if (ty === "_x") {
     const ids = get(l, "ids");
-    piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), emit);
+    piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), get(l, "ms"), emit);
   } else if (ty === "context_edit" && typeof get(l, "targetId") === "string" && l.replacement === null) emit({ k: "again", id: l.targetId });
   else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
   else if (ty === "session_info" && typeof get(l, "name") === "string" && len(l.name) > 0) emit({ k: "title", t: l.name });
@@ -996,7 +1009,7 @@ const OTHER = {
     const r = opt(() => {
       const c = get(v, "message", "content");
       const t = typeof c === "string" ? c : join(each(c).filter((b) => get(b, "type") === "text").map((b) => get(b, "text")), " ");
-      return slice(t, 0, 100);
+      return slice(typeof t === "string" ? piTyped(t) : t, 0, 100);
     });
     return r === NONE ? [] : [tostr(r)];
   }),
@@ -1042,7 +1055,8 @@ const X_TEXT = /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\[^\n]){0,
 const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})$/;
 const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
 const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
-const PI_ERR = /"isError":(true|false)/;
+const PI_RESULT = /^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/;
+const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*$)/;
 const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
 const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
 const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
@@ -1069,10 +1083,15 @@ const BYTES = {
     }
     return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":[${ids.map((i) => `"${i}"`).join(",")}],"err":${l.includes('"is_error":true')}${o}}\n`;
   },
-  // extract.sh, Pi: a toolResult line becomes a short "_x" line (its time, its call's id,
-  // isError or null, and the first 600 characters of its text as written).
+  // extract.sh, Pi: a toolResult line becomes a short "_x" line (its time, its call's id, isError,
+  // how long the call ran, and the first 600 characters of its text as written), where the
+  // message's role and its end stand as Pi writes them (extract.sh says when its isError is
+  // surely the message's own). Another line stays whole.
   "pre-pi": () => (l) => {
-    if (!l.includes('"role":"toolResult"')) return l;
+    if (!PI_RESULT.test(l)) return l;
+    const i = l.lastIndexOf('"isError":');
+    const end = i < 0 ? null : PI_ERR.exec(l.slice(i, i + 200));
+    if (!end || (end[3] && l.indexOf('"isError":') !== i)) return l;
     const id = PI_ID.exec(l);
     if (!id) return "";
     const ts = X_TS.exec(l);
@@ -1086,8 +1105,7 @@ const BYTES = {
       }
       o = `,"o":"${t}"`;
     }
-    const err = PI_ERR.exec(l);
-    return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":["${id[1]}"],"err":${err ? err[1] : "null"}${o}}\n`;
+    return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":["${id[1]}"],"err":${end[1]}${end[2] ? `,"ms":${end[2]}` : ""}${o}}\n`;
   },
   // extract.sh, Codex: a call's output line becomes a short "_x" line, and the lines the
   // reader has no use for are dropped. The first argument keeps reasoning lines when it is
@@ -1151,5 +1169,5 @@ function main() {
   if (out.length) process.stdout.write(`${out.join("\n")}\n`);
 }
 
-module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written, codexBrief };
+module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written, piTyped, codexBrief };
 if (require.main === module) main();

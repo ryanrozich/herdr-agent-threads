@@ -20,6 +20,9 @@ afterEach(cleanup);
 
 const localStarts = () => H.terminalStarts.filter((s) => s.on == null);
 const cache = () => join(H.local.root, ".cache/agent-threads");
+// The calls but for the look for the scripts in place ("same"), which a pane makes only while this
+// evaluation of the mod has not read them: that depends on the test files that ran before.
+const calls = () => serverCalls().filter((x) => x !== "same");
 // core/remote.sh hello on a PATH, as the mod reads it.
 const hello = (path) => parseHello(execFileSync("sh", [join(modDir, "core/remote.sh"), "hello", "0123abcd"], { encoding: "utf8", env: { ...process.env, HOME: H.local?.root ?? process.env.HOME, PATH: path ?? process.env.PATH } }));
 
@@ -80,7 +83,7 @@ test("a computer with no Node shows the same 8 turns with the pane's own reader,
   expect(turnsOf(a.v.current())).toEqual(expected(file));
   expect(a.v.current().error ?? null).toBeNull();
   // One hello, and nothing after it: no scripts written, no server asked or started, no link.
-  expect(serverCalls()).toEqual(["remote.sh"]);
+  expect(calls()).toEqual(["remote.sh"]);
   expect(existsSync(cache())).toBe(false);
   expect(localStarts()).toEqual([]);
   expect(wsSockets.length).toBe(0);
@@ -93,7 +96,7 @@ test("a computer with no Node shows the same 8 turns with the pane's own reader,
   expect(await waitFor(() => onReader(b.v))).toBe(true);
   expect(turnsOf(b.v.current())).toEqual(expected(other));
   expect(H.extractCalls.length).toBeGreaterThan(0);
-  expect(serverCalls()).toEqual(["remote.sh"]);
+  expect(calls()).toEqual(["remote.sh"]);
   expect(existsSync(cache())).toBe(false);
   expect(localStarts()).toEqual([]);
 }, 60000);
@@ -105,7 +108,7 @@ test("a computer whose Node is 20.11 reads with the pane's own reader, and the w
   expect(await waitFor(() => onReader(a.v))).toBe(true);
   expect(turnsOf(a.v.current())).toEqual(expected(file));
   expect(windowState().localNo?.why).toBe("old node");
-  expect(serverCalls()).toEqual(["remote.sh"]);
+  expect(calls()).toEqual(["remote.sh"]);
   expect(existsSync(cache())).toBe(false);
   expect(localStarts()).toEqual([]);
   // 59 minutes on: a read asks nothing, even with the link's own wait long over.
@@ -124,7 +127,7 @@ test("a computer whose Node is 20.11 reads with the pane's own reader, and the w
   a.v.read(a.cx);
   expect(await waitFor(() => hellos() === 2 && onReader(a.v) && windowState().localNo != null)).toBe(true);
   expect(windowState().localNo.why).toBe("old node");
-  expect(serverCalls().filter((x) => x !== "remote.sh")).toEqual([]);
+  expect(calls().filter((x) => x !== "remote.sh")).toEqual([]);
   expect(existsSync(cache())).toBe(false);
   expect(turnsOf(a.v.current())).toEqual(expected(file));
 }, 60000);

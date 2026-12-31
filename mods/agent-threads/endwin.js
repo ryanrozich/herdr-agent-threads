@@ -14,16 +14,18 @@
 // what each number moves by, tailShift). guard() is the window's memory guard, true when the
 // read is to stop. done() gives the window's read turn back and tells the other panes on the
 // session. caps: the server's capabilities (hello).
-import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums } from "./budget.js";
+import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums, dropApart } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { goOut, isOut, noteOf } from "./oneout.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { checkSums, restSums, sumsDue, sumsOk } from "./oldsums.js";
-import { firstKey, heldBefore } from "./core/held.js";
+import { apartOf, firstKey, heldBefore } from "./core/held.js";
+import { answerOf, loadPin, passed, pinnedApart, pinsById, timeless, wantPin } from "./pinload.js";
 // The hidden agent messages among the turns not held.
 import { hiddenDue, rulesSig, setHidden, takeHidden } from "./budget.js";
 import { apply } from "./core/turns.js";
 import { ownTs } from "./core/ids.js";
+import { keepText } from "./textkeep.js";
 
 // How many turns a page holds, how many when the pane reaches for a turn far back or wants every
 // turn (a Trajectory with no rows from the server: the server's most), how many turns the
@@ -322,6 +324,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
     s.version = Math.max(s.version, s.srvV + (s.vbase ?? 0));
   }
   for (const t of fresh) io.mark(t);
+  keepText(s, old, fresh);
   s.turns.length = 0;
   for (const t of fresh) s.turns.push(t);
   s.open = [];
@@ -542,7 +545,8 @@ function everyTurn(p, s) {
   if (pinsOnly(p) || (!p.traj && !(p.mem && p.mem.kind !== "chat"))) return false;
   return !p.fedBy?.(s);
 }
-// A Pinned pane looks at its pinned turns, so the turns from the oldest of them on are held.
+// A Pinned pane looks at its pinned turns. Each comes by itself (pinload.js), or on an older server
+// the turns from the oldest of them on are held.
 const pinsOnly = (p) => p.mem?.kind === "pinned";
 const pinsOf = (p, s) => (pinsOnly(p) ? p.pinnedAll().filter((x) => x.s === s) : []);
 // Whether the turns before are on their way to Pinned pane p, for a pin of s it does not hold:
@@ -552,25 +556,76 @@ export function pinsComing(p, s) {
   const { caps, room } = p.endOpts(s);
   return room && canPage(s, caps);
 }
-// Whether pin's turn has no time (pins.js turnId). Such an id counts the same prompts before it,
-// so it is known for sure only with every turn held.
-const timeless = (pin) => String(pin.id).startsWith("-|");
+// The pin Pinned pane p asks for now by itself, or null. o: endOpts.
+function pinDue(p, s, o) {
+  if (!pinsOnly(p) || !o.room || !pinsById(o.caps) || !canPage(s, o.caps)) return null;
+  // The one its reader went to first (main.js goPin).
+  const pins = pinsOf(p, s);
+  const go = pins.filter((x) => x.pin.id === p.pinGo?.id);
+  return wantPin(WIN.get(s), go) ?? wantPin(WIN.get(s), pins);
+}
+// What is known of a pin of s that is not held (pinload.js pins), and a count that moves with it.
+export const pinHad = (s, pin) => WIN.get(s)?.pins?.get(pin.id)?.had;
+// Whether pin comes by itself from the server of caps, and not with the pages before.
+const comesAlone = (s, caps, pin) => pinsById(caps) && !timeless(pin) && pinHad(s, pin) !== "page";
+// A read of s brought turn n of the whole session (pinload.js passed).
+export const passedBy = (s, n) => passed(WIN.get(s), n);
+export const pinSeen = (s) => WIN.get(s)?.pinSeen ?? 0;
+// The reader of Pinned pane p goes to a pin that is on its way by itself: whether it is. They are
+// taken there once it is held, unless they moved meanwhile.
+export function pinGo(p, s, pin) {
+  const o = p.endOpts(s);
+  if (!pinsOnly(p) || !comesAlone(s, o.caps, pin) || !o.room || !canPage(s, o.caps) || pinHad(s, pin) === "big") return false;
+  p.pinGo = { id: pin.id, at: movesOf(p) };
+  return true;
+}
+async function pullPin(p, s, pin, cx) {
+  const got = await loadPin(s, winOf(s), pin, { ...p.endIo(s, cx), win: () => WIN.get(s), waits: p.olderWait ?? OLDER_WAIT, reads: p.current() === s });
+  if (p.forgotten) return;
+  const go = p.pinGo;
+  if (go?.id === pin.id && (pinHad(s, pin) != null || pinsOf(p, s).some((x) => x.pin === pin && x.turn))) {
+    p.pinGo = null;
+    if (movesOf(p) === go.at) paneLand(p, s, { pin }, cx);
+  }
+  if (got === "read") p.read(cx);
+  if (!p.resting) cx.notify();
+  if (!got) return;
+  await cx.sleep(got === "read" ? END_AGAIN_MS : got);
+  if (!p.forgotten && !p.resting) cx.notify();
+}
+// The turns beside the run that no Pinned pane on s has a pin on go: pinnedApart, over all of them.
+const pinsKept = (s, p) => pinnedApart(s, panesOn(s, p).flatMap((x) => pinsOf(x, s)));
+// The numbers below 1 whose keys pane p keeps when the turns held of s move: of the turns beside
+// the run, and for a Pinned pane of its pins, which are asked for again after a restart.
+export function apartKeys(p, s) {
+  const apart = apartOf(s?.turns);
+  if (!s || !pinsOnly(p) || !pinsById(p.endOpts(s).caps)) return apart;
+  const cut = droppedOf(s);
+  return new Set([...(apart?.keys() ?? []), ...p.pinsIn(s).filter((x) => x.n != null && pinHad(s, x) !== false && pinHad(s, x) !== "big").map((x) => x.n - cut)]);
+}
 // The turn (of the whole session) that Pinned pane p needs the pages before to reach: its oldest
 // pin that is not held, or 0. A pin whose number is of a turn held that is not its turn (the way
 // turns are counted changed since) can be anywhere before, so it looks through them, to turn 1.
 function pinFloor(p, s) {
   const cut = droppedOf(s);
   let first = 0;
+  const { caps } = p.endOpts(s);
   for (const { pin, turn } of cut ? pinsOf(p, s) : []) {
-    if (turn && !timeless(pin)) continue;
+    if (comesAlone(s, caps, pin) || (turn && !timeless(pin))) continue;
     const n = !timeless(pin) && pin.n >= 1 && pin.n <= cut ? pin.n : 1;
     if (!first || n < first) first = n;
   }
   return first;
 }
 // How many of the oldest turns held of s Pinned pane p can do without: the ones before its oldest
-// pin, none while a pin's turn is not found.
-const pinSpare = (p, s) => Math.min(...pinsOf(p, s).map((x) => (x.turn && !timeless(x.pin) ? heldBefore(s.turns, x.turn.n) : 0)), Infinity);
+// pin in the run, or the oldest answer there of a pin beside it; none while a pin's turn is not
+// found that does not come by itself.
+function pinSpare(p, s) {
+  if (!pinsOnly(p)) return Infinity;
+  const { caps } = p.endOpts(s);
+  const before = (n) => (n >= 1 ? heldBefore(s.turns, n) : Infinity);
+  return Math.min(...pinsOf(p, s).map(({ pin, turn }) => (timeless(pin) || (!turn && !comesAlone(s, caps, pin)) ? 0 : !turn ? Infinity : before(turn.n >= 1 ? turn.n : answerOf(turn)))), Infinity);
+}
 // Whether the page before the turns held of s can be asked for at all: a session read through
 // a server whose turns has before, read to its end, with turns counted before the ones held.
 export function canPage(s, caps) {
@@ -591,6 +646,28 @@ export function reach(s, n, land = null, by = null) {
   if (!Number.isInteger(n) || n < 1 || n > cut) return false;
   Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0, others: 0 });
   return true;
+}
+// The place kept for pane p over an update (place.js) needs turn n of s: asked for beside the places of other
+// panes and after a reader's own reach, and again when that took its place. false when it does not come.
+const PLACE_TRIES = 3;
+export function reachPlace(p, s, n) {
+  const w = winOf(s);
+  if (!canPage(s, p.endOpts(s).caps)) return false;
+  const on = Boolean(w.floor) && stands(s, w);
+  const others = on ? w.land?.places : [];
+  if (!others || others.some((x) => x.p === p)) return true;
+  p.keepAsked = (p.keepAsked ?? 0) + 1;
+  if (p.keepAsked > PLACE_TRIES) return false;
+  return reach(s, on ? Math.min(n, w.floor) : n, { places: [...others, { p, sel: n, top: 0, moves: p.readerMoves ?? 0 }] });
+}
+// Pane p waits for no place any more.
+export function leaveReach(p) {
+  for (const s of p.sessions) {
+    const w = WIN.get(s), rest = w?.land?.places?.filter((x) => x.p !== p);
+    if (!rest || rest.length === w.land.places.length) continue;
+    if (rest.length) Object.assign(w, { floor: firstOf(rest), land: { places: rest } });
+    else unreach(s);
+  }
 }
 // The reach ends: nothing is reached for, but the places of other panes that waited for it
 // (kept, renewIn), which are nobody's reach from here on (also when their turns are held by now:
@@ -634,7 +711,7 @@ function reachDue(p, s) {
 // { stop: n } (the pane reaches for turn n and the window has no room: the caller says so and
 // ends the reach, unreach), or null. It changes nothing, so a draw can ask it. all: every turn
 // before is wanted wherever the reader is (a Trajectory with no rows from the server). A Pinned
-// pane wants the turns back to its oldest pin, wherever its reader is. room:
+// pane wants the turns back to its oldest pin that does not come by itself (pinFloor). room:
 // whether the window's budget has room for one more page. A reach counts for the pane that
 // made it only (and one that is nobody's for every pane): another pane asks by its own reader.
 export function olderPlan(p, s, { caps, all = false, room = true } = {}) {
@@ -686,7 +763,7 @@ function nearOldest(p, s) {
 // How many of the oldest turns held of s the window lets go of now (budget.js cutHead), 0 for
 // none: every pane on it is a Chat following the newest turn with the end of its list on
 // screen and no search, nothing reaches back, no page is out, and more than WIN_KEEP and a
-// page are held. A Pinned pane's oldest pin stays held, and the turns after it. They come back
+// page are held. A Pinned pane's oldest pin in them stays held, and the turns after it. They come back
 // as the reader reaches them, so only a session that can page.
 export function letGo(s, caps, pane = null, feed = true) {
   if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !endOk(caps)) return 0;
@@ -765,7 +842,7 @@ export function turnAt(p, n, caps) {
     // turn of the tail. Nothing is turn n until the page with the numbers is in.
     if (s.endTail) return null;
     const cut = droppedOf(s);
-    if (s.turns[n - cut - 1]) return `${si}:${n - cut}`;
+    if (s.turns[n - cut - 1] || (pinsOnly(p) && apartOf(s.turns)?.has(n - cut))) return `${si}:${n - cut}`;
     // One of the turns this session does not hold: it loads back, or it cannot be gone to.
     // An older session's turn of the same number is never it.
     if (n >= 1 && n <= cut) return canPage(s, caps(s)) ? s : null;
@@ -795,12 +872,15 @@ export function totalsOf(s, caps) {
 
 // Where each pane on s is, by the session's own numbers: the selected turn, the turn at the top
 // of the list of a reader who is not following, and the reader's moves so far. Taken while the
-// panes' keys are the whole session's (main.js restart), before its turns come again.
+// panes' keys are the whole session's (main.js restart), before its turns come again. Not a pin that
+// comes by itself: no page is asked for to have it back.
 function placesOf(s, pane) {
   const out = [];
   for (const p of panesOn(s, pane)) {
     const si = p.sessions.indexOf(s);
-    const x = { p, sel: turnIn(p.sel, si), top: p.follow ? 0 : turnIn(p.topKey, si), moves: p.readerMoves ?? 0 };
+    const alone = new Set(pinsOnly(p) ? p.pinsIn(s).filter((x) => comesAlone(s, p.endOpts(s).caps, x)).map((x) => x.n - droppedOf(s)) : []);
+    const at = (key) => { const n = turnIn(key, si); return alone.has(n) ? 0 : n; };
+    const x = { p, sel: at(p.sel), top: p.follow ? 0 : at(p.topKey), moves: p.readerMoves ?? 0 };
     if (x.sel || x.top) out.push(x);
   }
   return out;
@@ -869,8 +949,8 @@ export async function renewOpen(p, s, t, caps, io) {
   return true;
 }
 // Whether a pane on s looks at turns before the newest: one that wants every turn, a Pinned pane
-// with pins of s, or a reader who is not following.
-const stays = (s, p) => sideOn(s, p) || panesOn(s, p).some((x) => !x.follow || pinsOf(x, s).length > 0);
+// with pins of s in its run, or a reader who is not following.
+const stays = (s, p) => sideOn(s, p) || panesOn(s, p).some((x) => (pinsOnly(x) ? pinSpare(x, s) < Infinity : !x.follow));
 
 const clock = () => globalThis.performance?.now?.() ?? Date.now();
 // Whether two values are the same, all the way down.
@@ -985,7 +1065,11 @@ function checkOne(p, s, cx) {
   const held = landed(s, p);
   if (held) { paneLand(p, s, held, cx); cx.notify(); }
   checkSums(s, p, cx);
+  const kept = pinsKept(s, p);
+  if (kept && dropApart(s, (t) => !kept.has(t))) p.trimmedAll(s, 0);
   const o = p.endOpts(s);
+  const pin = pinDue(p, s, o);
+  if (pin) { cx.spawn((cx) => pullPin(p, s, pin, cx)); return; }
   const plan = droppedOf(s) ? olderPlan(p, s, o) : null;
   if (plan?.stop) {
     // A reader's own reach is told so; a place kept from before (keepPlaces) just stays lost.
@@ -1089,7 +1173,7 @@ export function paneDue(p) {
   return p.sessions.some((s) => {
     if (!s?.srv || !s.loaded) return false;
     const o = p.endOpts(s);
-    return Boolean(sumsDue(s) || reachDue(p, s) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)) || countDue(s, o));
+    return Boolean(sumsDue(s) || reachDue(p, s) || pinsKept(s, p) || pinDue(p, s, o) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)) || countDue(s, o));
   });
 }
 // The turn reached for is held (reach). A pin is gone to as its key goes. The places kept
@@ -1102,6 +1186,8 @@ function paneLand(p, s, land, cx) {
     for (const x of land.places) {
       const si = x.p.sessions.indexOf(s);
       if (x.p.forgotten || si < 0 || (x.p.readerMoves ?? 0) !== x.moves) continue;
+      // Kept over an update: it goes there as after a dock move, now that its turns are held.
+      if (x.p.keepBack) { x.p.keepLand(); continue; }
       if (x.sel > cut) x.p.sel = `${si}:${x.sel - cut}`;
       if (x.top > cut && !x.p.follow) Object.assign(x.p, { toBottom: false, scrollTo: { key: `${si}:${x.top - cut}`, how: "top" } });
     }
