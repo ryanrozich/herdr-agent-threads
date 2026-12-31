@@ -3623,6 +3623,7 @@ export const PINNED_NAME = "📌 Pinned";
 export function paneTitle({ view, agent, title } = {}) {
   if (view === "pinned") return PINNED_NAME;
   if (view === "trajectory") return "Inspector";
+  if (view === "agents") return "Agents";
   const who = String(agent ?? "").trim() || "Threads";
   const what = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
   return what ? `${who} · ${cut(what, TITLE_MAX)}` : who;

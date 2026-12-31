@@ -1,7 +1,7 @@
 #!/bin/sh
 # agent-threads: read one chunk of a Claude Code, Codex, Pi, Cursor or Antigravity transcript from a
 # byte offset.
-# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain] [limit]
+# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain|agent] [limit]
 #        extract.sh <file> 0 0 <agent> seek <time>   (see "seek" below)
 #        extract.sh <file> 0 0 claude forkstart <caller's file>   (see "forkstart" below)
 # A fifth argument "sidechain" says the file is a Claude Code subagent's own transcript, whose
@@ -11,6 +11,9 @@
 # subagents folder, is answered as missing. Every line of one names an agentId, which keeps a
 # result line whole in a session's read, so here every result line is made short
 # (THREADS_SHORT_ALL): the tab wants a result's time and whether it failed, not its text.
+# A fifth argument "agent" reads one as a chat, with the texts whole, also an agent of a workflow
+# run, a folder deeper. One forked from its caller begins with a copy of the caller's chat, which
+# only the session server leaves out: its start is refused here, by the "isFork" beside it.
 # A fifth argument "reasoning" keeps the model's reasoning for Claude Code, Codex and Pi: its text,
 # or a mark that it was withheld. The ATIF export reads the first two with it, and so does the Inspector's
 # Thinking tab, for one turn when the tab is picked (core/thinking.js). The pane's own read of
@@ -41,6 +44,7 @@ side=0
 if [ "${5:-}" = sidechain ]; then side=1; THREADS_SIDECHAIN=1; THREADS_SHORT_ALL=1; export THREADS_SIDECHAIN THREADS_SHORT_ALL; fi
 # "forkstart" asks about a subagent's transcript too, which is found the same way.
 [ "${5:-}" = forkstart ] && side=1
+if [ "${5:-}" = agent ]; then side=1; THREADS_SIDECHAIN=1; export THREADS_SIDECHAIN; fi
 here=$(dirname "$0")
 # shellcheck disable=SC2034 # read by lines.sh, which also sets lines_note
 threads_core=$here
@@ -63,8 +67,13 @@ if [ "$harness" != cursor ] && [ "$max" -gt "$line_max" ]; then max=$line_max; f
 if [ "$side" = 1 ]; then
   side_dir=$(dirname "$file")
   side_up=$(dirname "$side_dir")
-  if [ -L "$file" ] || [ "$(cd -P "$side_dir" 2>/dev/null && pwd -P)" != "$(cd -P "$side_up" 2>/dev/null && pwd -P)/subagents" ]; then
+  side_in=subagents
+  case ${5:-}:$side_dir in agent:*/subagents/workflows/*) side_in=subagents/workflows/$(basename "$side_dir"); side_up=$(dirname "$(dirname "$side_up")") ;; esac
+  if [ -L "$file" ] || [ "$(cd -P "$side_dir" 2>/dev/null && pwd -P)" != "$(cd -P "$side_up" 2>/dev/null && pwd -P)/$side_in" ]; then
     echo '{"k":"missing"}'; exit 0
+  fi
+  if [ "${5:-}" = agent ] && [ "$offset" -le 0 ] && grep -q '"isFork": *true' "${file%.jsonl}.meta.json" 2>/dev/null; then
+    echo "only the session server can read a forked agent" >&2; exit 1
   fi
 fi
 # A fifth argument "seek" with a time as the sixth (a line's own "timestamp", as written) reads
