@@ -299,7 +299,8 @@ export function cutHead(s, k, keep = null) {
   const dropped = new Set(went);
   for (const t of stay) dropped.delete(t);
   // What the turns that went add to the counts so far (countsBefore), while every one is known.
-  if (!m.dropped || m.counts) m.counts = countTurns(went, m.counts);
+  // asked: a character for each of them, oldest first, "1" where it was counted as a prompt (lessTurns).
+  if (!m.dropped || m.counts) m.counts = { ...countTurns(went, m.counts), asked: (m.counts?.asked ?? "") + went.map((t) => (isPrompt(t) ? "1" : "0")).join("") };
   // A repeated prompt keeps its count among the whole session's (core/ids.js), so pins match.
   m.ids = carryIds(went, s.turns, m.ids);
   s.version++;
@@ -565,11 +566,14 @@ export function countTurns(turns, old = null) {
   if (prompts != null) for (const t of turns) if (isPrompt(t)) prompts++;
   return { turns: (old?.turns ?? 0) + turns.length, prompts, sums: turnSums(turns, 0, turns.length, old?.sums ?? null) };
 }
-// old without the turns that came back, its newest. A turn that sender rules since made a prompt
-// was not counted as one, so there can be fewer than came.
+// old without the turns that came back, its newest. Of the prompts those go that were counted as the
+// turns went (asked): sender rules may have changed since, so what the turns are now does not say it.
 function lessTurns(old, turns) {
   const c = countTurns(turns);
-  return { turns: old.turns - c.turns, prompts: old.prompts == null ? null : Math.max(0, old.prompts - c.prompts), sums: lessSums(old.sums, c.sums) };
+  const left = { turns: old.turns - c.turns, prompts: null, sums: lessSums(old.sums, c.sums) };
+  if (old.prompts == null) return left;
+  const back = old.asked.slice(left.turns);
+  return { ...left, prompts: old.prompts - (back.split("1").length - 1), asked: old.asked.slice(0, left.turns) };
 }
 // Those of the turns the session let go of, or null when none went or not all of them are known:
 // a session opened at its end never had its first turns.
@@ -591,7 +595,7 @@ export function staleSums(s) {
 export function freshSums(s, sums) {
   const m = meta(s);
   if (!sums) staleSums(s);
-  else if (m.dropped) m.counts = { turns: m.dropped, prompts: m.counts?.prompts ?? null, sums };
+  else if (m.dropped) m.counts = { prompts: null, ...m.counts, turns: m.dropped, sums };
 }
 // s goes on with the turns of its copy t (endwin.js renewIn), as many of them gone: the sums t has
 // are s's where s has none. In OpenCode always, or none: one of those turns may have changed while
@@ -602,7 +606,7 @@ export function takeSums(s, t) {
   staleSums(s);
   if (!droppedOf(s) || droppedOf(s) !== droppedOf(t)) return;
   m.counts ??= META.get(t)?.counts ?? null;
-  if (m.counts && was?.prompts != null) m.counts = { ...m.counts, prompts: was.prompts };
+  if (m.counts && was?.prompts != null) m.counts = { ...m.counts, prompts: was.prompts, asked: was.asked };
 }
 // The fingerprint counts of the turns trim() let go (core/ids.js carryIds), or null.
 export const idsBefore = (s) => META.get(s)?.ids ?? null;
