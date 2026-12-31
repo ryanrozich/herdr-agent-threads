@@ -8,6 +8,7 @@ import { home } from "herdr";
 import { fmtTokens, fmtTime } from "./core/turns.js";
 import { turnBy } from "./core/held.js";
 import { NO_TIMES } from "./core/timing.js";
+import { busySaid } from "./busy.js";
 import { detailUnder } from "./ledger.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
@@ -390,7 +391,7 @@ export class TrajViewMethods {
     if (lost) return this.banner(t, lost[0], lost[1], lost[2], lost[3], lost[4]());
     if (!s?.error) return null;
     const some = s.loaded || s.turns.length > 0;
-    return this.banner(t, t?.blocked, "alert", some ? "Could not read the transcript" : "Couldn't read this session", s.error, [this.retryButton(t)]);
+    return this.banner(t, t?.blocked, "alert", ...(busySaid(s.on, s.error) ?? [some ? "Could not read the transcript" : "Couldn't read this session", s.error]), [this.retryButton(t)]);
   }
 
   // The heading's controls after its name: the failures with the previous and next arrows,
