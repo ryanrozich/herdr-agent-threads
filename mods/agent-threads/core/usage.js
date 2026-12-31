@@ -11,7 +11,7 @@
 // line under the rows, or null. none is the one line a tab says when it has nothing to show
 // (blocks is then empty), else null.
 
-import { cachePct, fmtPct, fmtTokens } from "./turns.js";
+import { cachePct, contextOf, fmtPct, fmtTokens } from "./turns.js";
 
 // A whole number with a comma between each three digits, made here: the JavaScript engine
 // Herdr runs the pane in may have no locale data to group digits with.
@@ -35,7 +35,7 @@ function newest(a, turn) {
   const all = turn?.usage ?? {};
   const u = all[turn?.usageLast] ?? Object.values(all).at(-1);
   if (!u) return a;
-  a.context = (u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0);
+  a.context = contextOf(u);
   a.window = u.w > 0 ? u.w : null;
   return a;
 }
