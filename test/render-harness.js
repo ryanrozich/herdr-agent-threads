@@ -672,7 +672,8 @@ export function setup() {
         if (opts?.timeout != null) log.push(["exec-time", on, opts.timeout, String(args?.[0] ?? "").split("/").pop(), args?.[1] ?? null]);
         if (!m) throw new Error(`hc exec: machine ${on} is not connected`);
         // A machine whose core runs all the programs it lets run at once (Herdr 0.1.23's words).
-        if (m.full) throw new Error("`herdr.exec`: 16 execs are running already");
+        // full "files": only a read of its files is refused (readTextFile).
+        if (m.full && m.full !== "files") throw new Error("`herdr.exec`: 16 execs are running already");
       }
       // A link the pane opens is logged, never opened.
       if (cmd === "open") { log.push(["open", ...args]); return { code: 0, stdout: "", stderr: "" }; }

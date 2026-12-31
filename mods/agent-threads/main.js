@@ -86,7 +86,7 @@ function chartPaintFailed(what, e) {
   console.log(`agent-threads: ${what} failed: ${e?.message ?? e}`);
 }
 import {
-  exec as hostExec, hc, home, appHome, readTextFile, watchFolder, theme, themes, settings as hostSettings, panes as hostPanes, terminals as hostTerminals, spaces,
+  exec, hc, home, appHome, readTextFile, watchFolder, theme, themes, settings as hostSettings, panes as hostPanes, terminals as hostTerminals, spaces,
   focused, props, run, shared, setShared, closeOverlay, openOverlay, notify, nextCommand, updates,
 } from "herdr";
 // Herdr's pane list, terminal list and settings, read once per run of the pane's code. Each call of
@@ -192,7 +192,7 @@ import { countOk } from "./endwin.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
-import { askFree, busyError, freeExec, noRoom, noteBusy } from "./busy.js";
+import { askFree, busyError, noRoom, noteBusy, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
@@ -796,11 +796,11 @@ async function readCore() {
 // keep: the machine is not forgotten then (rpcOn): a dropped link says nothing of what is there.
 async function shOn(at, name, args, ms = null, tries = 1, keep = false) {
   let r;
-  // A lookup that found no room makes no more calls: it has no answer already.
+  // A lookup that found no room has its answer.
   if (at.sign && at.busy) throw busyError(at.busy);
   for (const t0 = Date.now(); !r; tries--) {
     if (!at.lost) at.sign?.();
-    const ask = () => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on));
+    const ask = () => whenFree(() => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)));
     // A lookup's (sign) on another machine is asked a second time beside the first (early.js).
     try { r = await (at.on && at.sign ? askEarly(ask) : ask()); }
     catch (e) {
@@ -826,7 +826,6 @@ async function locate(at, ...args) {
   return r && r.code === 0 ? r.stdout.trim() : null;
 }
 
-const exec = freeExec((...a) => hostExec(...a));
 // An exec's options for machine on: none for this computer (null, its own session server).
 const onOpt = (on) => (on ? { on } : undefined);
 // What the window knows of another machine, by its name: hello's answer (core/remote.sh, sent
@@ -903,7 +902,7 @@ async function askMachine(on, hi = null) {
   let threw = null;
   // Another machine's session server is asked in the same call: a call is a round trip, a second
   // or more on a slow link.
-  const say = () => exec("sh", ["-c", hello, "remote.sh", "hello", core.hash, ...(on ? [JSON.stringify(rpcReq("hello", { hash: core.hash }))] : [])], onOpt(on));
+  const say = () => whenFree(() => exec("sh", ["-c", hello, "remote.sh", "hello", core.hash, ...(on ? [JSON.stringify(rpcReq("hello", { hash: core.hash }))] : [])], onOpt(on)));
   const r = hi ?? await (on ? askEarly(say) : say()).catch((e) => { threw = e; return null; });
   const m = parseHello(r?.code === 0 ? r.stdout : null);
   if (!m) return lostBecause(on, threw ? errLine(threw) : r?.code !== 0 ? `its first command ended with exit ${r?.code}${clean(r?.stderr) ? `: ${clean(r.stderr)}` : ""}` : "its first answer could not be read");
@@ -916,7 +915,7 @@ async function askMachine(on, hi = null) {
   if (!m.hashOk || rewrite().has(on)) {
     said = [];
     // To another machine the scripts go packed, and as they are where they cannot be unpacked.
-    const put = (args) => { askStep(askKey(on), BOOT_MS); return exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; }); };
+    const put = (args) => { askStep(askKey(on), BOOT_MS); return whenFree(() => exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined)).catch((e) => { threw = e; return null; }); };
     const p = on ? await exec("sh", packArgs(core.texts)).catch(() => null) : null;
     const packed = p?.code === 0 ? packedBoot(dir, core.hash, p.stdout) : null;
     let b = packed ? await put(packed) : null;
@@ -949,7 +948,7 @@ async function helloOnce(on, dir, hash) {
   const t0 = Date.now();
   for (let n = 0; n < (on ? CALL_TRIES : 1) && r?.code !== 0 && !SERVER_WHY[r?.code] && Date.now() - t0 < AGAIN_SPAN_MS; n++) {
     askStep(askKey(on), HELLO_MS);
-    const say = () => exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined);
+    const say = () => whenFree(() => exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined));
     r = await (on ? askEarly(say) : say()).catch(() => null);
   }
   return helloSaid(r, hash);
@@ -1317,7 +1316,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
     // There, its record, its transcript and that one's copy come in one call.
     if (at) told = sessionLines(await runSh(at, "locate.sh", ["session", P.root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null));
     if (at && !told && !at.lost) at.sign?.();
-    const text = told ? told.text : at?.lost || at?.busy ? null : await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
+    const text = told ? told.text : at?.lost || at?.busy ? null : await (at ? whenFree(() => readTextFile(path, { on: at.on })) : readTextFile(path)).catch((e) => { if (at && !noteBusy(at, e)) { at.lost = true; at.why = errLine(e); } return null; });
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
     if (id) via = "record";

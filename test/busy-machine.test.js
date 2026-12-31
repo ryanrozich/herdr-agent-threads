@@ -5,7 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BUSY_MS, BUSY_TRIES, askFree, freeExec, isBusy, whenFree } from "../mods/agent-threads/busy.js";
+import { BUSY_MS, BUSY_TRIES, askFree, isBusy, whenFree } from "../mods/agent-threads/busy.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { setup, draw, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
@@ -69,9 +69,6 @@ test("a refused command is made again a moment later, up to its number of tries,
   expect([(await none).message, n]).toEqual([SAID, BUSY_TRIES]);
   const gone = await whenFree(() => { throw new Error("hc exec: machine m1 is not connected"); }).catch((e) => e);
   expect([isBusy(gone), gone.message]).toEqual([false, "hc exec: machine m1 is not connected"]);
-  // Of a command on this computer nothing changes.
-  n = 0;
-  expect([isBusy(await freeExec(async () => busy(9)())("sh", []).catch((e) => e)), n]).toEqual([true, 1]);
 });
 
 test("a pane opened on a machine that is full for some seconds finds its session, and never says the machine can't be reached", async () => {
@@ -158,4 +155,23 @@ test("a read that has to ask a full machine who it is says the machine's words t
   v.read(cx);
   expect(await waitFor(() => Boolean(v.current().error), 25000)).toBe(true);
   expect([v.current().error, said.has("lost")]).toEqual([SAID, false]);
+});
+
+test("a record that has to be read apart waits for room as well", async () => {
+  const { m, v, cx, said } = await paneOn(false);
+  expect(await waitFor(loaded(v), 15000)).toBe(true);
+  // locate.sh there gives no answer about the session, so its record is read by itself.
+  const sh = join(m.root, "session-off");
+  const locate = H.log.findLast((e) => e[0] === "exec-on" && String(e[3]).endsWith("locate.sh"))[3];
+  copyFileSync(locate, sh);
+  writeFileSync(locate, `[ "$1" = session ] && exit 1\n. ${sh}\n`);
+  for (const [full, ms, unsure] of [["files", 1500, false], ["files", 30000, true]]) {
+    m.full = full;
+    v.resolve(cx);
+    const until = Date.now() + ms;
+    expect(await waitFor(() => !v.resolving || Date.now() > until, ms + 1000)).toBe(true);
+    m.full = false;
+    expect(await waitFor(() => !v.resolving, 15000)).toBe(true);
+    expect([v.res.kind, v.res.unsure, said.has("lost")]).toEqual(["found", unsure, false]);
+  }
 });

@@ -49,5 +49,3 @@ export function whenFree(ask) {
 export function askFree(now = Date.now()) {
   for (const w of [...waits()]) if (now - w.at >= BUSY_MS) { waits().delete(w); w.go(); }
 }
-// Herdr's exec, with a command on another machine made again while that has no room for it.
-export const freeExec = (exec) => (cmd, args, o) => (o?.on ? whenFree(() => exec(cmd, args, o)) : exec(cmd, args, o));
