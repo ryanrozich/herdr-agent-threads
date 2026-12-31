@@ -82,12 +82,21 @@ test("another update while the scroll to the place still waits keeps the place, 
   const was = { sel: "0:13", topKey: "0:12", anchor: { key: "0:13", y: 299 }, sessions: v.keySessions(), over: true, pane: "p1" };
   v.keepAt(back(13, 299, was));
   const later = Date.now() + 8000;
-  keepOver(v, later);
-  expect(placeOver(v.terminal, later)?.anchor).toEqual(was.anchor);
-  // Landed, the pane is where its reader has it.
+  const kept = (at) => { keepOver(v, at); return placeOver(v.terminal, at)?.anchor; };
+  expect(kept(later)).toEqual(was.anchor);
+  // Older turns came in, and the turns have new numbers: it is the same scroll.
+  v.scrollTo = { ...v.scrollTo, key: "0:24" };
+  expect(kept(later)).toEqual(was.anchor);
+  v.scrollTo = { ...v.scrollTo, key: "0:13" };
+  // While it lands the turn stands at other heights for a moment.
+  v.keepWent.at -= 8000;
+  for (let k = 0; k < 10; k++) { run(v, cx, 16, 0); expect(kept(Date.now())).toEqual(was.anchor); }
+  // Landed for a while, it is where its reader has it, though they have not moved.
   run(v, cx, 1200, 0);
-  v.keepAt(back(50, 32));
-  run(v, cx, 1200, 0);
-  keepOver(v, later);
-  expect(placeOver(v.terminal, later)?.anchor).toEqual({ key: "0:50", y: 32 });
+  expect(kept(later)).toEqual({ key: "0:13", y: 299 });
+  // And never once they moved.
+  v.keepAt(back(13, 120, { ...was, anchor: { key: "0:13", y: 120 } }));
+  expect(kept(Date.now())).toEqual({ key: "0:13", y: 120 });
+  v.readerMoved();
+  expect(kept(Date.now())).toEqual({ key: "0:13", y: 299 });
 });

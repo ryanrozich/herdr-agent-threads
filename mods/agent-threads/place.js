@@ -8,12 +8,13 @@ import { droppedOf, windowState } from "./budget.js";
 import { leaveReach, reachPlace } from "./endwin.js";
 import { landingDue } from "./landdue.js";
 import { TALL_TOP, TOP_BAND } from "./shared.js";
+import { landedAt } from "./textwait.js";
 
 // How long a place waits for the copy that takes it. Longer, a Chat opened anew would go there.
 const OVER_FRESH_MS = 10000;
 const places = () => (windowState().places ??= new Map());
 
-// How long after it went there a place is still on its way: its rows are shaped first.
+// How long after it went there, and after its scroll was taken, a place is still on its way.
 const LANDING_MS = 3000;
 // The place pane p was given and has not come to yet, or null. None once its reader moved.
 function waiting(p, now) {
@@ -24,8 +25,8 @@ function waiting(p, now) {
   // that lasts: its scroll waits for the text of the rows it lands on, seconds after a stopped draw.
   const went = p.keepWent;
   if (!went || went.moves !== moves) return null;
-  const to = p.scrollTo ?? landingDue(p);
-  return now - went.at < LANDING_MS || (to && to.key === went.to?.key) ? went.was : null;
+  const coming = (p.landN ?? 0) === went.landN ? Boolean(p.scrollTo) : landingDue(p) || now - landedAt(p) < LANDING_MS;
+  return now - went.at < LANDING_MS || coming ? went.was : null;
 }
 // An update replaces pane p. One that has not come to its place yet (it was replaced itself, while it
 // opened) hands that place on, from now on; one from a dock move without its height, which was another pane's. One whose turns have no numbers yet has none to give.

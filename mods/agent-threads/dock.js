@@ -411,7 +411,7 @@ export class DockMethods {
   }
   keepAt(place) {
     this.readerMoved();
-    this.keepWent = place.was ? { was: place.was, moves: this.readerMoves, at: Date.now(), to: place.scrollTo } : null;
+    this.keepWent = place.was ? { was: place.was, moves: this.readerMoves, at: Date.now(), landN: this.landN ?? 0 } : null;
     this.openWait = null;
     this.sel = place.sel;
     this.follow = false;
