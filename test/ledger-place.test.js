@@ -811,7 +811,9 @@ test("the 16 ms repeat of a scroll goes to the row asked for, by its key, also w
   expect([v.ledgerJob, at > 0, held.some((x) => x.ms === 16)]).toEqual([null, true, true]);
   list.ask = null;
   for (const x of held) if (x.ms === 16) x.fn(cx);
-  expect(list.ask).toEqual({ j: at, how: "center" });
+  // The newest turn fits the list, so its last row is what is asked for (inspector-end.test.js).
+  const shown = v.ledgerShown.shown;
+  expect([shown.at(-1).turn === shown[at].turn, list.ask]).toEqual([true, { j: shown.length - 1, how: "center" }]);
 }, 20000);
 
 // A key or a press on the timeline asks for its row, and again after 16 ms: not over a wheel made
