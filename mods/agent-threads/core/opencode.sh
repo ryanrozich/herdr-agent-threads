@@ -170,7 +170,8 @@ agents)
   # A look that fails (a locked database) is no answer.
   have=$(q "$db" "select name from sqlite_master where type='table' and name in ('session_v2','session_message','session_part','session','message');") || exit 3
   have=" $(printf '%s' "$have" | tr '\n' ' ') "
-  s= wrote=0
+  s=''
+  wrote=0
   case $have in *" message "*) case $have in *" session "*) s=session ;; esac ;; esac
   case $have in *" session_message "*) case $have in *" session_v2 "*) s=session_v2 ;; esac ;; esac
   [ -n "$s" ] || exit 0
