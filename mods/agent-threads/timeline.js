@@ -208,16 +208,18 @@ export function liveRoom(ms) {
   return r;
 }
 // A turn's length on the clock, ms: from its start to its end, or, not running and with no end,
-// to its last recorded event.
+// to its last recorded event. None where its start is only when the pane first saw the prompt
+// (h.seen, Cursor): the few turns seen while they ran would be the whole strip, beside every
+// turn that has no time. The list still says how long such a turn took.
 const wallOf = (h) => {
-  const w = h.total ?? h.span ?? 0;
+  const w = h.seen ? 0 : h.total ?? h.span ?? 0;
   return Number.isFinite(w) && w > 0 ? w : 0;
 };
 // The room of the running turn on this scale at nowMs, or 0 when the last turn is not running
-// (or the scale is by steps, where nothing grows).
+// (or the scale is by steps, where nothing grows, or it has no length here: wallOf).
 function roomOf(heads, scale, nowMs) {
   const h = heads[heads.length - 1];
-  if (scale === "steps" || !h?.going || h.t0 == null) return 0;
+  if (scale === "steps" || !h?.going || h.seen || h.t0 == null) return 0;
   return liveRoom(Math.max(h.span ?? 0, nowMs - h.t0));
 }
 // A build stops to look at the clock (tlBuildGo) once a step's work reaches TL_BUILD_BARS:
