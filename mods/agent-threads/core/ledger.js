@@ -276,6 +276,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
     // Its texts dropped past STEP_MAX when these rows were made (main.js tlSame).
     dropped: turn.stepsDropped ?? 0,
     t0, span, cnt, steps: rows,
+    // Its start is only when the pane first saw the prompt (Cursor, core/turns.js clockStart): no
+    // part of the session's time worked, which other turns have none of (workedOf).
+    ...(turn.tsSeen ? { seen: true } : {}),
     // The keys of its failed calls and of the user's messages, for the session's lists.
     failKeys: rows.filter((r) => r.failed).map((r) => r.key), userKeys: rows.filter((r) => r.lk === "you").map((r) => r.key),
   };
@@ -294,6 +297,8 @@ export function ledgerTotals(rows) {
 export function newTotals() {
   return { turns: 0, steps: 0, calls: 0, failed: 0, fails: [], partial: [], users: [], heads: [], input: 0, model: 0, tools: 0, user: 0, agent: 0, tokens: 0, worked: 0 };
 }
+// The time a heading's turn puts into the session's time worked.
+const workedOf = (r) => (r.seen ? 0 : r.total ?? r.span ?? 0);
 // One row into the session's numbers: a heading brings its whole turn's (its counts and keys,
 // made with its rows), so a build adds one object a turn, and a step row adds nothing.
 export function addTotals(t, r) {
@@ -302,7 +307,7 @@ export function addTotals(t, r) {
   t.turns++;
   t.calls += r.calls;
   t.tokens += r.tokens ?? 0;
-  t.worked += r.total ?? r.span ?? 0;
+  t.worked += workedOf(r);
   t.heads.push(r);
   if (r.partial) t.partial.push(r.key);
   t.steps += c.steps ?? 0;
@@ -323,7 +328,7 @@ export function dropLast(t) {
   t.turns--;
   t.calls -= r.calls;
   t.tokens -= r.tokens ?? 0;
-  t.worked -= r.total ?? r.span ?? 0;
+  t.worked -= workedOf(r);
   if (r.partial) t.partial.pop();
   for (const k of ["steps", "input", "model", "tools", "user", "agent", "failed"]) t[k] -= c[k] ?? 0;
   t.fails.length -= r.failKeys?.length ?? 0;
@@ -341,8 +346,8 @@ export function joinTotals(t, o) {
 // totals' own figure.
 export function workedAt(t, going = false, now = null) {
   const h = going && Number.isFinite(now) ? t.heads?.[t.heads.length - 1] : null;
-  if (!h?.going || h.t0 == null) return t.worked;
-  const kept = h.total ?? h.span ?? 0;
+  if (!h?.going || h.t0 == null || h.seen) return t.worked;
+  const kept = workedOf(h);
   return t.worked - kept + Math.max(kept, now - h.t0);
 }
 
