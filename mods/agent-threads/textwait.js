@@ -72,12 +72,15 @@ export function jumpWaits(p) {
   if (st.own) return false;
   if (p.toBottom) return null;
   if (!jumpBlanks(p).length) {
-    // Their heights are only estimated in the draw that gives them their text, and a landing worked
-    // out from those missed its row by a screen: so it waits for their measures too, as a pin's does.
-    if (p.textSince) st.until = Math.max(st.until ?? 0, Date.now() + 400);
+    // Their heights are only estimated in the draw that gives them their text, and a landing at the
+    // top worked out from those missed its row by a screen: so it waits for the next draw, which has
+    // their measures. Not a step's, which is centred by the list itself: with a key held they come fast.
+    const next = Boolean(st.waited) && st.how !== "center";
+    st.waited = false;
     p.textSince = null;
-    return false;
+    return next;
   }
+  st.waited = true;
   return Date.now() - (p.textSince ??= Date.now()) < JUMP_TEXT_MS;
 }
 // Whether the rows out of view wait with their text for a scroll: until it is taken and has landed.

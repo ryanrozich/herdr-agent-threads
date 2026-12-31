@@ -197,6 +197,39 @@ for (const [what, how, at, y] of [["to the top", "head", null, 32], ["level with
   }, 60000);
 }
 
+test("a step key held down lands on its way while rows get their text", async () => {
+  const p = await above(870);
+  let landed = 0;
+  for (let k = 0; k < 30; k++) {
+    p.v.action("prev", p.cx);
+    const end = p.ms() + 90;
+    p.until(() => p.ms() >= end, 200);
+    if (!p.v.scrollTo) landed++;
+  }
+  expect(landed).toBeGreaterThan(27);
+}, 60000);
+
+test("the reader's wheel moves the list by what it turned while rows above get their text", async () => {
+  const p = await above(870);
+  tops(p, 1000);
+  const { v, sim } = p;
+  const render = v.render;
+  const wrong = [];
+  let n = 0;
+  // A wheel just before each draw, up and down by turns.
+  v.render = function (cx) {
+    const y = p.top("0:870");
+    const d = n++ % 2 ? 300 : -300;
+    sim.wheel(d);
+    render.call(this, cx);
+    const by = p.top("0:870") - y;
+    if (Math.abs(by - d) > 40) wrong.push(`${by} for ${d}`);
+  };
+  tops(p, 3000);
+  expect(n).toBeGreaterThan(20);
+  expect(wrong).toEqual([]);
+}, 60000);
+
 test("a turn opened while older rows wait goes to its place in one step, and shows more than its first line", async () => {
   for (const [n, most] of [[880, 1], [881, 2], [882, 3]]) {
     const p = await above(880);
