@@ -35,8 +35,6 @@ import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_l
 // panel) is new in Herdr 0.1.15. A named import of it stops the mod loading on 0.1.14, so it
 // is read from the module's namespace, and the viewer works without it.
 import * as gpuiBase from "gpui-base";
-// Popup (the rail card) is new in 0.1.15 too: without it the rail keeps its one-line tooltip.
-const Popup = gpuiBase.Popup?.new ? gpuiBase.Popup : null;
 // The two bars of an overflow_scroll() area, drawn over its edges, for the element around it. They
 // show while it scrolls. id: the area's.
 const scrollBars = (id) => [
@@ -127,20 +125,20 @@ import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, escapeMd,
-  quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, TOAST_TONES, over, bubbleStyle, bubbleValue, BUBBLES,
-  thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, railLook, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
-  REWRAP_PAUSE_MS, resizing, keySheet, keyColumns, keyColumnH, modKeys, fitHints, STATUS_LOADING, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, railWindow, railSwell, railDay, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, railRoom, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn,
-} from "./ui.js";
+  quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, over, bubbleStyle, bubbleValue, BUBBLES,
+  thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
+  REWRAP_PAUSE_MS, resizing, keySheet, keyColumns, keyColumnH, modKeys, fitHints, STATUS_LOADING, statusGroups, agentState, linkPieces, outlineText, outlineHeight, outlineNumW, VIEWER, viewerLayout, viewerKey, labelPieces, replyBlocks, replyScroll, cardKey, cardMarks, cardScroll, cardReveal, fencedBlock, mix, RAIL, toolKind, groupText, KIND_ICON, callTime, outLines, outHeight, outLang, callText, shortPaths, OUT, splitTables, tableNeed, tableCells, htmlChunks, MONO_EM, cutPath, wrapCap, codeRows, landPlan, landExact, listOffset, scrollPos, placeAt, anchorPlan, pasteLabel, weightLine, weightFor, weightNear, pairEvent, pairAlone, pinFit, weightHerdr, rowEvent, closeWeights, rowSolve, capList, LIST_MAX, RowWindow, TURN_KINDS, turnsIn } from "./ui.js";
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
-import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now } from "./shared.js";
+import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
 import { inOrder, placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
+import { RailMethods } from "./rail.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
@@ -173,12 +171,13 @@ import("./build.js")
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, staleSums, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
-  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine } from "./budget.js";
+  holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
+import { landingAt, landingDue, landingSeen } from "./landdue.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { apartOf } from "./core/held.js";
@@ -186,6 +185,8 @@ import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, end
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
+// The rows the debug report gives a detail string for, at most (report()).
+const DETAIL_ROWS = 400;
 // How often a read waiting for the window's turn (budget.js takeRead) asks again.
 const READ_TURN_MS = 40;
 // Every field of a pane that keeps a turn's key ("si:n", or a row or part key that holds one),
@@ -214,6 +215,7 @@ const TURN_KEYED = Object.freeze([
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
   ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
+  ["landDue", ["row", "key", "or", "head"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -231,8 +233,6 @@ const TURN_KEYED_RESET = Object.freeze([
   "find", "found", "matchMemo", "dmsg", "splicePut",
 ]);
 
-// The turn a list row belongs to, or null (a day band, the spacer, the tail).
-const rowTurnKey = (r) => (r?.turn && r.si != null ? `${r.si}:${r.turn.n}` : null);
 // The height of a step group's line and the gap above it, and of a call's row in an open
 // group.
 const GROUP_H = 22;
@@ -258,13 +258,12 @@ const wholeKnown = (c, file) => NO_WHOLE.has(harnessOfFile(file)) || typeof c?.w
 // Whether the detail has nothing to read for a call at a session version. A read that found
 // nothing, or failed, waits for the session to move before another. miss is a number after a read
 // of the whole file that failed: the version it failed at, which a later read by the Chat leaves.
-const detailSettled = (c, file, version) => Boolean(c) && c.st !== "wait"
-  && (c.st !== "ok" ? c.ver === version : typeof c.miss === "number" ? c.miss === version : wholeKnown(c, file) && (c.out != null || c.ver === version));
+// A session that has ended does not move again: a call selected (w.at) after its read failed
+// (failAt) is read once more.
+const detailSettled = (c, w, version) => Boolean(c) && c.st !== "wait" && !(c.failAt < w.at)
+  && (c.st !== "ok" ? c.ver === version : typeof c.miss === "number" ? c.miss === version : wholeKnown(c, w.file) && (c.out != null || c.ver === version));
 // A clear colour, for what a hover reveals.
 const CLEAR = "#00000000";
-// The Jump to latest pill's height and its gap over the footer.
-const PILL_H = 28;
-const PILL_GAP = 10;
 const SCRIPT = (n) => `${appHome()}/mods/${MOD}/${n}`;
 // One call's parts from calls.sh's lines (its in, out and, with --detail, whole lines), or null
 // when none is that call's.
@@ -589,9 +588,6 @@ const SEARCH_STEPS = new Set(["open", "prev", "next", "olderMatch", "newerMatch"
 // the owner chose on 18 Nov): "dashed", a 1 px dashed line (bubbleEdge). "none" leaves the
 // words "matched by rule" and the tag icon to mark it alone (option 1).
 const RULE_EDGE = "dashed";
-// The flash on a turn a jump lands on: accent at this strength, shown FLASH.AFTER ms after the
-// jump (once its scroll is done) and faded out over FADE ms.
-const FLASH = { ALPHA: 0.14, AFTER: 140, FADE: 1200 };
 // The day pill over the list shows while you scroll, and goes this long after you stop.
 const DAY_PILL_MS = 1500;
 const PDAY_H = 30; // a day header in the Pinned view
@@ -790,6 +786,7 @@ async function readCore() {
 async function shOn(at, name, args, ms = null, tries = 1, keep = false) {
   let r;
   for (const t0 = Date.now(); !r; tries--) {
+    if (!at.lost) at.sign?.();
     try { r = await exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)); }
     catch (e) {
       if (tries > 1 && Date.now() - t0 < AGAIN_SPAN_MS) continue;
@@ -1028,6 +1025,7 @@ async function startServerNow(on, dir, hash, ask) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
     }
+    askStep(startKey(on));
     const h = await ask(on, dir, hash);
     if (h.h || (h.why !== "no answer" && h.code !== 7)) return h.h ? h : false;
     if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
@@ -1207,7 +1205,7 @@ async function heldIds(at, root, pid) {
 // then the transcripts for the folder (a guess, with up to five to choose from).
 // A terminal on another machine ("m1/t4") is looked up the same way on that machine, and what
 // is found carries its name (on).
-async function resolve(address, claudeHome, current = null, shown = null, left = null, owner = null) {
+async function resolve(address, claudeHome, current = null, shown = null, left = null, owner = null, sign = null) {
   const { on } = splitAddress(address);
   if (!on) return resolveOn(null, address, claudeHome, current, shown, left);
   if (!terminals().some((t) => t.address === address)) return { kind: "gone" };
@@ -1218,19 +1216,22 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   if (!m) return { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
-  const at = { on, home: m.home, dir: m.dir, m, get };
+  // sign: told as each step begins, until one is lost, so a slow lookup is not taken for a lost one.
+  const at = { on, home: m.home, dir: m.dir, m, get, sign };
   // Without its answer the pane does not know what runs there: one that got lost on the way is
   // asked again, as any other lost call.
   const why = getLost(await get);
   if (why != null) return { kind: "remote", on, unreachable: true, why };
   const r = await resolveOn(at, address, claudeHome, current, shown, left);
   if (at.lost) return { kind: "remote", on, unreachable: true, why: at.why ?? null };
-  // On a link that does not answer, Herdr tells of the terminal and not of the program in it (no
-  // foreground, exit 0). Nothing found then is no answer yet: looked at again (the 5 s timer).
-  return { ...r, on, unsure: r.kind === "none" && noProgram(await get) };
+  // A machine that does not get to answer for its terminals: Herdr tells of the terminal and not of
+  // the program in it (no foreground, exit 0). What the lookup makes of that is looked at again (the
+  // 5 s timer), and a pane that shows a session stays as it was (adopt).
+  return { ...r, on, unsure: noProgram(await get) };
 }
+// A finished terminal has no program either, and that is an answer.
 function noProgram(r) {
-  try { return !JSON.parse(r.stdout).foreground; } catch { return false; }
+  try { const t = JSON.parse(r.stdout); return !t.foreground && t.state !== "finished"; } catch { return false; }
 }
 // Why hc get gave no answer about a terminal on another machine, or null when it did. That there
 // is no such terminal (not_found), or that hc does not take the command (exit 2), is an answer.
@@ -1294,6 +1295,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
     // A read there that cannot run marks the lookup lost (a missing file is null, not a failure).
     // There, its record, its transcript and that one's copy come in one call.
     if (at) told = sessionLines(await runSh(at, "locate.sh", ["session", P.root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null));
+    if (at && !told && !at.lost) at.sign?.();
     const text = told ? told.text : at?.lost ? null : await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
@@ -1969,7 +1971,7 @@ export default class Threads extends View {
       // comes back without a press on Retry.
       // A pane that kept its turns (lostNow) looks again the same way, and reads again when it
       // was the read that got no answer.
-      if ((this.res.unreachable || this.res.unsure || this.lost) && lostDue(this.lostAt, this.lostSince)) this.resolve(cx);
+      else if ((this.res.unreachable || this.res.unsure || this.lost) && lostDue(this.lostAt, this.lostSince)) this.resolve(cx);
       const lostRead = this.current()?.lost;
       if (lostRead && !this.reading && lostDue(lostRead.at, lostRead.since)) { lostRead.at = Date.now(); this.read(cx); }
       this.serverCheck(cx);
@@ -2082,7 +2084,7 @@ export default class Threads extends View {
     const c = this.calls.get(w.key);
     if (!c || c.st === "wait") return true;
     // Its pages too (pagepane.js).
-    return !detailSettled(c, w.file, s.version) || !c.view || pageBusy(this);
+    return !detailSettled(c, w, s.version) || !c.view || pageBusy(this);
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
@@ -2172,6 +2174,11 @@ export default class Threads extends View {
     // The Trajectory draws no Chat rows, so its report builds none (they cost a draw's time
     // in a long session); its part is traj.
     const rows = !this.traj && (this.res.kind === "found" || s) ? this.rows() : [];
+    // detail is text for DETAIL_ROWS rows round the view, the newest before a draw: with one for
+    // every row, a long session's report ran the pane out of memory.
+    const [top, end] = this.viewRange ?? [rows.length, rows.length];
+    const from = Math.max(0, Math.min(rows.length - DETAIL_ROWS, Math.floor((top + end - DETAIL_ROWS) / 2)));
+    const to = Math.min(rows.length, from + DETAIL_ROWS);
     const snap = {
       pins: { list: this.pinnedAll().map((p) => ({ n: p.turn?.n ?? null, stored: p.pin.n, state: p.state, anchor: p.pin.anchor ?? null, text: p.pin.text })), top: this.topKey, view: this.view, pinnedPane: this.pinnedPane, rootH: Math.round(this.rootH), listH: Math.round(this.listH), visit: this.pinVisit, error: this.pinsError, undo: this.pinUndo.length },
       renders: this.renders ?? 0, me: this.myPane ?? null, props: Object.keys(props() ?? {}),
@@ -2204,8 +2211,10 @@ export default class Threads extends View {
       measuredWidth: this.measuredWidth ?? null, timing: this.timing ?? null, zoom: this.zoom(),
       // Round 3: each open-card part's estimate, measured height and list slot.
       parts: this.partReport(),
-      // v1 feedback: what each row and card part shows, as text.
-      detail: rows.map((r) => this.rowDetail(r)).filter(Boolean),
+      // v1 feedback: what each row and card part shows, as text, for the rows detailRows names
+      // (indexes into rows; to is one past the last).
+      detail: rows.slice(from, to).map((r) => this.rowDetail(r)).filter(Boolean),
+      detailRows: { from, to, of: rows.length },
       counts: this.sessions.length ? this.counts() : null,
       headerButtons: this.headerButtons().map((b) => `${b[0]}${b[6] ? `[${b[6]}]` : ""}${b[5] != null ? `(${b[5]})` : ""}${b[4] ? ":on" : ""}${b[7] ? ":dot" : ""}${b[8] ? ":off" : ""}|${b[2]}`),
       headerLayout: this.headerLayout(), badgeTip: this.badgeTip(),
@@ -2238,11 +2247,12 @@ export default class Threads extends View {
     };
     const text = JSON.stringify(snap);
     if (text === this.lastReport) return;
-    this.lastReport = text;
     // Side panes read the same terminal as their Chat: each reports under its own key
     // ("<terminal>:pinned", "<terminal>:trajectory"), so the Chat's entry is never overwritten.
     const key = this.pinnedPane ? `${this.terminal}:pinned` : this.trajPane ? `${this.terminal}:trajectory` : this.terminal;
     setShared("threads.debug", { ...(shared("threads.debug") ?? {}), [key]: snap });
+    // Only now: a publish that threw is tried again at the next tick.
+    this.lastReport = text;
   }
 
   // One row or card part as text for the debug report: "turn#3 p2/r3 h89 cmd:/review-pr",
@@ -2908,6 +2918,8 @@ export default class Threads extends View {
     const s = this.sessions[Number(key.split(":")[0])];
     const found = this.pinnedAll().find((p) => p.key === key);
     if (found) return this.unpin(found, cx);
+    // Its time and message, which a pin is kept by, are before the part read so far (endwin.js).
+    if (s.endTail?.partial) { this.say("This turn can be pinned once its message is loaded", "circle-x", cx, 4000); return true; }
     if (this.pinnedAll().length >= PIN_LIMIT) { this.say(`Pins are full (${PIN_LIMIT}). Unpin one first.`, "circle-x", cx, 4000); return true; }
     const k = this.sessionKey(s);
     const rec = (this.pinStore.sessions[k] ??= { at: 0, pins: [] });
@@ -3108,10 +3120,12 @@ export default class Threads extends View {
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const look = () => { this.lookAt = Date.now(); return resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null, this.mem); };
+          const look = () => { this.lookAt = Date.now(); return resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); };
           // The span of the tries is counted from before the first (LOST_SPAN_MS).
           const t0 = Date.now();
           let r = this.pinned ? this.pinnedResult() : await look();
+          // The tries a Retry asked for (lostAsked) belong to the lookup that took this one's place.
+          if (over()) return;
           // One command that could not run on the session's machine is not the machine gone:
           // the lookup is made again, quietly, before the pane says so (LOST_TRIES). A pane
           // that says so already looks once (the 5 s timer's look, lostDue).
@@ -3223,6 +3237,10 @@ export default class Threads extends View {
       this.lost = null;
       if (cur?.lost && !this.reading) { cur.lost.at = Date.now(); this.read(cx); }
     }
+    // Not told what runs there: what is shown stays as it was, and not as an agent that exited. The
+    // machine did answer, so the card that it can't be reached goes from over the session.
+    if (cur) this.res = { ...this.res, unsure: Boolean(r.unsure), ...(r.unsure && this.res.kind === "remote" ? { kind: "found", unreachable: false } : {}) };
+    if (r.unsure && cur) return;
     if (r.kind === "pending") {
       // The record names a session whose transcript is not written yet: keep what is shown
       // and watch for that file.
@@ -3881,14 +3899,16 @@ export default class Threads extends View {
         // The turns the window's budget let go of (budget.js trim) are not taken back, and
         // the rest keep their numbers less those, as trim gave them. Counted again after a big
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
+        let other = false;
         for (const w of r.turns ?? []) {
           // A turn before the ones held changed: its rows from the server are asked for again.
-          if (w.n <= droppedOf(s)) { feedStale(s, w.n); staleSums(s); continue; }
+          // One held beside the run (core/held.js) is taken as it is now.
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); staleSums(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
-          if (w.n <= cut) { feedStale(s, w.n); staleSums(s); continue; }
+          if (w.n <= cut) { feedStale(s, w.n); staleSums(s); markTurn(t, s.senders); if (takeApart(s, t)) grew = true; continue; }
           t.v += vbase;
           if (cut) {
             t.n -= cut;
@@ -3896,10 +3916,14 @@ export default class Threads extends View {
             if (t.answeredBy) t.answeredBy = Math.max(0, t.answeredBy - cut) || null;
           }
           markTurn(t, s.senders);
+          if (s.turns[t.n - 1]) other = true;
           s.turns[t.n - 1] = t;
           grew = true;
         }
-        s.version = Math.max(s.version, s.srvV + vbase);
+        // A page that brings a turn held already, or during which the version moved on (a turn
+        // beside the run taken, another pane's trim), ends on a new one: every page of a round has
+        // the server's same version, and a draw made since the last one can have kept rows under it.
+        s.version = Math.max(s.version + (s.version === shown && !other ? 0 : 1), s.srvV + vbase);
         next = r.next ?? null;
         last = r;
         // The window's guard after each page, as slice 1's reader runs it after each chunk: a
@@ -5097,7 +5121,11 @@ export default class Threads extends View {
       this.reshapeDue = false;
       if (!this.reshapeStale(status)) this.rowsKey = null;
     }
-    if (this.rowsKey !== key || !this.baseRows) this.buildStep(status, key, rest, other);
+    if (this.rowsKey !== key || !this.baseRows) {
+      const goesOn = this.rowJob && this.rowJob.began !== this.renders;
+      this.buildStep(status, key, rest, other);
+      if (goesOn) this.textInView(true);
+    }
     // Only the running turn depends on the selection (one-line row, or the card when
     // selected), and it is always the last item, so moving the selection rebuilds nothing.
     // The running turn's own row: last, or followed by its open steps and its answer so far.
@@ -5347,7 +5375,7 @@ export default class Threads extends View {
       const index = from ? new Map(this.baseIndex) : new Map();
       if (from) for (let i = from.row; i < this.baseRows.length; i++) index.delete(this.baseRows[i].key);
       job = this.rowJob = {
-        key, rest, other, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
+        key, rest, other, began: this.renders, sessions: this.sessions.slice(), vers: this.sessions.map((x) => x.version),
         // The rows before it, for noteRows when it is done, and how many of them it gives again
         // in their places so far: those it keeps (keptFrom), then each next one that comes out
         // as the same row (a closed turn's rows are kept, closedCached).
@@ -5385,6 +5413,10 @@ export default class Threads extends View {
         f.rows.length = f.row;
         f.railRows.length = f.rail;
         if (job.sizes.length > f.row) job.sizes.length = f.row;
+      } else if (f) {
+        // buildRows takes the kept rows as they are now, and a text can have come into one since
+        // the build began (textInView).
+        job.sizes = this.baseSizes.slice(0, f.row);
       }
       out = this.buildRows(status, job.from, until);
       if (job.from?.before && job.from.dayRow != null && !this.buildInfo.resume) job.sizes[job.from.dayRow] = this.height(out[job.from.dayRow]);
@@ -5555,7 +5587,7 @@ export default class Threads extends View {
     this.shapeLeft = 0;
     this.otherLeft = 0;
     // Not turns the opening's rows do not hold yet (openHeld): they are shaped when taken in.
-    if (!this.opening?.behind) this.shapeInView(status);
+    if (!this.opening?.behind) { this.shapeInView(status); this.textInView(); }
     const left = [];
     // Nearest the newest first when following, where the view is. Once this draw's time is
     // spent the rest wait as they are, without a look at each.
@@ -6165,6 +6197,7 @@ export default class Threads extends View {
     return st?.k === "group" && this.groupIsOpen(`${k}:${i}`, live && Boolean(st.agent));
   }
   setGroup(g, open) {
+    if (open && !this.groupOpen.has(g)) this.askFailed(g);
     if (open) this.groupOpen.add(g); else this.groupOpen.delete(g);
     this.groupTouched.add(g);
   }
@@ -6215,7 +6248,7 @@ export default class Threads extends View {
         continue;
       }
       if (!c) fresh.push(id);
-      else if (!tail && c.out == null && c.ver !== s.version) again.push(id);
+      else if (!tail && c.out == null && c.ver !== s.version) (c.ver === null ? fresh : again).push(id);
     }
     if (!fresh.length && !again.length) return;
     // The request's number: a read lands only in the entries still waiting for it, not in one a
@@ -6228,6 +6261,21 @@ export default class Threads extends View {
     const due = (ids, t) => { for (let i = 0; i < ids.length; i += per) (this.callDue ??= []).push({ file: s.file, on: s.on ?? null, ver: s.version, ids: ids.slice(i, i + per), tail: t, tok }); };
     if (fresh.length) due(fresh, tail);
     if (again.length) due(again, true);
+  }
+  // A group ("si:n:i") or one call of it ("si:n:i:j") is opened: its calls whose last read failed
+  // are to be read again, in full (ver null, wantCalls). A session that has ended does not grow,
+  // which is what a call with no result waits for. What is known of a call stays on screen. A whole
+  // input whose read failed (miss) is due again too, for the detail.
+  askFailed(key) {
+    const [si, n, i, j] = key.split(":");
+    const ids = this.findTurn(`${si}:${n}`)?.steps?.[Number(i)]?.ids ?? [];
+    for (const id of j == null ? ids : [ids[Number(j)]]) {
+      const k = this.callKey(this.sessions[Number(si)], id);
+      const c = id ? this.calls.get(k) : null;
+      if (c?.failAt == null || c.st === "wait" || c.out != null) continue;
+      this.calls.set(k, { ...c, ver: null, miss: typeof c.miss === "number" ? "due" : c.miss });
+      this.callVer = (this.callVer ?? 0) + 1;
+    }
   }
   flushCalls(cx) {
     if (this.callBusy || !this.callDue?.length) return;
@@ -6266,8 +6314,9 @@ export default class Threads extends View {
           const c = got.get(id);
           // A tail read that misses a call's input keeps the input read before.
           // The detail's cut texts (view) were of the entry before: made again (detailTick).
-          if (c || was?.input != null) this.calls.set(k, { ...was, ...c, st: "ok", ver: job.ver, view: null });
-          else this.calls.set(k, { st: ok ? "none" : "err", ver: job.ver });
+          const failAt = ok ? undefined : now();
+          if (c || was?.input != null) this.calls.set(k, { ...was, ...c, st: "ok", ver: job.ver, view: null, failAt });
+          else this.calls.set(k, { st: ok ? "none" : "err", ver: job.ver, failAt });
         }
         this.pruneCalls();
         this.callBusy = false;
@@ -6329,7 +6378,7 @@ export default class Threads extends View {
     if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return;
     const c = this.calls.get(w.key);
     if (c?.st === "wait" && now() - (c.waitAt ?? 0) < DETAIL_WAIT_MS) return;
-    if (detailSettled(c, w.file, s.version)) {
+    if (detailSettled(c, w, s.version)) {
       const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
       if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
       if (this.dheld) { this.dheld = null; cx.notify(); }
@@ -6348,7 +6397,8 @@ export default class Threads extends View {
     this.dheld = null;
     // --tail only for an entry whose whole input is known, or for a running call's first read: a
     // call the Chat read before the file's last part has none, and a tail read would never find it.
-    this.detailRead(cx, w, s.version, c && wholeKnown(c, w.file) ? true : w.tail && c?.whole === undefined);
+    // Nor for one selected after its read failed: its session may have grown past it since.
+    this.detailRead(cx, w, s.version, c && wholeKnown(c, w.file) && !(c.failAt < w.at) ? true : w.tail && c?.whole === undefined);
   }
   // One run of calls.sh --detail for the wanted call. Its answer is one assignment to the entry,
   // kept only if no later request took the entry since (tok), or only a detail read asked for as
@@ -6391,6 +6441,7 @@ export default class Threads extends View {
       if (c.whole != null || NO_WHOLE.has(harnessOfFile(w.file))) c.miss = false;
       else if (tail) c.miss = was.miss ?? "due";
       else c.miss = ok ? false : ver;
+      c.failAt = ok ? undefined : now();
       c.view = callView(c, w.shell);
       delete c.detail;
       if (got) delete c.first;
@@ -6490,7 +6541,11 @@ export default class Threads extends View {
 
   // A call row's click: its output box opens or closes (level 3).
   toggleCall(c) {
-    if (this.callOpen.has(c)) { this.callOpen.delete(c); this.callAll.delete(c); } else this.callOpen.add(c);
+    if (this.callOpen.has(c)) { this.callOpen.delete(c); this.callAll.delete(c); } else this.openCall(c);
+  }
+  openCall(c) {
+    if (!this.callOpen.has(c)) this.askFailed(c);
+    this.callOpen.add(c);
   }
   // The open groups' calls that can show output, by "<turn>:<step>:<call>".
   openCalls(k, turn) {
@@ -6516,7 +6571,7 @@ export default class Threads extends View {
     if (!this.lineIsOpen(k, live)) { this.toggleLine(k, live); cx.notify(); return true; }
     const groups = (turn.steps ?? []).map((st, i) => (st.k === "group" ? i : null)).filter((i) => i != null);
     if (groups.some((i) => !this.groupShown(k, i, turn, live))) { for (const i of groups) this.setGroup(`${k}:${i}`, true); cx.notify(); return true; }
-    for (const c of this.openCalls(k, turn)) this.callOpen.add(c);
+    for (const c of this.openCalls(k, turn)) this.openCall(c);
     cx.notify();
     return true;
   }
@@ -7857,7 +7912,7 @@ export default class Threads extends View {
     const q = this.filterText();
     const P = this.prefs;
     const why = turn.interrupted && !answered(turn) ? `No reply · interrupted after ${plural(turn.tools, "tool call")}` : null;
-    const key = `${Math.round(this.width)}|${P.textSize}|${this.chars()}|${P.truncate ? `${P.promptLines}|${P.replyLines}` : "all"}|${q}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredBy}|${turn.answeredIn}|${turn.answeredBy && this.prefs.agentTurns ? 1 : 0}|${turn.images?.length ?? 0}|${turn.agent ? 1 : 0}|${this.sendersVer}`;
+    const key = `${Math.round(this.width)}|${P.textSize}|${this.chars()}|${P.truncate ? `${P.promptLines}|${P.replyLines}` : "all"}|${q}|${turn.prompt.length}|${text.length}|${why ? 1 : 0}|${live ? 1 : 0}|${turn.answeredBy}|${turn.answeredIn}|${turn.answeredBy != null && this.prefs.agentTurns ? 1 : 0}|${turn.images?.length ?? 0}|${turn.agent ? 1 : 0}|${this.sendersVer}`;
     const fast = { key, look, p: turn.prompt.length, t: text.length, live, tools: turn.tools, int: Boolean(turn.interrupted), by: turn.answeredBy, inn: turn.answeredIn, img: turn.images?.length ?? 0, ag: Boolean(turn.agent), sv: this.sendersVer };
     if (e && e.key === key) { e.fast = fast; this.keepShape(e); return e.memo; }
     // Out of time for this draw: the shape it had (a row never shaped yet, as when agent
@@ -7978,6 +8033,34 @@ export default class Threads extends View {
       this.shape(s.turns[ti]);
     }
   }
+  // The rows in view that have no text yet (blankShape) get theirs where they are, before any
+  // other. Not those with the text of another width: they change together. own: with a time of
+  // their own, once a draw. A build over many draws (buildStep) spends its one budget in the first,
+  // and a reader who jumped looked at empty rows until its end: 24 s for 2,500 turns on a busy
+  // computer.
+  textInView(own = false) {
+    if (own && this.textAt === this.renders) return;
+    const spent = this.shapeSpent;
+    if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
+    for (const { key } of (this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0]))) {
+      const i = this.baseIndex.get(key);
+      const r = this.baseRows[i];
+      if (r?.kind !== "turn" || !r.shape?.blank) continue;
+      // One that takes longer than a draw has for texts is left to the build's end, unless it is
+      // made already (shapeInView, in the build's first draw).
+      if (own && !this.keptShape(r.turn) && this.shapeCost(r.turn, this.replyText(r.turn)) > this.shapeMax()) continue;
+      const sh = this.shape(r.turn);
+      // Out of time, or with images: they are a row of their own over it, which only a build makes.
+      if (this.shapeStale || sh.thumbs) continue;
+      const nr = { ...r, shape: sh };
+      // Its height first, as in reshapeStale.
+      const h = this.height(nr);
+      this.baseRows[i] = nr;
+      this.baseSizes[i] = h;
+      this.fitKey = null;
+    }
+    if (own) this.shapeSpent = spent;
+  }
   reshape(turn, live, q, P, why, text) {
     const cmd = commandParts(turn);
     // Long messages shortened (truncate) or, by default, shown whole. A search still shows the
@@ -8005,10 +8088,10 @@ export default class Threads extends View {
     else if (why) { preview = why; tone = "why"; }
     else if (md) preview = " ";
     else if (text) preview = src(q ? flat ?? flattenMd(text.slice(0, PREVIEW_CHARS * 2)) : cut ? flattenMd(text, Math.min(PREVIEW_CHARS, (P.replyLines + 1) * Math.ceil(Math.max(this.width || 0, 120) / 5))) : flattenMd(text));
-    else if (turn.answeredIn) { preview = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
+    else if (turn.answeredIn != null) { preview = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
     else if (turn.errors.length) { preview = turn.errors[turn.errors.length - 1]; tone = "error"; }
-    else if (turn.answeredBy) {
-      const by = this.findTurn(`${this.sessions.findIndex((x) => x.turns.includes(turn))}:${turn.answeredBy}`);
+    else if (turn.answeredBy != null) {
+      const by = this.findTurn(`${this.sessions.findIndex((x) => holds(x, turn))}:${turn.answeredBy}`);
       preview = by?.agent && !this.prefs.agentTurns ? `Answered together with agent message #${this.no(turn, turn.answeredBy)}` : `Answered together with #${this.no(turn, turn.answeredBy)}`;
       tone = "note";
     } else { preview = "No reply"; tone = "note"; }
@@ -8063,7 +8146,7 @@ export default class Threads extends View {
     if (live) tone = "live";
     else if (why) { reply = why; tone = "why"; }
     else if (text) reply = flattenMd(text.slice(0, PREVIEW_CHARS * 2), PREVIEW_CHARS);
-    else if (turn.answeredIn) { reply = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
+    else if (turn.answeredIn != null) { reply = `Answered in #${this.no(turn, turn.answeredIn)}`; tone = "note"; }
     else if (turn.errors.length) { reply = turn.errors[turn.errors.length - 1]; tone = "error"; }
     else { reply = "No reply"; tone = "note"; }
     const sh = pinRowShape({ prompt, reply, width: this.width });
@@ -8253,7 +8336,7 @@ export default class Threads extends View {
   // person's row borrows that reply, so it still shows one and "c" copies it.
   borrowedFrom(turn) {
     const n = turn?.answeredBy ?? turn?.answeredIn;
-    if (!n || hasReply(turn) || this.prefs.agentTurns) return null;
+    if (n == null || hasReply(turn) || this.prefs.agentTurns) return null;
     const s = this.sessions.find((x) => holds(x, turn));
     const by = turnBy(s?.turns, n);
     return by?.agent && reply(by) ? by : null;
@@ -8271,10 +8354,11 @@ export default class Threads extends View {
   goToAnswer(turn) {
     const si = this.sessions.findIndex((x) => holds(x, turn));
     const n = turn.answeredIn ?? turn.answeredBy;
-    if (si < 0 || !n) return;
+    if (si < 0 || n == null) return;
     const key = `${si}:${n}`;
+    if (!this.findTurn(key)) return;
     this.toBottom = false;
-    if (turn.answeredIn) {
+    if (turn.answeredIn != null) {
       this.sel = key;
       this.follow = false;
       this.scrollTo = { key, how: "center", flash: true };
@@ -9429,7 +9513,7 @@ export default class Threads extends View {
     if (!clip.trim() || clip === this.clipAtPress) return null;
     const keys = [...new Set([this.sel, ...this.open, ...this.screenTurns()])].filter(Boolean);
     const key = keys.find((k) => {
-      const turn = /^\d+:\d+$/.test(k) ? this.findTurn(k) : null;
+      const turn = /^\d+:-?\d+$/.test(k) ? this.findTurn(k) : null;
       return turn && (inReply(clip, this.replyText(turn)) || inReply(clip, updatesText(turn)) || inReply(clip, turn.prompt ?? ""));
     });
     return key ? { key, text: clip } : null;
@@ -9751,7 +9835,8 @@ export default class Threads extends View {
     if (!needle) return stay("prompt");
     // A later prompt too long to read whole may show these words again: which row is this
     // turn's cannot be told, so the terminal stays where it is.
-    if (hiddenRepeat(later, needle, turn.prompt)) return stay("unsure");
+    // So may one of the turns between, for a turn held with none of those (core/held.js).
+    if (n < 1 || hiddenRepeat(later, needle, turn.prompt)) return stay("unsure");
     const s = newSearch(needle, laterRepeats(later, needle, turn.prompt), sc.total);
     const job = { s, at: now(), slices: 0 };
     this.termJump = job;
@@ -9935,7 +10020,7 @@ export default class Threads extends View {
     // Collapse closes the turn and lands on its row, as Esc does.
     if (kind === "nr") {
       const turn = this.findTurn(id);
-      if (turn?.answeredIn || turn?.answeredBy) { this.sel = id; this.goToAnswer(turn); return cx.notify(); }
+      if ((turn?.answeredIn ?? turn?.answeredBy) != null) { this.sel = id; this.goToAnswer(turn); return cx.notify(); }
     }
     if (kind === "fold") { if (this.open.has(id)) this.toggle(id, cx); else this.sel = id; return cx.notify(); }
     if (kind === "lt") {
@@ -12228,8 +12313,8 @@ export default class Threads extends View {
     // A session searched by its server is read from the server's result, a lookup, and never kept.
     if (this.searchView(s, q)) return this.turnMatches(s, turn, q);
     const memo = (this.hitMemo ??= new WeakMap());
-    const n = turn.answeredIn ?? turn.answeredBy ?? 0;
-    const st = `${turn.v ?? 0}.${n}.${n ? (turnBy(s.turns, n)?.v ?? 0) : 0}.${turnBy(s.turns, turn.n - 1)?.v ?? 0}.${this.sendersVer ?? 0}`;
+    const n = turn.answeredIn ?? turn.answeredBy;
+    const st = `${turn.v ?? 0}.${n}.${n == null ? 0 : (turnBy(s.turns, n)?.v ?? 0)}.${turnBy(s.turns, turn.n - 1)?.v ?? 0}.${this.sendersVer ?? 0}`;
     const e = memo.get(turn);
     if (e && e.q === q && e.st === st) return e.m;
     const m = threadMatches(s.turns, turn, q);
@@ -12740,6 +12825,7 @@ export default class Threads extends View {
       // row by key, in the rows of its own frame then, which a window moved since re-indexes.
       const wheels = this.wheelN ?? 0;
       const landN = (this.landN = (this.landN ?? 0) + 1);
+      this.landDue = i >= 0 ? landingAt(this, st, rows[i].key) : null;
       const still = () => (this.wheelN ?? 0) === wheels && this.landN === landN && !this.scrollTo && !this.toBottom;
       const ask = (k, h) => {
         if (!still()) return;
@@ -13158,19 +13244,20 @@ export default class Threads extends View {
   // known, those the memory budget let go of (budget.js trim, countsBefore). Herdr stops a draw
   // that takes too long wherever it is, so a draw counts for OPEN_COUNT_MS at most, going on from
   // where the one before got to (COUNTED), and each step is kept as it is made. at: how many
-  // turns are in it, the ones let go included, so a trim starts nothing over. gone: how many of
-  // those were let go: with fewer now, some came back, marked by today's sender rules, and may be
-  // prompts where they were none, so the count starts over. more: some are
-  // still to be counted. OpenCode's turns past the last settled one come again (rewindTail), so
+  // turns are in it, the ones let go included, so a trim starts nothing over. asked: which of
+  // those let go were counted as prompts (budget.js cutHead): where the ones gone now do not begin
+  // with them, some came back, marked by today's sender rules, so the count starts over. more:
+  // some are still to be counted. OpenCode's turns past the last settled one come again (rewindTail), so
   // they are counted anew each time, as the newest turn is.
   countRead(s) {
     const gone = countsBefore(s);
     const before = gone?.turns ?? 0;
+    const asked = gone?.asked ?? "";
     const { turns } = s;
     let m = COUNTED.get(s);
     let k = m?.list === turns ? m.at - before : 0;
-    if (k < 1 || k > turns.length || turns[k - 1] !== m.mark || before < m.gone) { k = 0; m = { list: turns, at: before, mark: null, counts: countTurns([], gone), model: null }; }
-    m.gone = before;
+    if (k < 1 || k > turns.length || turns[k - 1] !== m.mark || !asked.startsWith(m.asked)) { k = 0; m = { list: turns, at: before, mark: null, counts: countTurns([], gone), model: null }; }
+    m.asked = asked;
     const last = Math.min(turns.length - 1, s.settled || turns.length);
     const from = now();
     const modelOf = (part) => part.findLast((t) => t.model)?.model ?? m.model;
@@ -13529,7 +13616,7 @@ export default class Threads extends View {
   }
 
   // An error is all this row has: no reply, and none on a later row.
-  failed(turn) { return turn.errors.length > 0 && !turn.answeredIn && !this.replyText(turn); }
+  failed(turn) { return turn.errors.length > 0 && turn.answeredIn == null && !this.replyText(turn); }
 
   statusIcon(t, turn) {
     if (turn.interrupted) return svg(ICON("ban")).size(12).flex_none().text_color(t.blocked);
@@ -14333,9 +14420,9 @@ export default class Threads extends View {
   }
 
   noReplyText(turn) {
-    if (turn.answeredIn) return `Answered in #${this.no(turn, turn.answeredIn)}. This turn itself ended with: ${turn.errors.at(-1)}`;
+    if (turn.answeredIn != null) return `Answered in #${this.no(turn, turn.answeredIn)}. This turn itself ended with: ${turn.errors.at(-1)}`;
     return turn.interrupted ? `No reply · interrupted after ${plural(turn.tools, "tool call")}.`
-      : turn.errors.at(-1) ?? (turn.answeredBy ? `${this.agent().short} answered this together with #${this.no(turn, turn.answeredBy)}. Go to that reply` : "No final reply.");
+      : turn.errors.at(-1) ?? (turn.answeredBy != null ? `${this.agent().short} answered this together with #${this.no(turn, turn.answeredBy)}. Go to that reply` : "No final reply.");
   }
 
   // The list's items for the range on screen. An error thrown here blanks the whole list
@@ -14364,6 +14451,7 @@ export default class Threads extends View {
       this.trackOff(slots, range);
       this.noteStay(rows, slots, range);
       this.topKey = rows[range.start]?.key ?? null;
+      if (this.landDue && landingSeen(this.landDue, rows, range)) this.landDue = null;
       try { this.trackPlace(); this.noteTopDay(); } catch (e) { this.drawFailed(e, null); }
       // The end of the list on screen clears the latest button's dot; a new turn or reply
       // with the end off screen sets it (the 120 ms timer redraws the header, since the
@@ -14458,10 +14546,10 @@ export default class Threads extends View {
     // measure), never for the rows on screen, and stays blank. A new id gives a new list,
     // kept at the place it had: the end when the end was on screen.
     this.listGen = (this.listGen ?? 0) + 1;
-    // A jump asked for since goes first.
-    if (this.scrollTo) return;
+    // A jump asked for since goes first, and one not laid out yet is asked for again.
+    if (this.scrollTo || (this.scrollTo = landingDue(this))) return;
     if (this.bottomShown) this.toBottom = true;
-    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top" };
+    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top", own: true };
   }
 
   // Kept for render(), which publishes it: the drawing pass may not notify or write state.
@@ -14672,7 +14760,7 @@ export default class Threads extends View {
     if (this.failed(turn)) return d ? `Failed after ${d}` : "Failed";
     // A turn the agent answered together with a later one has no time of its own: the line
     // says where its answer is, not a bare "Worked".
-    if (!d && turn.answeredBy) return `Answered with #${this.no(turn, turn.answeredBy)}`;
+    if (!d && turn.answeredBy != null) return `Answered with #${this.no(turn, turn.answeredBy)}`;
     return d ? `Worked for ${d}` : "Worked";
   }
   toggleLine(key, live = false) {
@@ -15111,7 +15199,7 @@ export default class Threads extends View {
   // the person's own turns only: an agent message names its sender over its bubble.
   mixedAgents(turn) {
     if (turn.agent || !turn.by) return false;
-    const s = this.sessions.find((x) => x.turns.includes(turn));
+    const s = this.sessions.find((x) => holds(x, turn));
     if (!s) return false;
     for (const x of s.turns) if (!x.agent && x.by && x.by !== turn.by) return true;
     return false;
@@ -15531,7 +15619,7 @@ export default class Threads extends View {
       case "noreply":
         // A link: the list's own item click (click, "nr") goes to the answer, since a list
         // item can register no handler of its own.
-        if ((turn.answeredIn || turn.answeredBy) && !probe) {
+        if ((turn.answeredIn ?? turn.answeredBy) != null && !probe) {
           return div().mt(6).text_size(12.5).text_color(t.accent).cursor_pointer().child(this.noReplyText(turn));
         }
         return div().mt(6).text_size(12.5).text_color(t.dim).child(this.noReplyText(turn));
@@ -15977,7 +16065,7 @@ export default class Threads extends View {
     if (key.startsWith("tr:")) { const p = key.split(":"); return `${p[1]}:${p[2]}`; }
     // A row of a turn that is not held (ledgerfeed.js): its heading's key.
     if (isOld(key)) return oldTurn(key);
-    return /^\d+:\d+$/.test(key) ? key : null;
+    return /^\d+:-?\d+$/.test(key) ? key : null;
   }
 
   // The Chat and its Trajectory pane select the same turn: each writes the turn it selected
@@ -16208,8 +16296,9 @@ export default class Threads extends View {
     this.keepListed();
     // Kept whole or not at all: Herdr can stop the draw anywhere in here. Kept before its totals, a
     // list with none stayed until the session changed, and every draw and report failed on it.
-    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
-    L.totals = this.ledgerSum(job, olds, L.rows);
+    const heads = [];
+    const L = { key, fed, sessions: this.sessions, rows: this.ledgerJoin(job, 0, olds, heads), going, partial: false, feeding, left: this.sessions.reduce((n, x) => n + (this.fedNow(x) ? feedLeft(x) : 0), 0), whole: s?.loaded && !feeding ? s.turns : null };
+    L.totals = this.ledgerSum(job, olds, heads);
     this.ledgerShown = null;
     this.ledgerJob = null;
     this.ledgerMemo = L;
@@ -16233,8 +16322,9 @@ export default class Threads extends View {
   // no cycle).
   // olds: for each session, the rows of its turns before the ones held (ledger), listed ahead
   // of the held turns' rows, or null. Taken over whole (concat), which the engine does at once.
-  ledgerJoin(job, from, olds = null) {
-    if (from > 0 || !olds?.some((o) => o?.rows.length)) return ledgerJoin(job.all, job.outs, from);
+  // heads: takes the headings listed, when no olds have rows (ledgerSum counts from them).
+  ledgerJoin(job, from, olds = null, heads = null) {
+    if (from > 0 || !olds?.some((o) => o?.rows.length)) return ledgerJoin(job.all, job.outs, from, heads);
     let rows = [];
     let at = -1;
     for (let i = 0; i < job.all.length; i++) {
@@ -16247,13 +16337,15 @@ export default class Threads extends View {
       }
       const o = job.outs[i];
       rows.push(o.head);
+      heads?.push(o.head);
       for (const r of o.steps) rows.push(r);
     }
     return rows;
   }
-  // The numbers of the rows ledgerJoin made: the ones not held have theirs with them.
-  ledgerSum(job, olds, rows) {
-    if (!olds.some((o) => o?.rows.length)) return ledgerTotals(rows);
+  // The numbers of the rows ledgerJoin made, from the headings alone: they hold their turns'
+  // numbers (core/ledger.js addTotals). The turns not held have theirs with their rows.
+  ledgerSum(job, olds, heads) {
+    if (!olds.some((o) => o?.rows.length)) return ledgerTotals(heads);
     const t = newTotals();
     let at = -1;
     job.all.forEach(({ si }, i) => {
@@ -16265,8 +16357,9 @@ export default class Threads extends View {
   // Before the first build is done: the newest turns its first slice built, kept until it is.
   ledgerPart(job) {
     if (job.part) return job.part;
-    const rows = this.ledgerJoin(job, job.next + 1);
-    job.part = { key: null, sessions: job.sessions, rows, totals: ledgerTotals(rows), going: job.going, partial: true };
+    const heads = [];
+    const rows = this.ledgerJoin(job, job.next + 1, null, heads);
+    job.part = { key: null, sessions: job.sessions, rows, totals: ledgerTotals(heads), going: job.going, partial: true };
     this.ledgerShown = null;
     return job.part;
   }
@@ -16674,7 +16767,8 @@ export default class Threads extends View {
     // as wide as it is), and what is around it (the fields, the states, the $ line, the line that
     // says what is shown) keeps the detail's width less its padding, so it stays in view while
     // the lines run past the edge.
-    const inner = Math.max(0, bodyW - 24);
+    // Beside the list the detail's own line at its left takes one more.
+    const inner = Math.max(0, bodyW - 24 - (right ? 1 : 0));
     const dim = (id, text) => div().id(id).w(inner).text_size(11.5).text_color(t.dim).child(text);
     const textBox = (id, text) => div().id(id).flex_none().self_start().whitespace_nowrap().text_size(12).text_color(t.foreground).font_family(mono).child(text);
     const openView = () => this.openOutput({ si: r.si, id: r.call, key: r.key, turn: r.turn, no: r.no, name: r.tool });
@@ -16715,7 +16809,7 @@ export default class Threads extends View {
       const said = callState(r);
       if (said) out.push(div().id(`${pre}-state-line`).w(inner).flex_none().text_size(11.5).text_color(t.dim).truncate().tooltip(said).child(said));
       const cmd = v?.command ?? (this.dwant.shell ? early : null);
-      if (cmd) out.push(div().id(`${pre}-dollar`).w(inner).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, bodyW, dollarRows(h))));
+      if (cmd) out.push(div().id(`${pre}-dollar`).w(inner).text_size(12).font_family(mono).text_color(t.dim).child(dollarText(cmd, inner + 24, dollarRows(h))));
       // An interrupted call with no result: its state line has said so, and no result is to come.
       const over = r.interrupted && st === "No result yet";
       const [rows, note] = !st && pg ? paged(pre) : [];
@@ -16773,10 +16867,13 @@ export default class Threads extends View {
         // In Herdr 0.1.21 on Linux an overflow_scrollbar() area scrolls sideways only. This one scrolls
         // both ways and draws no bar: its bars are elements beside it (scrollBars), from the first
         // turn of the wheel. Drawn with the area's first frame they warn in Herdr's log.
-        .relative().child(v_flex().id(area).flex_1().min_h(0).overflow_scroll().px(12).py(8).gap(6)
+        .relative().child(v_flex().id(area).flex_1().min_h(0).overflow_scroll()
           .on_scroll_wheel((_e, cx) => { if (pg?.handle) wake(_e, cx); if (this.dbars !== area) { this.dbars = area; cx.notify(); } })
           .when(Boolean(pg?.handle), (el) => el.track_scroll(pg.handle))
-          .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out")))
+          // The space around the text is this element's: Herdr counts an area's own twice, and a
+          // text that fits would scroll by it.
+          .child(v_flex().id("th-traj-detail-in").flex_none().self_start().px(12).py(8).gap(6)
+            .children(tab === "input" ? inputPart("th-traj-in") : resultPart("th-traj-out"))))
         .children(this.dbars === area ? scrollBars(area) : []))
       .when(place === "line" && !sheet, (el) => el.child(addButtons(h_flex().id("th-traj-detail-buttons").flex_none().h(35).px(12).gap(6).items_center().border_t(1).border_color(t.border), tab)));
   }
@@ -16957,433 +17054,8 @@ export default class Threads extends View {
     for (const s of this.sessions) for (const t of s.turns) { days.add(t.day ?? dayKey(t.ts)); if (days.size > 1) return true; }
     return false;
   }
-
-  // ---- the rail ----
-  // On the list's right edge (or left, railSide), in place of the scrollbar, in the list's
-  // own view: one tick per turn, 9 px apart at every length, in a window of at most 60% of
-  // the list's height and 540 px (ui.js railWindow) that follows the turns on screen. Turns
-  // on screen are brighter, the selected turn's tick is longer, a pinned turn's takes the
-  // accent colour and the running turn's pulses. A search dims the turns it leaves out. A
-  // click brings the turn level with its tick (railJump).
-  // A pane too narrow for a whole 70 character line hides the rail (ui.js railRoom), as Codex
-  // hides its side rail.
-  railShown() {
-    return this.view !== "pinned" && !this.pinnedPane && !this.outlined() && (this.railTurns?.length ?? 0) > 1 && railRoom(this.pw(), this.prefs.textSize);
-  }
-  // The ticks are made once per list of turns and set of pins; on each draw only the window,
-  // the selection and the turns on screen are worked out, and only the ticks in the window
-  // are drawn (60 at most at any length). Making every tick on every draw, with a pin lookup
-  // per turn, took about half of Herdr's time for a draw in a session of 2,000 turns.
-  railTicks() {
-    const list = this.railTurns ?? [];
-    this.pinnedAll();
-    const pins = this.pinTurns ?? new Set();
-    let base = this.railMemo;
-    if (!base || base.list !== list || base.pins !== pins) {
-      const all = [];
-      const at = new Map();
-      const pinAt = [];
-      let liveAt = -1;
-      list.forEach((x, i) => {
-        at.set(x.key, i);
-        const prev = list[i - 1];
-        const pinned = pins.has(x.turn);
-        if (pinned) pinAt.push(i);
-        if (x.live) liveAt = i;
-        all.push({ key: x.key, last: x, turns: [x], dayStart: Boolean(prev && x.day && x.day !== prev.day), pinned, live: Boolean(x.live), miss: Boolean(x.miss) });
-      });
-      base = this.railMemo = { list, pins, all, at, pinAt, liveAt };
-    }
-    const { all } = base;
-    const n = all.length;
-    // Which turns are on screen, from the range the list last drew.
-    const rows = this.rowsMemo ?? [];
-    const [a, b] = this.viewRange ?? [0, 0];
-    const on = new Set();
-    let lo = Infinity;
-    let hi = -1;
-    for (let i = a; i < Math.min(b, rows.length); i++) {
-      const k = rowTurnKey(rows[i]);
-      const gi = k ? base.at.get(k) : undefined;
-      if (gi != null) { on.add(gi); lo = Math.min(lo, gi); hi = Math.max(hi, gi); }
-    }
-    // The window stays where it is while the pointer is on the rail (railOn) or its card
-    // (railCardOn), and after a dot brought a turn into it until the list moves (railHeld);
-    // otherwise it follows the list.
-    const range = `${a}:${b}`;
-    if (this.railHeld && this.railHeld !== range) this.railHeld = null;
-    // A card that closed (its tick left the window) without telling the pointer left it.
-    if (!this.railHover) this.railCardOn = false;
-    const held = Boolean(this.railOn || this.railCardOn || this.railHeld);
-    const day = (i) => all[i].dayStart;
-    const W = railWindow(n, day, Math.max(0, this.listH), this.railTop ?? 0, held || hi < 0 ? null : [lo, hi], !held && Boolean(this.follow));
-    this.railTop = W.top;
-    this.railCut = W.cut;
-    const end = W.top + W.count;
-    const sel = this.sel ? base.at.get(this.sel) : undefined;
-    const ticks = [];
-    for (let i = W.top; i < end; i++) {
-      const j = i - W.top;
-      let fade = 1;
-      if (W.top > 0 && j < RAIL.FADE.length) fade = RAIL.FADE[j];
-      if (end < n && end - 1 - i < RAIL.FADE.length) fade = Math.min(fade, RAIL.FADE[end - 1 - i]);
-      ticks.push({ ...all[i], i, sel: i === sel, inView: on.has(i), fade, dayStart: j > 0 && all[i].dayStart });
-    }
-    // A pin or the running turn past an end: the nearest one, the running turn first.
-    const past = (above) => {
-      const live = base.liveAt >= 0 && (above ? base.liveAt < W.top : base.liveAt >= end) ? base.liveAt : -1;
-      if (live >= 0) return { i: live, live: true };
-      let pin = -1;
-      for (const p of base.pinAt) if (above ? p < W.top && p > pin : p >= end && (pin < 0 || p < pin)) pin = p;
-      return pin >= 0 ? { i: pin, live: false } : null;
-    };
-    return { L: { pitch: RAIL.MAX, mark: 2 }, ticks, n, cut: W.cut, top: W.top, dotTop: W.cut ? past(true) : null, dotBottom: W.cut ? past(false) : null };
-  }
-  // The wheel on the rail moves its window a tick at a time (9 px of a touchpad's travel, or a
-  // line from a wheel that counts lines) and the list stays: the rail is drawn over the list,
-  // so its handler runs first and stops the event there. A window that is not cut has nothing
-  // to move, and the wheel goes on to the list.
-  railWheel(e, cx) {
-    if (!this.railCut) return;
-    cx.stop_propagation();
-    const lines = Number(e?.delta_lines?.y) || 0;
-    let steps;
-    if (lines) steps = Math.sign(lines) * Math.max(1, Math.round(Math.abs(lines)));
-    else {
-      this.railAcc = (this.railAcc ?? 0) + (Number(e?.delta?.y) || 0);
-      steps = Math.trunc(this.railAcc / RAIL.MAX);
-      this.railAcc -= steps * RAIL.MAX;
-    }
-    if (e?.touch_phase === "ended" || e?.touch_phase === "cancelled") this.railAcc = 0;
-    if (!steps) return;
-    this.readerMoved();
-    // Up (a positive delta, as for the list) shows earlier turns.
-    this.railTop = Math.max(0, (this.railTop ?? 0) - steps);
-    this.railOn = true;
-    cx.notify();
-  }
-  // A press on an end's dot: its turn comes into the window, and the list stays where it is.
-  railReveal(i, cx) {
-    const base = this.railMemo;
-    if (!base) return;
-    this.readerMoved();
-    const W = railWindow(base.all.length, (k) => base.all[k].dayStart, Math.max(0, this.listH), this.railTop ?? 0, [i, i], false);
-    this.railTop = W.top;
-    const [a, b] = this.viewRange ?? [0, 0];
-    this.railHeld = `${a}:${b}`;
-    cx.notify();
-  }
-  railTip(k) {
-    const a = k.turns[0].turn;
-    const text = String(a.prompt ?? "").replace(/\s+/g, " ").trim();
-    const cut = text.length > 60 ? `${text.slice(0, 59)}…` : text;
-    return [`#${this.no(a)}`, k.live ? "now" : fmtTime(a.ts), k.pinned ? "pinned" : null, cut || null].filter(Boolean).join(" · ");
-  }
-  // The rail card (Herdr 0.1.15, Popup): a first line with the day, the time and the number
-  // ("Yesterday · 3:48 PM · #7", the running turn "Today · now · #149") and a pin when the turn
-  // is pinned; for an agent message (sent, or matched by a sender rule) its icon and label on
-  // a 15 px line; the prompt on two lines; the reply on three, flattened (a table's cells joined
-  // with a middle dot, code as "[code]"), or "Working · 0:48" for the running turn. A turn with
-  // no reply shows its prompt alone.
-  // The reply is flattened once per hovered turn (railReplyMemo), from its first 600
-  // characters.
-  railCard(k) {
-    const a = k.turns[0].turn;
-    // The person's own words, as the Pinned rows show them: a quoted line is not the prompt.
-    const text = pinPromptText(String(a.prompt ?? "")).replace(/\s+/g, " ").trim();
-    const body = clipPrompt(text, 2, RAIL.CARD_CHARS, 200).text;
-    let reply = null;
-    const st = k.live ? this.liveState(theme(), a) : null;
-    if (st) reply = [st.stopped ? st.label : "Working", this.liveClock(st, a)].filter(Boolean).join(" · ");
-    else {
-      const m = this.railReplyMemo;
-      if (m?.turn === a) reply = m.text;
-      else {
-        const flat = flattenMd(String(this.replyText(a) ?? "").slice(0, 600), 200);
-        reply = flat ? clipPrompt(flat, 3, RAIL.REPLY_CHARS, 200).text : null;
-        this.railReplyMemo = { turn: a, text: reply };
-      }
-    }
-    return { day: railDay(a.ts), rest: [st && !st.stopped ? "now" : fmtTime(a.ts), `#${this.no(a)}`].join(" · "), pinned: k.pinned, body, reply, origin: senderOrigin(a.sender),
-      who: a.agent ? senderLabel(a.sender, 400) : null, icon: a.agent ? senderIcon(a.sender) : null };
-  }
-  // The rail's side: "right" (the default) or "left" (settings railSide). Only the lane, the
-  // side the ticks grow toward and the side the card opens on move.
-  railLeft() { return this.prefs.railSide === "left"; }
-  railView(t) {
-    const { L, ticks, cut, dotTop, dotBottom } = this.railTicks();
-    const busy = this.liveState(t).color;
-    const look = railLook(this.side());
-    const left = this.railLeft();
-    // The peak: each tick's width from its distance in px to the hovered tick, set in the draw
-    // that opens the card. Distances count the day gaps.
-    // Under the settings card or the keys sheet the rail takes no hover, press or wheel.
-    const quiet = this.covered();
-    const hi = quiet || this.railHover == null ? -1 : ticks.findIndex((k) => k.key === this.railHover);
-    let ys = null;
-    if (hi >= 0) {
-      ys = [];
-      let y = 0;
-      ticks.forEach((k, i) => { if (i && k.dayStart) y += RAIL.DAY; ys.push(y); y += L.pitch; });
-    }
-    // The pointer on the rail holds its window (railTicks).
-    const rail = v_flex().id("th-rail").absolute().top(RAIL.PAD).bottom(RAIL.PAD).w(look.lane).justify_center()
-      .when(!quiet, (el) => el
-        .on_hover((on, cx) => { if (Boolean(on) !== Boolean(this.railOn)) { this.railOn = Boolean(on); if (!on) cx.notify(); } })
-        .on_scroll_wheel((e, cx) => this.railWheel(e, cx)));
-    // A cut end has a 9 px row past it, holding a dot for a pin or the running turn that lies
-    // that way; a press brings it into the window.
-    const endRow = (id, d, above) => {
-      const row = div().id(id).flex_none().relative().w(look.lane).h(L.pitch);
-      if (!d) return row;
-      const turn = this.railMemo.all[d.i].turns[0].turn;
-      const dot = div().absolute().top((L.pitch - RAIL.DOT) / 2).size(RAIL.DOT).rounded(RAIL.DOT / 2).bg(d.live ? busy : t.accent)
-        .when(d.live, (el) => el.loop("opacity", { from: 0.35, to: 1, period: 1400 }));
-      const place = left ? dot.left(look.right + 3) : dot.right(look.right + 3);
-      if (quiet) return row.child(place);
-      return row.cursor_pointer().tooltip(`${d.live ? "Working" : "Pinned"} #${this.no(turn)} ${above ? "above" : "below"}`)
-        .on_click((_e, cx) => { cx.stop_propagation(); this.railReveal(d.i, cx); })
-        .child(place);
-    };
-    return (left ? rail.left(0).items_start() : rail.right(0).items_end())
-      .when(cut, (el) => el.child(endRow("th-rail-up", dotTop, true)))
-      .children(ticks.map((k, i) => {
-        const hot = i === hi;
-        const color = k.live ? busy : k.pinned ? t.accent : k.sel || hot ? t.foreground : k.inView ? t.muted : t.dim;
-        const op = (k.miss && !hot ? 0.16 : k.live || k.pinned || k.sel || k.inView || hot ? 1 : 0.5) * (hot ? 1 : k.fade);
-        const own = k.sel ? look.sel : look.mark;
-        const swell = ys ? Math.max(own, railSwell(look.mark, look.peak, Math.abs(ys[i] - ys[hi]))) : own;
-        // A clicked tick (railGrow): out to its grow width at the usual slide, then back over
-        // the flash's fade, so the two fade together.
-        const grow = this.railGrow?.key === k.key ? this.railGrow : null;
-        const w = grow?.on ? look.grow : swell;
-        // The mark hangs from the pane's edge and grows inward; it is placed by hand so the
-        // peak can be wider than the lane leaves beside the inset.
-        // Herdr slides a change of width over 90 ms by itself (round 7, the slide): the draw
-        // only sets the new width, and no timer runs in the mod.
-        const mark = div().id(`th-mark-${k.i}`).absolute().top(Math.floor((L.pitch - L.mark) / 2)).w(w).h(L.mark).rounded(1).bg(color).opacity(op)
-          .transition("width", { duration: grow && !grow.on ? FLASH.FADE : RAIL.SLIDE_MS, easing: "ease-out" })
-          .when(k.live, (el) => el.loop("opacity", { from: 0.35, to: 1, period: 1400 }));
-        const still = div().id(`th-tick-${k.i}`).flex_none().relative().w(look.lane).h(L.pitch)
-          .when(k.dayStart, (el) => el.mt(RAIL.DAY))
-          .child(left ? mark.left(look.right) : mark.right(look.right));
-        if (quiet) return still;
-        const tick = still.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.railClick(k.key, cx); });
-        // On Herdr 0.1.15 a hovered tick shows the card beside it, on the rail's inner side;
-        // before that, the one-line tooltip.
-        if (!Popup) return tick.tooltip(this.railTip(k));
-        return Popup.new(`th-tick-card-${k.i}`, tick.on_hover((on, cx) => {
-          // A click closed this tick's card (railCardClose): it stays closed until the pointer
-          // leaves the tick.
-          if (on && this.railQuiet === k.key) return;
-          if (on) { this.railHover = k.key; this.railLeave = null; this.railQuiet = null; cx.notify(); return; }
-          if (this.railQuiet === k.key) this.railQuiet = null;
-          if (this.railHover !== k.key || this.railCardOn) return;
-          // The card stays 200 ms after the pointer leaves its tick, so it can cross to the
-          // card (whose own hover then keeps it); another tick's hover cancels the wait.
-          const leave = (this.railLeave = {});
-          this.after(cx, RAIL.CARD_KEEP_MS, (cx) => {
-            if (this.railLeave !== leave) return;
-            this.railLeave = null;
-            if (this.railHover === k.key && !this.railCardOn) { this.railHover = null; cx.notify(); }
-          });
-        })).anchor(left ? "left_center" : "right_center").when(hot, (el) => el.content(this.railCardView(t, k).id("th-rail-card-box")
-          .on_hover((on, cx) => {
-            // The pointer on the card keeps it open and holds the window.
-            this.railCardOn = Boolean(on);
-            if (on) { this.railHover = k.key; this.railLeave = null; }
-            else if (this.railHover === k.key && !this.railOn) { this.railHover = null; cx.notify(); }
-          })));
-      }))
-      .when(cut, (el) => el.child(endRow("th-rail-down", dotBottom, false)));
-  }
-  railCardView(t, k) {
-    const c = this.railCard(k);
-    // Its colours stand off the list, as a toast's do (ui.js floatStyle).
-    const f = this.floatLook(t);
-    const card = v_flex().id("th-rail-card").w(Math.min(RAIL.CARD_W, Math.max(120, this.width - 44))).px(10).py(7).gap(2)
-      .rounded(8).border_1().border_color(f.edge).bg(f.fill).shadow_md();
-    // Clear of the peak, which reaches past the lane by what it outgrows the room beside the
-    // inset (6 px at the usual 32 px lane and 14 px inset). Padding on a box around the card,
-    // since the Popup pins the card's outer corner and a margin on that side is not counted.
-    const look = railLook(this.side());
-    const gap = RAIL.CARD_GAP + Math.max(0, look.peak + look.right - look.lane);
-    const box = div().flex_none();
-    return (this.railLeft() ? box.pl(gap) : box.pr(gap)).child(card
-      .child(h_flex().h(15).gap(4).items_center().text_size(11).line_height("15px").min_w(0)
-        .when(Boolean(c.day), (el) => el.child(div().flex_none().text_color(f.muted).child(c.day)).child(div().flex_none().text_color(f.dim).child("·")))
-        .child(div().min_w(0).truncate().text_color(f.dim).child(c.rest))
-        .child(div().flex_1())
-        // The pin: accent when pinned; a press pins or unpins the card's turn, as p does.
-        .child(div().id("th-rail-card-pin").flex_none().size(15).flex().items_center().justify_center().rounded(3).cursor_pointer()
-          .text_color(c.pinned ? f.accent : f.dim).hover((s) => s.bg(f.hover).text_color(c.pinned ? f.accent : f.ink))
-          .tooltip(`${c.pinned ? "Unpin" : "Pin"} #${this.no(k.turns[0].turn)} (p)`)
-          .on_click((_e, cx) => { cx.stop_propagation(); this.readerMoved(); this.togglePin(k.key, cx); cx.notify(); })
-          .child(svg(ICON("pin")).size(11))))
-      // An agent message, sent or matched by a sender rule: its icon and label, as in the list.
-      .when(Boolean(c.who), (el) => el.child(h_flex().h(15).gap(5).items_center().min_w(0).text_size(11).line_height("15px")
-        .child(svg(ICON(c.icon)).size(11).flex_none().text_color(f.label))
-        .child(this.labelView(senderParts(k.turns[0].turn.sender, 400), f.label, null))))
-      .when(Boolean(c.body), (el) => el.child(div().text_size(12.5).line_height("18px").max_h(36).overflow_hidden().font_medium().text_color(f.ink).child(c.body)))
-      .when(Boolean(c.reply), (el) => el.child(div().text_size(12).line_height("17px").max_h(51).overflow_hidden().text_color(f.muted).child(c.reply))));
-  }
-  // A click on a tick (or its card) brings the turn level with the tick, where the eyes are
-  // (landPlan): its first line about the tick's height, never under the floating top.
-  // The flash on a turn a jump landed on: a tint of accent over its items (FLASH.ALPHA), drawn
-  // at full strength once the scroll is done, then faded out by Herdr itself (transition on
-  // opacity, FLASH.FADE ms), then dropped. No rows change and no timer redraws the fade.
-  flashTurn(key, cx) {
-    if (!key) return;
-    const n = (this.flashN ?? 0) + 1;
-    this.flashN = n;
-    this.after(cx, FLASH.AFTER, (cx) => { if (this.flashN === n) { this.flash = { key, on: true, n }; cx.notify(); } });
-    this.after(cx, FLASH.AFTER + 40, (cx) => { if (this.flashN === n && this.flash) { this.flash = { ...this.flash, on: false }; this.railGrowEnd(key); cx.notify(); } });
-    this.after(cx, FLASH.AFTER + 40 + FLASH.FADE + 60, (cx) => { if (this.flashN === n) { this.flash = null; if (this.railGrow?.key === key && !this.railGrow.on) this.railGrow = null; cx.notify(); } });
-  }
-  // The owner's experiment, 17 Nov: "If you clicked it, the line would briefly extend, then
-  // flash, and they would all fade out together so you see which one you clicked on." A
-  // clicked tick grows to look.grow (railGrow on); when the turn's flash starts to fade, the
-  // tick shrinks back over the same FLASH.FADE (railGrowEnd), and both are dropped together.
-  // If no flash comes (the jump found nothing), RAIL.GROW_KEEP_MS shrinks it anyway.
-  railGrowStart(key, cx) {
-    const g = (this.railGrow = { key, on: true });
-    this.after(cx, RAIL.GROW_KEEP_MS, (cx) => {
-      if (this.railGrow !== g) return;
-      this.railGrow = { key, on: false };
-      cx.notify();
-      this.after(cx, FLASH.FADE + 60, (cx) => { if (this.railGrow?.key === key && !this.railGrow.on) { this.railGrow = null; cx.notify(); } });
-    });
-  }
-  // A click on a tick: its card closes, the tick grows, and the turn comes up level with it.
-  railClick(key, cx) {
-    this.readerMoved();
-    this.railCardClose(key);
-    this.railGrowStart(key, cx);
-    this.railJump(key, cx);
-  }
-  railGrowEnd(key) {
-    if (this.railGrow?.on && this.railGrow.key === key) this.railGrow = { key, on: false };
-  }
-  // A click on a tick closes its card, so the card does not cover the turn the click brings
-  // up, and keeps it closed while the pointer stays on that tick (railQuiet).
-  railCardClose(key) {
-    this.railHover = null;
-    this.railCardOn = false;
-    this.railLeave = null;
-    this.railQuiet = key;
-  }
-  railJump(key, cx) {
-    const y = this.railTickY(key);
-    this.openWait = null;
-    this.toList();
-    this.sel = key;
-    this.follow = false;
-    this.toBottom = false;
-    this.scrollTo = { key, how: "head", flash: true, ...(y == null ? {} : { at: Math.max(0, y - ROW.PAD_T - 10) }) };
-    cx.notify();
-  }
-  // A drawn tick's middle, in px down the list's box: the rail's ticks are centred in it,
-  // RAIL.PAD in from each end, with a 9 px row past each cut end.
-  railTickY(key) {
-    const { L, ticks, cut } = this.railTicks();
-    let y = cut ? L.pitch : 0;
-    let at = null;
-    for (const k of ticks) {
-      if (k.dayStart) y += RAIL.DAY;
-      if (k.key === key) at = y + L.pitch / 2;
-      y += L.pitch;
-    }
-    if (at == null) return null;
-    const total = y + (cut ? L.pitch : 0);
-    return RAIL.PAD + Math.max(0, (this.listH - 2 * RAIL.PAD - total) / 2) + at;
-  }
-
-  // The fill of a card drawn over the list (the settings card, the Turn card, the ? sheet):
-  // the popover colour over the pane's background, as one opaque colour. Some themes give
-  // popover with alpha, which would let the list show through. The pill, the rail's card and
-  // a toast take their fill from floatLook and toastLook, opaque too.
-  solidFill(t) {
-    const k = `${t.background}|${t.popover}|${t.raised}`;
-    const m = (this.fillMemo ??= new Map());
-    let v = m.get(k);
-    if (v == null) {
-      v = over(t.popover ?? t.raised, over(t.background, "#000000"));
-      if (m.size > 16) m.clear();
-      m.set(k, v);
-    }
-    return v;
-  }
-
-  // The Jump to latest pill: it floats at the bottom centre of the list while the end of the
-  // list is off screen, in the list's own view (not the outline or the Pinned view). A down
-  // arrow leads its label, and a dot leads both while something new came in below the screen.
-  // Not while the list is on its way to the end (pinningUntil, from the frame that asks for the
-  // end until a layout shows it): a following list's frame a write comes in still has the old
-  // offset, and the end lands after it.
-  pillShown() {
-    return this.bottomShown === false && !(Date.now() < (this.pinningUntil ?? 0)) && this.view !== "pinned" && !this.pinnedPane && !this.outlined();
-  }
-  // The colours of a surface that floats over the list (the pill, the rail's card; the ? sheet's edge),
-  // kept per theme: they are searched for (ui.js floatStyle), and the pill is drawn every frame.
-  floatLook(t) {
-    const k = `${t.background}|${t.foreground}|${t.popover}|${t.raised}|${t.border}|${t.muted}|${t.dim}|${t.accent}|${t.ansi5}|${t.hover}`;
-    const m = (this.floatMemo ??= new Map());
-    let v = m.get(k);
-    if (!v) {
-      v = floatStyle(t);
-      if (m.size > 16) m.clear();
-      m.set(k, v);
-    }
-    return v;
-  }
-  pillView(t) {
-    const dot = this.unseen === true;
-    // Its colours stand off the list, as a toast's do.
-    const look = this.floatLook(t);
-    return h_flex().absolute().bottom(this.footSpace() + PILL_GAP).left(0).right(0).justify_center()
-      .child(h_flex().id("th-latest-pill").flex_none().h(PILL_H).px(12).gap(6).items_center().rounded(PILL_H / 2)
-        .bg(look.fill).border_1().border_color(look.edge).shadow_md().cursor_pointer()
-        .text_size(12).text_color(look.ink).hover((s) => s.bg(look.hover))
-        .tooltip(dot ? "New below · jump to latest (End)" : "Jump to latest (End)")
-        // The click stops here, so nothing under the pill takes it (a row, a pin's button). The
-        // press-down goes on, so Herdr still focuses the pane on it.
-        .on_click((_e, cx) => { cx.stop_propagation(); this.action("latest", cx); cx.notify(); })
-        .when(dot, (el) => el.child(div().id("th-latest-pill-dot").flex_none().size(6).rounded(3).bg(t.accent)))
-        .child(svg(ICON("arrow-down")).size(12).flex_none().text_color(look.muted))
-        .child(div().flex_none().child("Jump to latest")));
-  }
-
-  // A toast's colours for a tone, kept per theme: they are searched for, and a toast is drawn
-  // every frame it shows.
-  toastLook(t, tone) {
-    const k = `${t.background}|${t.foreground}|${t.popover}|${t.raised}|${t.border}|${t.muted}|${t[TOAST_TONES[tone] ?? TOAST_TONES.info]}|${t.accent}|${tone}`;
-    const m = (this.toastMemo ??= new Map());
-    let v = m.get(k);
-    if (!v) {
-      v = toastStyle(t, tone);
-      if (m.size > 16) m.clear();
-      m.set(k, v);
-    }
-    return v;
-  }
-
-  toastView(t) {
-    // Just above the footer, whose hints can wrap to two lines, and above the pill.
-    const pill = this.pillShown() ? PILL_H + PILL_GAP : 0;
-    const look = this.toastLook(t, this.toast.tone ?? toastTone(this.toast.icon));
-    return h_flex().absolute().bottom(this.footSpace() + 6 + pill).left(0).right(0).justify_center()
-      // It takes the click, so a click on it reaches nothing under it: a row, or a pin's unpin
-      // button it covers (pinButtons). The press-down goes on, so Herdr still focuses the pane.
-      // Its colours stand off the list (ui.js toastStyle): a fill a clear step from the
-      // background and an edge and icon in the tone's colour.
-      .child(h_flex().id("th-toast").min_h(32).max_w(Math.max(120, this.width - 24)).px(12).py(6).gap(7).items_center().rounded(8).bg(look.fill).border_1().border_color(look.edge).shadow_md()
-        .on_click((_e, cx) => cx.stop_propagation())
-        .text_size(12.5).text_color(look.ink)
-        .child(svg(ICON(this.toast.icon ?? "check")).size(13).flex_none().text_color(look.mark))
-        .child(div().min_w(0).max_h(44).overflow_hidden().child(this.toast.text)));
-  }
 }
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
