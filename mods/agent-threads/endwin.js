@@ -610,7 +610,7 @@ export function leaveReach(p) {
   for (const s of p.sessions) {
     const w = WIN.get(s), rest = w?.land?.places?.filter((x) => x.p !== p);
     if (!rest || rest.length === w.land.places.length) continue;
-    if (rest.length) w.land = { places: rest };
+    if (rest.length) Object.assign(w, { floor: firstOf(rest), land: { places: rest } });
     else unreach(s);
   }
 }

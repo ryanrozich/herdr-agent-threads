@@ -24,15 +24,15 @@ function waiting(p, now) {
   return went && went.moves === moves && now - went.at < LANDING_MS ? went.was : null;
 }
 // An update replaces pane p. One that has not come to its place yet (it was replaced itself, while it
-// opened) hands that place on, from now on. One whose turns have no numbers yet has none to give.
+// opened) hands that place on, from now on; one from a dock move without its height, which was another pane's. One whose turns have no numbers yet has none to give.
 export function keepOver(p, now = Date.now()) {
   if (!p?.terminal || p.forgotten || p.sideKey?.()) return;
   const own = p.sessions?.length && p.sessions.every((s) => s.loaded && !s.endTail);
-  const k = waiting(p, now) ?? (own ? p.keepState() : null);
+  const given = waiting(p, now), k = given ?? (own ? p.keepState() : null);
   if (!k && !p.readerMoves) return;
   const pane = p.mem?.pane ?? k?.pane ?? null;
   const rest = (places().get(p.terminal) ?? []).filter((x) => now - x.at < OVER_FRESH_MS && x.pane !== pane);
-  places().set(p.terminal, k ? [...rest, { ...k, pane, at: now, over: true }] : rest);
+  places().set(p.terminal, k ? [...rest, { ...k, pane, at: now, over: true, anchor: given && !given.over ? null : k.anchor }] : rest);
 }
 // The place for the new Chat of a terminal. A new copy does not know its pane yet: with two Chats on the
 // terminal none is taken, or one of them would go to the other's.
@@ -66,6 +66,8 @@ const WAIT_MS = 30000;
 // What place k of pane p can do now, as placeState, "gone" too once its reader moved or it waited too long.
 export function placeStep(p, k, now = Date.now()) {
   const from = (p.keepFrom ??= { at: now, moves: p.readerMoves ?? 0 });
+  // Nothing is asked for in a hidden window, or while the list opens: that time does not count.
+  if (p.resting || p.openActive()) from.at = now;
   const state = from.moves === (p.readerMoves ?? 0) ? placeState(p, k) : "gone";
   if (state === "wait" && now - from.at < WAIT_MS) return "wait";
   p.keepFrom = p.keepAsked = null;

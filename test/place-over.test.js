@@ -25,11 +25,14 @@ afterEach(async () => {
   await stopServers();
 });
 
+let endwin = null;
 // The mod evaluated again. The timers of the copies shown until now run no more.
 async function build() {
   const dir = join(mkdtempSync(join(tmpdir(), "threads-build-")), "agent-threads");
   cpSync(modDir, dir, { recursive: true });
   const { default: Build } = await import(join(dir, "main.js"));
+  // What a build knows of a session is its own module's.
+  endwin = await import(join(dir, "endwin.js"));
   stop();
   return Build;
 }
@@ -234,6 +237,46 @@ test("a place whose turns do not come is given up after half a minute, and later
   go();
   await until(() => false, 800);
   expect([place(now), oldest(now)]).toEqual([{ turn: 180, follow: true }, 131]);
+});
+
+test("the half minute does not run while the window is hidden", async () => {
+  await farBack();
+  const now = await open(held(await build()));
+  expect(await until(() => now.v.keepAsked === 1)).toBe(true);
+  now.v.resting = true;
+  now.v.keepFrom.at -= 60000;
+  now.v.keepLand();
+  now.v.resting = false;
+  go();
+  expect(await until(() => place(now).turn === 60)).toBe(true);
+});
+
+test("of two Chats that wait for their places, one that leaves takes its older turns out of what is loaded", async () => {
+  await farBack();
+  const Build = held(await build());
+  const now = await open(Build);
+  const other = await open(Build, "t5");
+  const s = now.v.current();
+  expect(await until(() => now.v.keepAsked === 1)).toBe(true);
+  expect(endwin.reachPlace(other.v, s, 100)).toBe(true);
+  expect(endwin.winOf(s).floor).toBe(60);
+  now.v.readerMoved();
+  now.v.keepLand();
+  expect([endwin.winOf(s).floor, endwin.winOf(s).land.places.map((x) => x.p === other.v)]).toEqual([100, [true]]);
+});
+
+test("a dock move's place handed on by an update goes without its height, which was another pane's", async () => {
+  world(fixture("--extra", "12"));
+  const was = await open(await build());
+  choose(was, 5);
+  const k = was.v.keepState();
+  expect(k.anchor).toBeTruthy();
+  was.v.keepBack = k;
+  keepOver(was.v);
+  expect([placeOver("t4").sel, placeOver("t4").anchor]).toEqual([k.sel, null]);
+  was.v.keepBack = { ...k, over: true };
+  keepOver(was.v);
+  expect(placeOver("t4").anchor).toEqual(k.anchor);
 });
 
 test("a turn that can no longer be asked for is given up, and the Chat stays at its end", async () => {
