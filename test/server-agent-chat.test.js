@@ -159,7 +159,7 @@ test("a fork whose caller's transcript is gone is not read, unless it holds no c
   const meta = sub("Of another", { isFork: true, parentAgentId: "agone" });
   S.agent("ag1", meta, [...S.main.map((l) => ({ ...l, isSidechain: true })), ...own]);
   S.agent("ag2", meta, [{ type: "fork-context-ref", parentSessionId: "x" }, ...own]);
-  expect((await S.sent("turns", { agent: "ag1" })).error).toEqual({ code: "read_failed", message: expect.stringContaining("forked from is not there") });
+  expect((await S.sent("turns", { agent: "ag1" })).error).toMatchObject({ code: "read_failed", message: "The transcript this agent was forked from is not there" });
   expect(list(await S.ask("turns", { agent: "ag2" })).map((t) => t[2])).toEqual(["Mine"]);
 });
 

@@ -509,7 +509,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // answer, or no caller to compare a copy with, nothing is read: from the top it would be the caller's chat.
   async function ownFrom(file, caller) {
     const r = await run([script("extract.sh"), file, "0", "0", "claude", "forkstart", caller], env, runMs);
-    if (r.stdout.includes('"caller":false')) throw new ReadFailed(r.code, "the transcript of the agent this one was forked from is not there");
+    if (r.stdout.includes('"caller":false')) throw Object.assign(new ReadFailed(r.code, ""), { message: "The transcript this agent was forked from is not there" });
     if (r.code !== 0 || !/"k":"(fork|missing)"/.test(r.stdout)) throw new ReadFailed(r.code, r.stderr);
     return forkOffset(r.stdout);
   }
