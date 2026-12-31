@@ -1,7 +1,7 @@
 // The Inspector's status line: a Cursor turn whose time is only when it was first seen gives
 // nothing to the time worked, which would be the figure of a part of the session. Made-up
 // sessions only.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,9 @@ import { addTotals, dropLast, ledgerTotals, newTotals, workedAt } from "../mods/
 import { ledgerBuild, ledgerStatus } from "../mods/agent-threads/ledger.js";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
+import { TEST_LIMIT_MS } from "./limits.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const T = Date.UTC(2026, 10, 5, 18, 43);
 const line = (o) => `${JSON.stringify(o)}\n`;
