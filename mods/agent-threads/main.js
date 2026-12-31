@@ -145,6 +145,7 @@ import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
 import { RailMethods } from "./rail.js";
+import { READ_TURN_MS, ReadTurnMethods } from "./readturn.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
@@ -177,7 +178,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, dropCall, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 import { sumsMoved } from "./oldsums.js";
 import { oldLaid } from "./oldlist.js";
@@ -198,6 +199,7 @@ import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
+import { askFree, busyError, noRoom, noteBusy, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
 import { keepOver } from "./place.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
@@ -207,8 +209,6 @@ releaseOlder(keepOver);
 machinesDue();
 // The rows the debug report gives a detail string for, at most (report()).
 const DETAIL_ROWS = 400;
-// How often a read waiting for the window's turn (budget.js takeRead) asks again.
-const READ_TURN_MS = 40;
 // Every field of a pane that keeps a turn's key ("si:n", or a row or part key that holds one),
 // which a trim moves with its turn (shiftKeys): "key", a key; "set", a Set of keys; "map", a Map
 // by key; "editors", the code editors by key (one of a turn that went is let go); "rail", the
@@ -798,12 +798,15 @@ async function readCore() {
 // keep: the machine is not forgotten then (rpcOn): a dropped link says nothing of what is there.
 async function shOn(at, name, args, ms = null, tries = 1, keep = false) {
   let r;
+  // A lookup that found no room has its answer.
+  if (at.sign && at.busy) throw busyError(at.busy);
   for (const t0 = Date.now(); !r; tries--) {
     if (!at.lost) at.sign?.();
-    const ask = () => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on));
+    const ask = () => whenFree(() => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)));
     // A lookup's (sign) on another machine is asked a second time beside the first (early.js).
     try { r = await (at.on && at.sign ? askEarly(ask) : ask()); }
     catch (e) {
+      if (noteBusy(at, e)) throw e;
       if (tries > 1 && Date.now() - t0 < AGAIN_SPAN_MS) continue;
       at.lost = true; at.why = errLine(e);
       if (keep) lostBecause(at.on, at.why); else forgetMachine(at.on, at.m);
@@ -854,6 +857,7 @@ const lostFoot = (r) => {
 // The error of a read whose machine gave no answer: "m1 can't be reached", with lost for the
 // banner (on, why when the last ask said, and how many times the read asked).
 const unreached = (on, tries = null) => Object.assign(new Error(`${on} can't be reached`), { lost: { on, why: lostWhy().get(on) ?? null, tries } });
+const unread = (on, tries) => busyError(lostWhy().get(on)) ?? unreached(on, tries);
 // How long Herdr lets a call that waits on purpose run: its wait, and room for the call itself
 // (Herdr's own 30 s would leave a 25 s wait 5 s to start, answer and come back).
 const waitRoom = (ms) => ms + 30000;
@@ -901,7 +905,7 @@ async function askMachine(on, hi = null) {
   let threw = null;
   // Another machine's session server is asked in the same call: a call is a round trip, a second
   // or more on a slow link.
-  const say = () => exec("sh", ["-c", hello, "remote.sh", "hello", core.hash, ...(on ? [JSON.stringify(rpcReq("hello", { hash: core.hash }))] : [])], onOpt(on));
+  const say = () => whenFree(() => exec("sh", ["-c", hello, "remote.sh", "hello", core.hash, ...(on ? [JSON.stringify(rpcReq("hello", { hash: core.hash }))] : [])], onOpt(on)));
   const r = hi ?? await (on ? askEarly(say) : say()).catch((e) => { threw = e; return null; });
   const m = parseHello(r?.code === 0 ? r.stdout : null);
   if (!m) return lostBecause(on, threw ? errLine(threw) : r?.code !== 0 ? `its first command ended with exit ${r?.code}${clean(r?.stderr) ? `: ${clean(r.stderr)}` : ""}` : "its first answer could not be read");
@@ -914,7 +918,7 @@ async function askMachine(on, hi = null) {
   if (!m.hashOk || rewrite().has(on)) {
     said = [];
     // To another machine the scripts go packed, and as they are where they cannot be unpacked.
-    const put = (args) => { askStep(askKey(on), BOOT_MS); return exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined).catch((e) => { threw = e; return null; }); };
+    const put = (args) => { askStep(askKey(on), BOOT_MS); return whenFree(() => exec("sh", args, on ? { on, timeout: BOOT_MS } : undefined)).catch((e) => { threw = e; return null; }); };
     const p = on ? await exec("sh", packArgs(core.texts)).catch(() => null) : null;
     const packed = p?.code === 0 ? packedBoot(dir, core.hash, p.stdout) : null;
     let b = packed ? await put(packed) : null;
@@ -947,7 +951,7 @@ async function helloOnce(on, dir, hash) {
   const t0 = Date.now();
   for (let n = 0; n < (on ? CALL_TRIES : 1) && r?.code !== 0 && !SERVER_WHY[r?.code] && Date.now() - t0 < AGAIN_SPAN_MS; n++) {
     askStep(askKey(on), HELLO_MS);
-    const say = () => exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined);
+    const say = () => whenFree(() => exec("sh", [`${dir}/core/rpc.sh`, JSON.stringify(rpcReq("hello", { hash }))], on ? { on, timeout: HELLO_MS } : undefined));
     r = await (on ? askEarly(say) : say()).catch(() => null);
   }
   return helloSaid(r, hash);
@@ -1207,7 +1211,7 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   // each is a round trip.
   const get = askEarly(() => hc(["get", address, "--json"])).then((r) => r, (e) => ({ threw: e }));
   const m = await machineOf(on, null, owner);
-  if (!m) return { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
+  if (!m) return noRoom(on, lostWhy().get(on)) ?? { kind: "remote", on, unreachable: true, why: lostWhy().get(on) ?? null };
   if (!m.ok) return { kind: "remote", on, missing: m.missing };
   if (!m.ready) return { kind: "remote", on, unwritable: true };
   // sign: told as each step begins, until one is lost, so a slow lookup is not taken for a lost one.
@@ -1218,6 +1222,7 @@ async function resolve(address, claudeHome, current = null, shown = null, left =
   if (why != null) return { kind: "remote", on, unreachable: true, why };
   const r = await resolveOn(at, address, claudeHome, current, shown, left);
   if (at.lost) return { kind: "remote", on, unreachable: true, why: at.why ?? null };
+  if (at.busy) return noRoom(on, at.busy);
   // A machine that does not get to answer for its terminals: Herdr tells of the terminal and not of
   // the program in it (no foreground, exit 0). What the lookup makes of that is looked at again (the
   // 5 s timer), and a pane that shows a session stays as it was (adopt).
@@ -1288,9 +1293,9 @@ function lookupOn(at, claudeHome = null) {
     // A read there that cannot run marks the lookup lost (a missing file is null, not a failure).
     // Once lost, none is tried: its answer would be as long in coming.
     read: async (path) => {
-      if (at?.lost) return null;
+      if (at?.lost || at?.busy) return null;
       at?.sign?.();
-      return (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
+      return (at ? whenFree(() => readTextFile(path, { on: at.on })) : readTextFile(path)).catch((e) => { if (at && !noteBusy(at, e)) { at.lost = true; at.why = errLine(e); } return null; });
     },
     // On another machine a process's record and the two lookups after it come in one call.
     session: at ? (root, pid) => runSh(at, "locate.sh", ["session", root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null) : null,
@@ -1388,7 +1393,7 @@ function readChunk(s, offset, chunk) {
 // folder came from; throws when the machine can't be reached or has no scripts in place.
 async function atOf(on) {
   const m = await machineOf(on);
-  if (!m?.ready) throw unreached(on);
+  if (!m?.ready) throw unread(on);
   return { on, home: m.home, dir: m.dir, m };
 }
 async function readOn(s, offset, chunk) {
@@ -2938,6 +2943,7 @@ export default class Threads extends View {
   lookWatch(cx) {
     sweepAsks();
     askAgain();
+    askFree(this, cx);
     const { on } = splitAddress(this.terminal ?? "");
     if (!lookLost(this, askKey(on))) return;
     if (on && !this.current()) { this.res = { kind: "remote", on, unreachable: true, why: LOOK_LOST, tries: this.lookStalls }; this.lostSince ??= Date.now(); }
@@ -3272,7 +3278,7 @@ export default class Threads extends View {
           if (s.on && (s.srv ? !serverOn(s.on) : !machines().get(s.on)?.m?.ready)) {
             const m = await this.reach(s.on, cx, live);
             if (!live()) return;
-            if (!m?.ready) throw unreached(s.on, this.reachTries);
+            if (!m?.ready) throw unread(s.on, this.reachTries);
           }
           // Waiting on this computer's link (opened, or connected again on its schedule, about
           // 18 s at most) is a wait like the extractor's, not a stalled read (watchRead).
@@ -3349,7 +3355,7 @@ export default class Threads extends View {
               forgetMachine(s.on);
               const m = await this.reach(s.on, cx, live);
               if (!live()) return;
-              if (!m?.ready) throw unreached(s.on, this.reachTries);
+              if (!m?.ready) throw unread(s.on, this.reachTries);
               // A server that says hello and answers nothing else is none.
               if (m.server && tries >= LOST_TRIES) { Object.assign(m, { server: false, serverWhy: "no answer" }); serverOff(s.on); }
               if (!m.server) break;
@@ -3414,7 +3420,7 @@ export default class Threads extends View {
                 if (this.mem) dropRead(this.mem, gen);
                 const m = await this.reach(s.on, cx, live);
                 if (!live()) return;
-                if (!m?.ready) throw unreached(s.on, this.reachTries);
+                if (!m?.ready) throw unread(s.on, this.reachTries);
               }
               chunk = Math.max(1 << 20, Math.floor(chunk / 4));
               continue;
@@ -3625,15 +3631,6 @@ export default class Threads extends View {
       let last = null;
       let again = false;
       do {
-        // One read at a time in the window (budget.js), held while the call is out.
-        while (this.mem && !takeRead(this.mem, gen)) {
-          this.readWaiting = true;
-          beat();
-          await cx.sleep(READ_TURN_MS);
-          if (!live()) return null;
-        }
-        this.readWaiting = true;
-        if (this.mem) holdRead(this.mem, gen, Date.now(), true);
         let r;
         if (!io.of && !this.wsPush) this.catchLate(s, cx, gen, readId);
         // A push this computer's server sent, or the page a follow brought (wsTake), stands for
@@ -3642,7 +3639,10 @@ export default class Threads extends View {
         try {
           r = first ? this.wsTake(s) : null;
           if (!r) {
-            const asked = rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }), this);
+            // The window's read turn is not held while the call is out: the reply waits for it.
+            const place = await this.callTurn(s.on, io, cx);
+            if (!place) return null;
+            const asked = rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, since: s.cursor ?? null, next, wait_ms: SERVER_PULL_MS }), this).finally(() => dropCall(place));
             r = await (first && s.on && s.cursor ? this.orPushed(s, asked) : asked);
           }
         } catch (e) {
@@ -3652,7 +3652,7 @@ export default class Threads extends View {
           if (e?.code === "cancelled" && !live()) return null;
           if (e?.code !== "bad_cursor" || !next || ++rounds > ROUND_RESTARTS) throw e;
           r = null;
-        } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
+        }
         if (!live()) return null;
         // The push held nothing the pane lacks: no page, and nothing asked of the server.
         if (r === SAME) {
@@ -3662,8 +3662,7 @@ export default class Threads extends View {
           return grew;
         }
         if (!r) { again = true; break; }
-        this.readWaiting = false;
-        beat();
+        if (!(await this.readTurn(io, cx))) return null;
         page++;
         // The file was replaced, or the server is another one: it sends every turn again.
         if (r.replaced && page === 1 && s.cursor) {
@@ -3697,7 +3696,7 @@ export default class Threads extends View {
           // A turn before the ones held changed: its rows from the server are asked for again.
           // One held beside the run (core/held.js) is taken as it is now.
           if (w.n <= droppedOf(s)) { feedStale(s, w.n); sumsMoved(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
-          const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
+          const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call, s.on)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
@@ -3852,13 +3851,13 @@ export default class Threads extends View {
   // goes on from its cursor. null: the read stopped. "tail": a tail is shown. true: the page is
   // in. false: the whole pull.
   pullEnd(s, cx, io) { return paneOpen(this, s, capsOn(s.on), () => this.endIo(s, cx, io)); }
-  // What endwin.js needs of this pane for session s. io: a read's (serverPull), which holds the
-  // window's read turn while a request is out; none for a page before, asked outside a read.
+  // What endwin.js needs of this pane for session s. io: a read's (serverPull), whose replies wait
+  // for the window's read turn (heldAsk); none for a page before, asked outside a read.
   endIo(s, cx, io = null) {
     const addr = serverAddr(s.file);
     const live = io?.live ?? (() => !this.forgotten && this.sessions.includes(s));
     const ask = (f) => rpcOn(s.on, "turns", farAsk(s.on, capsOn(s.on), { ...addr, ...f, wait_ms: SERVER_PULL_MS }), this);
-    const held = io ? (call) => this.heldAsk(io, cx, call) : (call) => call();
+    const held = io ? (call) => this.heldAsk(io, cx, call, s.on) : (call) => call();
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: (f) => held(() => ask(f)),
@@ -3875,25 +3874,6 @@ export default class Threads extends View {
         this.tellSharers(s);
       },
     };
-  }
-  // One call of a read (a page, or a piece of a large turn), which waits for the window's read
-  // turn and holds it while the call is out (budget.js takeRead), as serverPull's own pages do.
-  // null when the read stopped.
-  async heldAsk({ gen, live, beat }, cx, call) {
-    while (this.mem && !takeRead(this.mem, gen)) {
-      this.readWaiting = true;
-      beat();
-      await cx.sleep(READ_TURN_MS);
-      if (!live()) return null;
-    }
-    this.readWaiting = true;
-    if (this.mem) holdRead(this.mem, gen, Date.now(), true);
-    let r;
-    try { r = await call(); } finally { if (this.mem) holdRead(this.mem, gen, Date.now(), false); }
-    if (!live()) return null;
-    this.readWaiting = false;
-    beat();
-    return r;
   }
   // Whether this pane wants every turn before the ones held of s, wherever its reader is: it
   // shows its Trajectory, with no rows from the session's server (fedBy). Or it searches, and s
@@ -16904,4 +16884,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods, ReadTurnMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
