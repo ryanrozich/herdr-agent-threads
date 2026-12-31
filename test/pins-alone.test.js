@@ -472,6 +472,29 @@ test("a Chat's selected turn that goes, pinned or not, leaves the newest turn se
   expect(v.pinsIn(w.s).map((x) => x.n)).toEqual([40, 400]);
 });
 
+test("a Chat back from its own Inspector, whose turn went with the old server's window, has no turn selected that it has no row for", async () => {
+  const w = await chatAndPins(400, {}, session(400, { reply: (k) => `reply ${k} ${"x".repeat(500)}` }));
+  const { v, cx } = w.chat;
+  Object.assign(v, { width: 900, paneW: 900, rootH: 700, listH: 600 });
+  while (droppedOf(w.s)) { place(v, "0:1", "0:1"); v.olderCheck(cx); await sleep(10); await waitFor(() => idle(v, w.s)); }
+  setPins(w, [newPin(w.s.turns, w.s.turns[39], 1)]);
+  Object.assign(v, { follow: false, sel: "0:40", topKey: "0:38", toBottom: false, bottomShown: false, scrollTo: null });
+  v.enterTraj();
+  for (let i = 0; i < 4; i++) { draw(v, cx); await sleep(5); }
+  // The new server's first answer does not reach back to the pin, and the pages before fail.
+  Object.assign(w.st, { failOlder: 1e9, max: 65536 });
+  appendFileSync(w.file, turnLines(401, 402));
+  w.st.replace();
+  v.read(cx);
+  expect(await waitFor(() => droppedOf(w.s) > 40 && w.s.turns.length + droppedOf(w.s) === 402, 4000)).toBe(true);
+  for (let i = 0; i < 6; i++) { for (const p of [w.chat, w.side]) p.v.olderCheck(p.cx); await sleep(10); }
+  v.leaveTraj();
+  for (let i = 0; i < 5; i++) { draw(v, cx); cx.flush(100); }
+  expect(v.sel == null || v.turnKeys(v.allRows()).includes(v.sel)).toBe(true);
+  v.key(keyEv("p"), cx);
+  expect(v.pinsIn(w.s).filter((x) => x.n === 40).length).toBe(1);
+});
+
 test("a pin and its answer, both in the turns that go, both stay", async () => {
   const w = await chatAndPins(400);
   while (droppedOf(w.s)) { place(w.chat.v, "0:1", "0:1"); w.chat.v.olderCheck(w.chat.cx); await sleep(10); await waitFor(() => idle(w.chat.v, w.s)); }

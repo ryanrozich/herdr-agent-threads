@@ -597,9 +597,9 @@ async function pullPin(p, s, pin, cx) {
 const pinsKept = (s, p) => pinnedApart(s, panesOn(s, p).flatMap((x) => pinsOf(x, s)));
 // The numbers below 1 whose keys pane p keeps when the turns held of s move: of the turns beside
 // the run, and for a Pinned pane of its pins, which are asked for again after a restart. None for
-// a Chat's own list, which has no row for them.
+// a Chat, whose list has no row for them, nor its Inspector's (ledgerfeed.js: "old:0:40").
 export function apartKeys(p, s) {
-  if (p.mem?.kind === "chat" && !p.traj) return null;
+  if (p.mem?.kind === "chat") return null;
   const apart = apartOf(s?.turns);
   if (!s || !pinsOnly(p) || !pinsById(p.endOpts(s).caps)) return apart;
   const cut = droppedOf(s);
