@@ -65,16 +65,16 @@ test("the hand-off's bubble shows the reply's two paragraphs under the teammate'
   draw(v, cx);
   const drawn = H.rec.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
   H.rec = null;
-  // The closed row: the paragraphs with an empty line between. A coloured bubble draws every message
-  // as plain text, so the bold marks stay as written there.
-  expect(v.rows().find((r) => r.key === "0:3").shape.prompt).toEqual(["Two fixes are ready.", "", "**Merge both?** Yes."]);
+  // The closed row: the paragraphs with an empty line between. The bold marks are not
+  // shown: test/teammate-bold.test.js has how the words between them are drawn.
+  expect(v.rows().find((r) => r.key === "0:3").shape.prompt).toEqual(["Two fixes are ready.", "", "Merge both? Yes."]);
   expect(drawn).toContain("reviewer");
   expect(drawn).toContain("Two fixes are ready.");
   expect(drawn.filter((l) => /\\n|[{}]|idle_notification/.test(l))).toEqual([]);
-  // Open, the bubble's text is the reply.
+  // Open, the bubble's text is the reply, and its copy has the marks.
   v.sel = "0:3";
   v.action("open", cx);
-  expect(v.youMd(v.rows().find((r) => r.kind === "you" && r.turn.n === 3)).text).toBe(REPLY);
+  expect(v.youMd(v.rows().find((r) => r.kind === "you" && r.turn.n === 3)).text).toBe(REPLY.replaceAll("**", ""));
   v.copyPrompt("0:3", cx);
   expect(cx.clip).toBe(REPLY);
 });
