@@ -148,6 +148,7 @@ Reply:
 | `thinking` | `prompt_chars` |
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
+| `pins` | `limit` (the most pins a session has in the pane, 7) |
 | `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -597,6 +598,32 @@ Every page and part of one export is of the session as it was at the first page.
 
 An export of over 268,435,456 characters answers `read_failed` with `retry` `no`: write that one with `core/atif.js`. When the calls' inputs and results could not be read, the export comes without them, and its `notes` say how many calls that is.
 
+### `pins`
+
+Answers the pins this machine keeps for a session: the mod's own, from `data/agent-threads/pins.json` in Herdr's folder (`HERDR_APP_HOME`, or `~/.config/herdr-app`). That is the folder the server was started with: a user's daemon is one for every Herdr of theirs with the same version of the mod, so with a second Herdr in a folder of its own it answers from the folder of the one that started it. The file is read again for each request, so the reply has what a pane saved a moment ago. It asks nothing of the session the server holds, and the transcript need not be there.
+
+| Request field | Value |
+| --- | --- |
+| `on` | Optional. For a session on another machine whose pins are kept here: that machine's name, as the mod knows it, at most 256 bytes. `file` is then the path there. |
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `pins` | The session's pins, in the order they were pinned, an empty list when it has none. |
+| `version` | What the list is, as a string. The same pins have the same version, and any change gives another. |
+
+A pin:
+
+| Field | Value |
+| --- | --- |
+| `id` | The turn it is on: the prompt's time in seconds, a hash of its text and a count for repeats, with `\|` between. A turn that began by itself has `w:` and its kind in place of the hash, and one with no time has `-` for the seconds. An `export` gives each turn's as `extra.turn_id`. A turn's number can change, its id does not. |
+| `n` | The turn's number, as a pane last saw it. |
+| `text` | The first line of the prompt, at most 80 characters. |
+| `at` | When it was pinned, in milliseconds. |
+| `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
+| `anchor` | Where in the turn they were reading, in the pane's own names: `[part, place]`, or `["head"]` for the turn's heading. `place` may be `null`. Left out when the pane has no place for it, and then it is the turn's top. |
+
 ## Sender rules
 
 A sender rule marks a prompt typed in the terminal as a message from another agent, and names the sender. A client sends its rules as the list the mod keeps under `senders` in its settings file:
@@ -760,7 +787,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |
