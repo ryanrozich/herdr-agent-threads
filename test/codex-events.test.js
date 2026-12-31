@@ -13,6 +13,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answered, apply, nextChunk, newSession, parseChunk, reply, sessionStats, stats } from "../mods/agent-threads/core/turns.js";
+import { atif } from "../mods/agent-threads/core/atif.js";
 import { turnUsage } from "../mods/agent-threads/core/usage.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
@@ -60,6 +61,17 @@ for (const [how, env] of [["jq", {}], ["no jq", { THREADS_NOJQ: "1" }]]) {
     expect(turnUsage(on.turns[0])).toMatchObject({ responses: 2, input: 760, output: 140, context: 460 });
   });
 
+  test(`a compaction before a turn's first response is no response of that turn (${how})`, () => {
+    const one = ask("Sort the fig list.") + count(1000, last(900, 600, 100)) + say("Sorted.", "final_answer") + end();
+    const two = ask("Now the plum list.") + line("compacted", { message: "" }) + count(1000, last(0, 0, 0, 250));
+    const s = read(one + two, env);
+    expect(turnUsage(s.turns[1])).toMatchObject({ responses: 0, input: 0, output: 0, context: 250 });
+    expect(sessionStats(s.turns)).toMatchObject({ tokens: 400, context: 250 });
+    const on = read(one + two + count(1500, last(460, 0, 40)) + say("Sorted.", "final_answer") + end(), env);
+    expect(on.turns.map((t) => turnUsage(t).responses)).toEqual([1, 1]);
+    expect(atif(on, { agent: "codex" }).steps.flatMap((st) => st.metrics?.extra?.model_messages ?? [])).toEqual([1, 1]);
+  });
+
   test(`a message sent to the person by a tool is in the reply, whole, before the turn ends and after (${how})`, () => {
     const text = `The plum list is ready.\n\n${"It has one plum on each line. ".repeat(10)}`.trim();
     const running = read(ask("Sort both lists.") + sent(text), env);
@@ -81,5 +93,7 @@ for (const [how, env] of [["jq", {}], ["no jq", { THREADS_NOJQ: "1" }]]) {
     // Told by a line of its own too.
     expect(read(ask("Peel it.") + line("event_msg", { type: "error", message: error.message }) + end({ error }), env).turns[0].errors).toEqual([error.message]);
     expect(read(ask("Peel it.") + say("Peeled.", "final_answer") + end({ error: null }), env).turns[0].errors).toEqual([]);
+    // A task without a prompt that fails after it is not this turn's.
+    expect(read(ask("Peel it.") + say("Peeled.", "final_answer") + end() + end({ error }), env).turns[0].errors).toEqual([]);
   });
 }

@@ -760,8 +760,9 @@ function applyOne(s, e) {
       return;
     }
     case "e":
-      // d: the error the turn's end states, which can have been told before it.
-      if (cur && e.t && !(e.d && cur.errors.includes(e.t))) cur.errors.push(e.t);
+      // d: the error the turn's end states, which can have been told before it. With no row open
+      // it is the end of work without a prompt (a compaction typed by hand), not the row above's.
+      if (cur && e.t && !(e.d && (!s.open.length || cur.errors.includes(e.t)))) cur.errors.push(e.t);
       return;
     case "r": {
       // A launch result: a subagent started in the background, or one that ran in the
@@ -1012,6 +1013,8 @@ const freshTokens = (u) => (u?.i ?? 0) + (u?.cc ?? 0) + (u?.o ?? 0);
 
 // The context's size at a count: its whole prompt, or the size stated after a compaction (c).
 export const contextOf = (u) => u.c ?? (u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0);
+// A compaction before a turn's first response leaves a count that is only that size (sizeOnly).
+export const sizeOnly = (u) => u.c > 0 && !u.i && !u.o && !u.cr && !u.cc;
 
 // sessionStats in two steps, so the pane sums the done turns once and only the newest again:
 // turnSums adds turns from..to onto a copy of base, and sumsStats turns the sums into stats.
