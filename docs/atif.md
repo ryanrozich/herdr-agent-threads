@@ -105,7 +105,7 @@ The fields from `duration_ms` down are about the whole turn and stand on its las
 | `subagent.tokens` | integer | ours | The tokens the run used. |
 | `subagent.ms` | integer | ours | The run's time in milliseconds. |
 | `subagent.bg` | boolean | ours | `true` when the helper was started in the background and no time for it is recorded. |
-| `subagent_transcript` | string | ours | `not found`: the helper's steps are not in the file, because its transcript was not found or was not accepted. |
+| `subagent_transcript` | string | ours | `not found`: the helper's steps are not in the file, because its transcript was not found or was not accepted, or the helper is below the fourth level. |
 | `subagent_reason` | string | ours | With `subagent_transcript`, why a transcript that was found was not accepted. The text is for a person to read. |
 | `subagent_link` | string | ours | The helper is linked on weaker evidence than usual. The text starts with `id only:` and says why, for a person to read. |
 
@@ -113,7 +113,7 @@ The fields from `duration_ms` down are about the whole turn and stand on its las
 
 A helper is an agent that a call started. Its steps come from its own transcript. The export reads helpers' transcripts for some agents only, so other sessions have no helper steps.
 
-**Nested, the default.** Each helper is a whole trajectory in the `subagent_trajectories` array of the trajectory that started it. The result of the call that started it has a standard `subagent_trajectory_ref`, with the helper's `trajectory_id` and the session's `session_id`. A helper's own helpers are nested in it the same way, down to four levels. A helper's `session_id` is the outermost session's, and its `step_id` starts at 1. The outermost `final_metrics` count the nested helpers' tokens. Transcripts that no call names are apart, in `extra.subagents_no_call_names`, and are not counted.
+**Nested, the default.** Each helper is a whole trajectory in the `subagent_trajectories` array of the trajectory that started it. The result of the call that started it has a standard `subagent_trajectory_ref`, with the helper's `trajectory_id` and the session's `session_id`. A helper's own helpers are nested in it the same way, down to four levels. A helper's `session_id` is the outermost session's, and its `step_id` starts at 1. A trajectory's token totals in `final_metrics` add its nested helpers' totals to its own tokens only when it and every helper directly in it have that total. If one helper lacks it, the total holds the trajectory's own tokens only, without any helper's; if the trajectory itself has none, the total is left out. This is decided for each of the three token totals by itself, at each level, so an outermost total can count a helper and still miss the tokens of that helper's own helpers. Transcripts that no call names are apart, in `extra.subagents_no_call_names`, and are not counted.
 
 **With `--inline-helpers`.** Every helper's steps are in the one `steps` list, those of transcripts that no call names included. There is no `subagent_trajectories` and no `subagent_trajectory_ref`. Each helper step has `extra.agent_id` and `extra.is_sidechain: true`. `final_metrics` are the sums over that list. The rest of a helper's trajectory, such as its `agent` and `extra`, is not kept. A session with no helpers is written the same as without the option.
 
