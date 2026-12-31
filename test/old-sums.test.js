@@ -262,7 +262,7 @@ const held = (file = "/made/up/opencode.db#ses_1") => {
   for (let i = 0; i < 6; i++) for (const e of [{ k: "p", o: "human", t: `prompt ${i}` }, { k: "u", id: `c${i}`, n: "Read" }]) apply(s, { ...e, ts: new Date(T0 + i * 1000).toISOString() });
   measure(s);
   cutHead(s, 3);
-  s.cursor = cursor;
+  Object.assign(s, { cursor, srv: true });
   return s;
 };
 const cursor = { head: "h", seq: "g1.7" };
@@ -290,6 +290,14 @@ test("an answer from before the session's state is asked for again at once", asy
   x.ask = async () => ({ cursor: { head: "h", seq: seqs.shift() }, rest });
   await askSums(s, x);
   expect([seqs.length, sumsBefore(s).tools]).toEqual([0, 9]);
+});
+
+test("an answer that ends once the pane reads the session by itself leaves its own sums be", async () => {
+  for (const reply of [null, { cursor, rest }]) {
+    const s = held();
+    await askSums(s, io(null, { ask: async () => { s.srv = false; return reply; } }));
+    expect(sumsBefore(s).tools).toBe(3);
+  }
 });
 
 // A pane's part: its draws ask, and run what they start.

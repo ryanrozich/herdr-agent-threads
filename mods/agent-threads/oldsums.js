@@ -66,6 +66,8 @@ export async function askSums(s, io) {
     let r = null;
     try { r = await io.ask({ from: "end", before: cut + 2, limit: 1, summary: true }); } catch { /* not known, below */ }
     if (!io.live()) { MOVED.add(s); return; }
+    // The pane reads s by itself by now, and has sums of its own.
+    if (!s.srv) return;
     if (!r) break;
     if (droppedOf(s) !== cut) continue;
     const at = fits(r.cursor, s.cursor);
