@@ -470,7 +470,7 @@ export function ledgerStatus(t, width, going = false, now = null, part = null) {
 // that says "no result" leaves its duration blank and draws no duration bar. A direct call with
 // no result is open, and main.js ledgerBar draws the grey unfinished bar for it before it asks
 // this; a subagent whose launch returned but whose run was never seen to finish is not open, so
-// it shows no bar, and the launch call's time stays in the detail.
+// it shows no bar, and the detail says no time either: how long the start took is not the run's.
 export function rowTimes(r) {
   const none = r.status === "no result";
   return {
@@ -518,7 +518,7 @@ export function detailOf(r, read = null) {
   // "No result" once.
   const cut = !settled && (r.lk === "noresult" || r.noResult || (r.open && r.lastAt != null) || r.interrupted);
   if ((call || r.lk === "reply") && !(cut && r.dur == null)) {
-    const took = r.dur != null ? durText(r.dur) : read?.ms != null && (settled || !r.open) ? durText(read.ms) : r.reading || read?.pending ? "" : !settled && (r.lk === "running" || r.open) ? "still running" : "not recorded";
+    const took = r.dur != null ? durText(r.dur) : read?.ms != null && !r.sub?.bg && (settled || !r.open) ? durText(read.ms) : r.reading || read?.pending ? "" : !settled && (r.lk === "running" || r.open || r.sub?.state === "running") ? "still running" : "not recorded";
     F.push(["Took", took]);
   }
   if (call) {
