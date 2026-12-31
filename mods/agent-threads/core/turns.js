@@ -50,6 +50,7 @@ import { ended, runsOn } from "./again.js";
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 import { apartOf, placeOf, turnBy } from "./held.js";
 import { hash } from "./ids.js";
+import { ranFor } from "./together.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
@@ -888,6 +889,7 @@ function applyOne(s, e) {
       if (!c) return;
       s.calls.delete(e.id);
       c.info.rt = ms(e.ts);
+      ranFor(s, c.info, e.ms, s.calls); // Pi's own time for the call (ms)
       c.info.f = typeof e.f === "boolean" ? e.f : null;
       // The first line of its result (Claude Code's and Pi's readers), for the Trajectory's row.
       if (typeof e.o === "string" && e.o) c.info.o = [...e.o].slice(0, 80).join(""); // characters, as extract.jq counts them
