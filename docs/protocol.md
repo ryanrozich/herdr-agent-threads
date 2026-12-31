@@ -644,11 +644,11 @@ A pin:
 
 Answers a session's subagents and teammates, and its workflow runs, from the files Claude Code keeps beside the transcript (`<session>/subagents`). For the `harnesses` of its entry in `capabilities`; any other `harness` answers `bad_request`. It asks nothing of the session the server holds, reads only the end of each agent's transcript, and reads a file again only once it has changed. A link in place of a transcript or of one of the folders is left out.
 
-Codex writes each subagent as a session of its own, a rollout file in the same day folders whose first line names the thread that started it. So for `codex` an agent has `file`, and is read as any session, by that file and with no `agent`. The list has the subagents of its subagents too, and no `runs`. Reviews and compactions, which Codex runs in threads of their own, are not among them.
+Codex writes each subagent as a session of its own, a rollout file in the same day folders whose first line names the thread that started it. So for `codex` an agent has `file`, and is read as any session, by that file and with no `agent`. The list has the subagents of its subagents too, and no `runs`. Reviews and compactions, which Codex runs in threads of their own, are not among them, and neither are a subagent that was archived when its session was not (or the other way round) and one whose file Codex has compressed (`.jsonl.zst`).
 
 | Request field | Value |
 | --- | --- |
-| `run` | Optional. A workflow run's name, as `runs` gives it: the reply then has that run's agents and no `runs`. Letters, digits, `-` and `_`, at most 80. |
+| `run` | Optional, for `claude` only. A workflow run's name, as `runs` gives it: the reply then has that run's agents and no `runs`. Letters, digits, `-` and `_`, at most 80. |
 | `limit` | Optional. How many agents and how many runs to list, the newest by the last write to their transcripts, from 1 to 500. 200 when not given. |
 
 Reply:

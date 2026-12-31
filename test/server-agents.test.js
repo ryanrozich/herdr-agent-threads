@@ -239,6 +239,7 @@ test("the request's fields are checked, and hello names the op and its bounds", 
   expect(why({})).toBe(null);
   expect(why({ run: "wf_1", limit: AGENTS_MAX })).toBe(null);
   expect(why({ harness: "codex" })).toBe(null);
+  expect(why({ harness: "codex", run: "wf_1" })).toContain("no workflow runs");
   expect(why({ harness: "pi" })).toContain("no transcript");
   expect(why({ file: "/w/s.txt" })).toContain(".jsonl");
   for (const run of ["", "../x", "a/b", 3]) expect(why({ run })).toContain("run");

@@ -2,11 +2,11 @@
 // subagents, from the rollout files Codex writes them to. Everything here is made up, in the shape
 // Codex's own source gives a rollout.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { TEST_LIMIT_MS } from "./limits.js";
-import { codexTail, metaOf } from "../mods/agent-threads/server/agents-codex.js";
+import { codexTail, createCodexAgents, metaOf } from "../mods/agent-threads/server/agents-codex.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
@@ -165,6 +165,99 @@ test("what a fork copied from its parent is not taken for the agent's own", asyn
   expect((await h.ask(main)).agents.map((a) => [a.state, a.last, a.at])).toEqual([["open", null, T0 + 11e3]]);
 });
 
+test("an agent's own records begin at the place its first line names, that one with them", async () => {
+  const h = home();
+  const main = h.put(D1, 1, [first(1, 0)], 100);
+  h.put(D1, 2, [first(2, 10, 1, { meta: { subagent_history_start_ordinal: 5 } }), says(2, "The parent's words.", 4), says(12, "Its own.", 5)], 12);
+  expect((await h.ask(main)).agents.map((a) => a.last.text)).toEqual(["Its own."]);
+});
+
+const out = (s, size) => line(s, "response_item", { type: "function_call_output", call_id: "c", output: "x".repeat(size) });
+
+test("the model is found where the end of the file does not say it, and is not the parent's", async () => {
+  const h = home();
+  const main = h.put(D1, 1, [first(1, 0)], 100);
+  const own = { ...context(11, "gpt-5.5-mini", "low"), ordinal: 7 };
+  // Behind a copied history, and over 2 MB before the end.
+  const a = h.put(D1, 2, [first(2, 10, 1, { meta: { subagent_history_start_ordinal: 5 } }), { ...context(1, "the-parents"), ordinal: 2 }, out(2, 1500000), starts(11, 6), own, out(12, 1200000), out(13, 1200000), says(14, "Still at it.")], 14);
+  const get = async () => (await h.ask(main)).agents.map((x) => [x.model, x.effort, x.last.text]);
+  expect(await get()).toEqual([["gpt-5.5-mini", "low", "Still at it."]]);
+  // Another one is taken once it is there, and kept when the file goes on for long.
+  appendFileSync(a, `${JSON.stringify(context(20, "gpt-5.5-codex", "high"))}\n`);
+  expect(await get()).toEqual([["gpt-5.5-codex", "high", "Still at it."]]);
+  appendFileSync(a, [out(21, 1200000), says(22, "Later.")].map((l) => `${JSON.stringify(l)}\n`).join(""));
+  expect(await get()).toEqual([["gpt-5.5-codex", "high", "Later."]]);
+  // The one nearer the end, not the first, when both parts read of the end are needed.
+  h.put(D1, 3, [first(3, 10, 1), context(10, "first"), context(11, "second"), out(12, 200000), says(13, "Hm.")], 13);
+  expect((await h.ask(main)).agents.find((x) => x.id === uuid(3)).model).toBe("second");
+  // None said yet, and then one.
+  const b = h.put(D1, 4, [first(4, 10, 1), says(11, "No model yet.")], 11);
+  expect((await h.ask(main)).agents.find((x) => x.id === uuid(4)).model).toBe(null);
+  appendFileSync(b, [context(20, "late"), out(21, 1200000), says(22, "Now.")].map((l) => `${JSON.stringify(l)}\n`).join(""));
+  expect((await h.ask(main)).agents.find((x) => x.id === uuid(4)).model).toBe("late");
+});
+
+test("a session taken back to an earlier point keeps the agents of its days before", async () => {
+  const h = home();
+  h.put(D1, 1, [first(1, 0)], 10);
+  h.put(D1, 2, [first(2, 10, 1), says(11, "From the first day.")], 11);
+  const day = "2027/01/20";
+  const now = h.put(day, 1, [first(1, 0)], 21 * 86400, `_${uuid(77)}`);
+  expect((await h.ask(now)).agents.map((a) => a.id)).toEqual([uuid(2)]);
+});
+
+test("an agent's own agent that began days after the session was last written is listed", async () => {
+  const h = home();
+  const main = h.put(D1, 1, [first(1, 0)], 10);
+  h.put(D1, 2, [first(2, 10, 1), says(11, "I go on for days.")], 6 * 86400);
+  h.put("2027/01/05", 3, [first(3, 6 * 86400, 2), says(6 * 86400, "Late.")], 9 * 86400);
+  h.put("2027/01/08", 4, [first(4, 9 * 86400, 3), says(9 * 86400, "Later still.")], 9 * 86400);
+  expect((await h.ask(main)).agents.map((a) => a.id).sort()).toEqual([uuid(2), uuid(3), uuid(4)]);
+});
+
+test("a day folder that is a link is left out", async () => {
+  const h = home();
+  const main = h.put(D1, 1, [first(1, 0)], 86400);
+  h.put(D2, 2, [first(2, 10, 1)], 10);
+  const day = join(h.base, D2);
+  expect((await h.ask(main)).count).toBe(1);
+  renameSync(day, join(h.base, "elsewhere"));
+  symlinkSync(join(h.base, "elsewhere"), day);
+  expect((await h.ask(main)).count).toBe(0);
+});
+
+test("one odd record leaves the others, and a first line of over 1 MB is read", async () => {
+  const h = home();
+  const main = h.put(D1, 1, [first(1, 0)], 100);
+  h.put(D1, 2, [first(2, 10, 1, { meta: { base_instructions: { text: "y".repeat(3000000) } } }), says(11, "Fine."), line(12, "event_msg", { type: ["task_started"] }), line(13, "response_item", { type: "custom_tool_call", name: ["exec"], input: { a: 1 } }), line(14, "response_item", { type: 7 }), { type: "event_msg", payload: null }], 14);
+  h.put(D1, 3, [first(3, 10, 1, { spawn: { agent_path: ["x"], agent_nickname: 5, agent_role: {} } }), says(11, "Also.")], 11);
+  expect((await h.ask(main)).agents.map((a) => [a.id, a.name, a.state])).toEqual([[uuid(2), uuid(2), "open"], [uuid(3), uuid(3), "open"]]);
+});
+
+test("a first line is read once, an agent's end only when it changed, and what is let go of is read again", async () => {
+  // A file written over in place, with its size and time as they were: only a new read sees it.
+  const swap = (file, from, to) => { writeFileSync(file, readFileSync(file, "utf8").replace(from, to)); };
+  for (const [keep, seen] of [[undefined, "Ada"], [0, "Bob"]]) {
+    const h = home();
+    const main = h.put(D1, 1, [first(1, 0)], 100);
+    const a = h.put(D1, 2, [first(2, 10, 1), says(11, "I am Ada.")], 11);
+    h.put(D1, 3, [first(3, 10, 1), says(11, "Another.")], 10);
+    h.touch(dirname(main), 100);
+    const c = createCodexAgents({ keep });
+    const get = async () => (await c.list(main, { limit: 9 })).agents.find((x) => x.id === uuid(2));
+    expect((await get()).last.text).toBe("I am Ada.");
+    swap(a, "I am Ada.", "I am Bob.");
+    swap(a, '"cwd":"/w/shop"', '"cwd":"/w/pohs"');
+    swap(a, uuid(1), uuid(8));
+    swap(a, `"parent_thread_id":"${uuid(1)}","depth"`, `"parent_thread_id":"${uuid(8)}","depth"`);
+    h.touch(a, 11);
+    // A file came to the folder: this one's first line is still not read again.
+    h.put(D1, 4, [first(4, 10, 1)], 9);
+    h.touch(dirname(main), 200);
+    expect((await get()).last.text).toBe(`I am ${seen}.`);
+  }
+});
+
 test("a link, a file that is no session's, threads that name each other, and a missing file", async () => {
   const h = home();
   const main = h.put(D1, 1, [first(1, 0)], 100);
@@ -184,7 +277,6 @@ test("a link, a file that is no session's, threads that name each other, and a m
 test("what an agent did last is found before a long result", async () => {
   const h = home();
   const main = h.put(D1, 1, [first(1, 0)], 100);
-  const out = (s, size) => line(s, "response_item", { type: "function_call_output", call_id: "c", output: "x".repeat(size) });
   h.put(D1, 2, [first(2, 10, 1), starts(10), context(10), calls(11, "cat big.txt"), out(12, 200000)], 12);
   expect((await h.ask(main)).agents.map((a) => [a.state, a.model, a.last?.text])).toEqual([["open", "gpt-5.5-codex", "cat big.txt"]]);
 });
@@ -194,7 +286,10 @@ test("codexTail: each kind of call by name and in a few words, and the older nam
   expect(last({ type: "local_shell_call", action: { command: ["bash", "-lc", "ls src"] } })).toEqual({ kind: "call", name: "shell", text: "ls src" });
   expect(last({ type: "web_search_call", action: { query: "vat rounding" } })).toEqual({ kind: "call", name: "web_search", text: "vat rounding" });
   expect(last({ type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Update File: cart/tax.ts\n" })).toEqual({ kind: "call", name: "apply_patch", text: "cart/tax.ts" });
-  expect(last({ type: "function_call", name: "plan", arguments: "{" })).toEqual({ kind: "call", name: "plan", text: null });
+  // Codex makes most calls with a script: the words are the Chat's own for it.
+  expect(last({ type: "custom_tool_call", name: "exec", input: 'const r = await tools.exec_command({cmd: "rg taxRate src"});\ntext(r)' })).toEqual({ kind: "call", name: "exec", text: "rg taxRate src" });
+  expect(last({ type: "custom_tool_call", name: "exec", input: "\nawait tools.wait()\n" })).toEqual({ kind: "call", name: "exec", text: "await tools.wait()" });
+  expect(last({ type: "function_call", name: "plan", arguments: "" })).toEqual({ kind: "call", name: "plan", text: null });
   const end = (type) => codexTail([JSON.stringify(line(1, "event_msg", { type }))]).end;
   expect(["turn_complete", "turn_aborted", "turn_started", "token_count"].map(end)).toEqual(["done", "stopped", null, null]);
   expect(codexTail(["", "{", "null"])).toBe(null);

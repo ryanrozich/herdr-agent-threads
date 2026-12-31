@@ -371,6 +371,7 @@ export function check(req) {
       if (!AGENTS_OF.includes(req.harness)) return bad("this agent's subagents have no transcript to read");
       if (!req.file.endsWith(".jsonl")) return bad("file must be a session's .jsonl");
       if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
+      if (req.run != null && !keepsSteps(req.harness)) return bad("this agent has no workflow runs");
       return req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= AGENTS_MAX) ? bad(`limit must be an integer 1..${AGENTS_MAX}`) : null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
