@@ -46,8 +46,8 @@ function session(n, reply = (k) => `Answer ${k}.`) {
 const numbers = (r) => r.ok.turns.map((t) => t.n);
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
-test("hello gives turns as revision 5 (3 has before, 4 has fill, 5 has the sums of rest), and both versions take before as a field of turns", () => {
-  expect(capabilities().turns.rev).toBe(5);
+test("hello gives turns as revision 6 (3 has before, 4 has fill, 5 has the sums of rest, 6 has senders), and both versions take before as a field of turns", () => {
+  expect(capabilities().turns.rev).toBe(6);
   expect(FIELDS.turns).toContain("before");
   const base = { id: 1, op: "turns", file: "/w/s.jsonl", harness: "claude", from: "end" };
   expect(check({ ...base, v: 1, before: 2951, limit: 50 })).toBeNull();
