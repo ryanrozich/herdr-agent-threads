@@ -153,9 +153,10 @@ export class KeyCardMethods {
       .child(div().flex_1().min_w(96).text_size(13).text_color(t.foreground).child(k.title))
       // From a file it cannot read, Herdr answers with keys that are not the person's.
       .children(this.keysUnread ? [] : k.keys.length ? k.keys.map((c) => this.kbd(t, c)) : [div().flex_none().text_size(12).text_color(t.muted).child("not set")])
-      .when(!this.keysUnread, (el) => el
+      // Change and its x stay side by side: in the narrowest card the x would stand alone on a line.
+      .when(!this.keysUnread, (el) => el.child(h_flex().flex_none().gap(4).items_center()
         .child(this.cardStop(this.button(t, id, word, edit, null, SMALL), t, id, stop(edit), { label: `${word} the key for ${k.title}` }))
-        .when(k.keys.length > 0, (el) => el.child(this.cardStop(this.iconButton(t, `${id}-clear`, "x", `Clear the key for ${k.title}`, clear), t, `${id}-clear`, stop(clear), { radius: 5, label: `Clear the key for ${k.title}` }))));
+        .when(k.keys.length > 0, (el) => el.child(this.cardStop(this.iconButton(t, `${id}-clear`, "x", `Clear the key for ${k.title}`, clear), t, `${id}-clear`, stop(clear), { radius: 5, label: `Clear the key for ${k.title}` })))));
   }
   modKeyField(t, e, mac) {
     const { note } = this.cardKit(t);
@@ -168,8 +169,9 @@ export class KeyCardMethods {
     const said = e.fault ?? ask ?? (has.length > 1 ? `${HOW} It takes the place of ${has.join(" and ")}.` : HOW);
     const word = !sure ? "Save" : e.ask.does ? "Replace" : "Set it";
     return v_flex().id("th-key-edit").gap(6).pb(4)
-      .child(h_flex().gap(6).items_center()
-        .child(this.cardStop(h_flex().id("th-key-field").flex_1().min_w(0).h(24).px(6).items_center().rounded(6)
+      // The field keeps room for a whole chord: in a narrow card its buttons go under it.
+      .child(h_flex().gap(6).items_center().flex_wrap()
+        .child(this.cardStop(h_flex().id("th-key-field").flex_1().min_w(150).h(24).px(6).items_center().rounded(6)
           .border_1().border_color(e.fault ? t.blocked : this.fieldFocused === FIELD ? t.accent : t.border).bg(t.background)
           .child(maybe(Input.new(this.keyInput), "tab_stop", false).w_full().h_full().text_size(13).font_family(this.mono()).text_color(t.foreground)),
         t, "th-key-field", null, { field: { input: this.keyInput, name: FIELD } }))
