@@ -141,12 +141,13 @@ def short_results:
   + (if $o != null and ($ids | length) == 1 then {o: $o} else {} end);
 
 # A task notification's task id, status, the usage block's time and tokens, and the call whose
-# run ended (c): null where the notification names none.
+# run ended (c): null where the notification names none. The result is the subagent's own words,
+# which may quote such a tag.
 def notice($t):
   tag($t; "task-id") as $a | tag($t; "status") as $st
   | if $a != "" and $st != "" then
       {k: "n", a: ($a | .[0:80]), st: ($st | .[0:40]), ms: (tag($t; "duration_ms") | tonumber? // null), tok: (tag($t; "subagent_tokens") | tonumber? // null),
-       c: (tag($t; "tool-use-id") | if . == "" then null else .[0:200] end)}
+       c: (tag($t | split("<result>") | .[0] // ""; "tool-use-id") | if . == "" then null else . end)}
     else empty end;
 
 def user_event:

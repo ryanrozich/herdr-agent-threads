@@ -241,8 +241,8 @@ function numOrNull(s) { return alt(() => opt(() => tonumber(s)), () => null); }
 function notice(t, emit) {
   const a = tag(t, "task-id");
   const st = tag(t, "status");
-  const c = tag(t, "tool-use-id");
-  if (a !== "" && st !== "") emit({ k: "n", a: slice(a, 0, 80), st: slice(st, 0, 40), ms: numOrNull(tag(t, "duration_ms")), tok: numOrNull(tag(t, "subagent_tokens")), c: c === "" ? null : slice(c, 0, 200) });
+  const c = tag(t.split("<result>")[0], "tool-use-id");
+  if (a !== "" && st !== "") emit({ k: "n", a: slice(a, 0, 80), st: slice(st, 0, 40), ms: numOrNull(tag(t, "duration_ms")), tok: numOrNull(tag(t, "subagent_tokens")), c: c === "" ? null : c });
 }
 const CMD_START = re("^\\s*<command-(name|message|args)>");
 function userEvent(l, emit, env) {

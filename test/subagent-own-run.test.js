@@ -34,13 +34,16 @@ const go = [user(0, "Check the calendar")];
 let n = 0;
 // The subagent's row of the session these lines make: state, tokens and time.
 function row(lines, nojq) { const one = sub(lines, nojq); return [one.sub.state, one.sub.tokens, one.dur ?? null]; }
-function sub(lines, nojq) {
+const sub = (lines, nojq) => subs(lines, nojq)[0];
+const subs = (lines, nojq) => heads(lines, nojq).flatMap((h) => h.steps).filter((x) => x.sub);
+const heads = (lines, nojq, going = false) => ledgerBuild([read(lines, nojq)], { agent: "claude", going }).rows.filter((x) => x.kind === "trh");
+function read(lines, nojq) {
   const file = join(dir, `s${n++}.jsonl`);
   writeFileSync(file, `${lines.flat(9).map((l) => JSON.stringify(l)).join("\n")}\n`);
   const r = spawnSync("sh", [join(modDir, "core/extract.sh"), file, "0", "1048576", "claude"], { encoding: "utf8", env: { ...process.env, THREADS_NOJQ: nojq ? "1" : "0" } });
   const s = newSession("s", file);
   for (const l of r.stdout.split("\n")) if (l.startsWith("{")) apply(s, JSON.parse(l));
-  return ledgerBuild([s], { agent: "claude" }).rows.filter((x) => x.kind === "trh").flatMap((h) => h.steps).find((x) => x.sub);
+  return s;
 }
 const OWN = ["completed", 21000, 48000];
 
@@ -61,6 +64,8 @@ for (const nojq of [false, true]) {
     expect(row([go, ran(1)], nojq)).toEqual(OWN);
     expect(row([go, ran(1), again(100, "call-2"), note(130, "call-2", 9000, 30000)], nojq)).toEqual(OWN);
     expect(row([go, ran(1), again(100, "call-2"), note(130, null, 9000, 30000)], nojq)).toEqual(OWN);
+    // Figures that are no numbers are none.
+    expect(row([go, ran(1, { totalDurationMs: "48000", totalTokens: "21000" })], nojq)).toEqual(["completed", null, 50000]);
     // A result with no figures: the time from the call to its result, as before.
     expect(row([go, ran(1, { totalDurationMs: undefined, totalTokens: undefined })], nojq)).toEqual(["completed", null, 50000]);
   });
@@ -68,6 +73,9 @@ for (const nojq of [false, true]) {
   test(`a subagent started in the background does not take the second its start took for its run${by}`, () => {
     expect(row([go, started(1)], nojq)[2]).toBe(null);
     expect(row([go, started(1), note(60, "call-1", null, null, "killed")], nojq)).toEqual(["killed", null, null]);
+    // One that names no call, though the subagent's own words quote such a name.
+    const quoted = text(null, 48000, 21000).replace("<usage>", "<result>See <tool-use-id>call-9</tool-use-id></result>\n<usage>");
+    expect(row([go, started(1), user(60, quoted, { origin: { kind: "task-notification" } })], nojq)).toEqual(OWN);
     // A notification that names no call is the end of the only run there was.
     expect(row([go, started(1), note(60, null, 48000, 21000)], nojq)).toEqual(OWN);
   });
@@ -85,7 +93,37 @@ test("the detail of a background run with no figures says no time, also once it 
   expect(took(sub([go, started(1), note(60, "call-1", 48000, 21000)]))).toBe("48s");
 });
 
-test("an end read before its call's start still counts, and one of another call's run does not", () => {
-  expect(row([go, note(5, "call-1", 48000, 21000), started(6)])).toEqual(OWN);
-  expect(row([go, note(5, "call-2", 9000, 30000), started(6)])).toEqual(["running", null, null]);
+test("a second Agent call that goes on with the subagent leaves the first call's row its own run", () => {
+  const more = (s, r) => [use(s, "call-2", "Agent", { description: "Leap years", prompt: "And the leap years" }), result(s + 9, "call-2", { agentId: "helper1", ...r })];
+  const both = (lines) => { const all = subs(lines); return all.map((x) => [x.sub.state, x.sub.tokens, x.dur ?? null]); };
+  const done = { status: "completed", totalDurationMs: 9000, totalTokens: 30000 };
+  const LATER = ["completed", 30000, 9000];
+  expect(both([go, ran(1), more(100, done)])).toEqual([OWN, LATER]);
+  expect(both([go, started(1), note(60, "call-1", 48000, 21000), more(100, done)])).toEqual([OWN, LATER]);
+  // The second run in the background: going, then ended.
+  const bg = [go, ran(1), more(100, { isAsync: true, status: "async_launched" })];
+  expect(both(bg)).toEqual([OWN, ["running", null, null]]);
+  expect(both([bg, note(130, "call-2", 9000, 30000)])).toEqual([OWN, LATER]);
+  // The first run's end was never written: it is over, and nothing is known of it.
+  expect(both([go, started(1), more(100, done)])).toEqual([[null, null, null], LATER]);
+  // Each call still names the subagent, for its Steps tab and the export.
+  const s = read([go, ran(1), more(100, done)]);
+  expect([...s.agents.values()].map((a) => a.of)).toEqual(["helper1", "helper1"]);
+});
+
+test("a run whose end was never written is over once a later run has ended", () => {
+  expect(row([go, started(1), again(100, "call-2"), note(130, "call-2", 9000, 30000)])).toEqual([null, null, null]);
+});
+
+test("a background run still going says so in its detail and its Timing tab, and its call went well", () => {
+  const h = heads([go, started(1), use(5, "call-3", "Bash", { command: "bun test" })], false, true)[0];
+  const r = h.steps.find((x) => x.sub);
+  const said = [detailOf(r).fields, callTiming(h, r).blocks[0].rows.map((x) => [x.label, x.value])].map((f) => f.filter(([k]) => k === "Took" || k === "Result"));
+  const want = [["Took", "still running"], ["Result", "ok"]];
+  expect([r.sub.state, ...said]).toEqual(["running", want, want]);
+});
+
+for (const nojq of [false, true]) test(`an end read before its call's start still counts, and one of another call's run does not${nojq ? " (without jq)" : ""}`, () => {
+  expect(row([go, note(5, "call-1", 48000, 21000), started(6)], nojq)).toEqual(OWN);
+  expect(row([go, note(5, "call-2", 9000, 30000), started(6)], nojq)).toEqual(["running", null, null]);
 });

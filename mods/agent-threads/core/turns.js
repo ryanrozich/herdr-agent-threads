@@ -777,8 +777,16 @@ function applyOne(s, e) {
       if (typeof e.id !== "string" || typeof e.a !== "string") return;
       s.agents ??= new Map();
       s.agentIds ??= new Map();
-      const a = s.agentIds.get(e.a) ?? { st: null, ms: null, tok: null };
+      let a = s.agentIds.get(e.a);
+      // Another call goes on with a subagent whose run has ended, or whose end was never read (then
+      // it has none): the call before keeps its own run's record. Two that both run share one.
+      if (a?.id && a.id !== e.id && !(a.st === "running" && e.st === "async_launched")) {
+        if (a.st === "running") a.st = null;
+        a = null;
+      }
+      a ??= { st: null, ms: null, tok: null };
       a.id = e.id;
+      a.of = e.a;
       a.m = typeof e.m === "string" ? e.m : null;
       // The end read before it was of another call's run.
       if (a.by && a.by !== e.id) Object.assign(a, { st: null, ms: null, tok: null, by: undefined });
@@ -804,13 +812,13 @@ function applyOne(s, e) {
       }
       // A subagent written to again runs again, and each run ends with a notification: the call that
       // started it keeps its own run's end. c: the call whose run ended, null where Claude Code names
-      // none (then the first end is the call's); left out by agents that have no such mark.
+      // none (then the first end is the call's). An event with no c at all is always the call's.
       if (e.c === undefined || !a.id || (e.c ?? (a.by === undefined ? a.id : null)) === a.id) {
         a.st = String(e.st);
         if (Number.isFinite(e.ms)) a.ms = e.ms;
         if (Number.isFinite(e.tok)) a.tok = e.tok;
         if (e.c !== undefined) a.by = e.c ?? a.id;
-      }
+      } else if (a.st === "running") a.st = null; // A later run ended, so this one is over: how is not known.
       // For the prompt line that carries it, next ("p"): a launched subagent's notification.
       s.noteAt = a.id ? s.version : null;
       return;

@@ -146,7 +146,7 @@ export function callTiming(h, r, read = null) {
     // A subagent's time is its own figure for its run, which may not be the time from the
     // call's line to its result's, so no end is worked out from it.
     if (at != null && r.dur != null && !r.sub) rows.push({ label: "Ended", value: clockText(at + r.dur) });
-    if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open ? "still running" : "not recorded" });
+    if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open || r.sub?.state === "running" ? "still running" : "not recorded" });
     const wait = waited(steps, r);
     if (wait != null) rows.push({ label: "Waited", value: wait });
   } else if (read?.ms != null && !r.sub?.bg && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });

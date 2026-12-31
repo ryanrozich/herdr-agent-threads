@@ -212,7 +212,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // One started in the background came back at once: with no figure of its run, its time is not known.
       const ms = c.subagent?.ms ?? (c.start != null && !c.subagent?.bg && c.end != null ? c.end - c.start : null);
       if (Number.isFinite(ms)) r.dur = ms;
-      else if (!r.open && !r.reading && (r.lk === "tool" || r.lk === "subagent" || r.lk === "failed")) r.durQ = true;
+      else if (!r.open && !r.reading && !(r.sub?.bg && ended) && (r.lk === "tool" || r.lk === "subagent" || r.lk === "failed")) r.durQ = true;
     } else if (c.kind === "more") {
       calls += c.count;
       r.lk = "more";
