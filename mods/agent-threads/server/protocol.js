@@ -51,7 +51,7 @@ export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "b
 export const RETRY = { bad_json: "no", bad_request: "no", bad_version: "no", unknown_op: "no", bad_cursor: "restart", read_failed: "later", internal: "later", bad_token: "no", cancelled: "no", timeout: "later" };
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The kinds of push a subscription sends (server/index.js subscribe).
-export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended", "matches"];
+export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended", "matches", "failed"];
 // The bounds of the fields that take a number.
 export const MAX_IDS = 20;
 export const WAIT_MAX = 25000;
