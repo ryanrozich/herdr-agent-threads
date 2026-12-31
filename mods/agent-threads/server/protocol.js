@@ -103,7 +103,7 @@ export const ATIF = "ATIF-v1.7";
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
-export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "from", "back", "id", "file", "on", "senders", "reason", "partial"];
+export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "from", "back", "clockSeen", "id", "file", "on", "senders", "reason", "partial"];
 // What the client keeps of its own and never takes from a header.
 export const MOD_KEYS = ["id", "file", "on", "senders", "reason", "partial", "loaded", "error", "missing"];
 

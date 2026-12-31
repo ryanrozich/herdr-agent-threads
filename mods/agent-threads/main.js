@@ -35,6 +35,11 @@ import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_l
 // panel) is new in Herdr 0.1.15. A named import of it stops the mod loading on 0.1.14, so it
 // is read from the module's namespace, and the viewer works without it.
 import * as gpuiBase from "gpui-base";
+// Not watching a session for longer than this, the pane did not see a new Cursor prompt arrive
+// (watching): as long as the server keeps a watch no one asks after (server/index.js
+// WATCH_KEEP_MS).
+const LAPSE_MS = 30000;
+const WATCHED = new WeakMap(); // when a pane last watched each session
 // The two bars of an overflow_scroll() area, drawn over its edges, for the element around it. They
 // show while it scrolls. id: the area's.
 const scrollBars = (id) => [
@@ -123,7 +128,7 @@ import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, loc
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
-  rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
+  rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, messageOf, isShown, agentReplied, countLabel,
   focusTarget, contrast, labelColor, matchFill, middle, commandColor, clipYou, promptMd, promptLinks, linkLineRows, promptParts, hyphenBreaks, breakSpans, HYPHEN_BREAK, escapeMd,
   quoteText, inReply, atLeast, quoteForeground, canQuote, QUOTE_WAIT, QUOTE_LONG, parseRemote, repoFits, actsLayout, stripLayout, boxHit, infoBox, ICON_BOX, QUOTE_INSET, cardLabelColor, bandFill, toastStyle, floatStyle, toastTone, over, bubbleStyle, bubbleValue, BUBBLES,
   thumbSize, tileRow, TILE_GAP, mdPreview, mdChunks, escapeDollars, cutMd, rowHeight, pinColumn, PIN_COL, PIN_SPLIT_MIN, galleryBox, headerButtonWidth, fitWidth, columnWidth, columnStep, STEPS, columnResize, PIN_STEP, PIN_ROW, pinRowShape, pinPromptText, trajColumn, trajFit, TERM_KEEP, TRAJ_MIN,
@@ -1763,6 +1768,7 @@ export default class Threads extends View {
     this.trajDock = this.trajPane && p?.dock === "bottom" ? "bottom" : "right";
     // props().move: this pane was opened by a dock move, which it carries out (dockTick).
     this.moveId = this.trajPane && typeof p?.move === "string" ? p.move : null;
+    this.stead = p?.stead === true;
     // settings.json "trajectory" (settings.js parseTrajectory): where y opens the Inspector
     // and the bottom dock's height, written by saveTraj.
     this.trajPrefs = { dock: "right", height: null };
@@ -2004,6 +2010,7 @@ export default class Threads extends View {
         if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
         return;
       }
+      this.watching(cx);
       this.fastWatch(cx);
       // The pane that had opened the link this session is followed over has closed (endLeft).
       if (this.linkLost) { this.linkLost = false; const s = this.current(); if (s?.srv && !s.on) { this.read(cx); cx.notify(); } }
@@ -2139,6 +2146,21 @@ export default class Threads extends View {
     if (this.fast && now() - (this.fastBeat ?? 0) > FAST_DEAD_MS) this.fastStop();
     if (!this.fast && this.fastBusy()) this.fastWake(cx);
     this.cutPoke(cx);
+  }
+
+  // The pane is on screen and watching its current session (Cursor's clock): not while a read is
+  // out or its machine gives no answer. WATCHED has when it last was. After longer than LAPSE_MS
+  // with none (another session shown, off screen, the computer asleep), what the next read brings
+  // was not seen arriving (s.lapsed), and that read is made now.
+  watching(cx) {
+    const s = this.current();
+    if (!s?.clock || !s.loaded || this.reading || this.lost || s.lost || s.error) return;
+    const at = Date.now();
+    const away = at - WATCHED.get(s) > LAPSE_MS;
+    WATCHED.set(s, at);
+    if (!away) return;
+    s.lapsed = true;
+    this.read(cx);
   }
 
   // Whether the window is off screen now, and the change when it moved: resting tells the
@@ -3122,12 +3144,13 @@ export default class Threads extends View {
     const over = () => this.forgotten || mine !== this.lookNo;
     cx.spawn(async (cx) => {
       try {
+        this.takeSession(cx);
         do {
           this.resolveAgain = false;
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const look = () => { this.lookAt = Date.now(); return resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); };
+          const look = () => { this.lookAt = Date.now(); const c = this.taken ? null : this.current(); return resolve(this.terminal, this.claudeHome, c?.id ?? null, c?.file ?? null, c?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); };
           // The span of the tries is counted from before the first (LOST_SPAN_MS).
           const t0 = Date.now();
           let r = this.pinned ? this.pinnedResult() : await look();
@@ -3238,6 +3261,8 @@ export default class Threads extends View {
   }
 
   adopt(r, cx) {
+    // The first session its own lookup finds takes the place of one taken from another pane (takeover.js).
+    if (this.taken && r.kind === "found" && !r.unsure) { this.taken = false; if (r.file !== this.current()?.file) { this.leaveSessions(); this.res = { kind: "resolving" }; } }
     const cur = this.current();
     // Any answer but "can't be reached" means the machine answered: the banner goes (lostNow).
     // A read that got none reads on now, not at the timer's next turn.
@@ -3475,6 +3500,8 @@ export default class Threads extends View {
       try {
         do {
           this.readAgain = false;
+          // A session's first read is watched from its start (WATCHED, at its end).
+          if (s.clock && !WATCHED.has(s)) WATCHED.set(s, Date.now());
           let chunk = CHUNK;
           let cap = READ_CHUNK;
           let retried = false;
@@ -3677,7 +3704,8 @@ export default class Threads extends View {
             // Once read in full, a prompt or end of turn that turns up was seen as it happened.
             if (rd.clock && rd.loaded) {
               const at = Date.now();
-              for (const e of c.events) if (e.k === "p" || e.k === "d" || e.k === "i") e.at = at;
+              if (at - WATCHED.get(s) > LAPSE_MS) s.lapsed = true;
+              for (const e of c.events) if ((e.k === "p" && !s.lapsed) || e.k === "d" || e.k === "i") e.at = at;
             }
             if (!(await sliced(c.events, (e) => apply(rd, e), cx))) { counted(); return; }
             if (c.events.length && rd !== tail) grew = true;
@@ -3768,6 +3796,12 @@ export default class Threads extends View {
           s.anew = short && (!s.loaded || Boolean(s.anew));
           s.loaded = true;
           if (!s.missing) s.behind = false;
+          // A gap with no watching counts also when the read ends after it (the computer slept
+          // once its last chunk was in): the pane reads once more, and that read sees nothing
+          // arrive.
+          s.lapsed = Boolean(s.clock) && !s.srv && Date.now() - WATCHED.get(s) > LAPSE_MS;
+          if (s.lapsed) this.readAgain = true;
+          WATCHED.set(s, Date.now());
           s.error = null;
           s.lost = null;
           this.readStalls = 0;
@@ -5786,7 +5820,7 @@ export default class Threads extends View {
         const live = ti === liveTi;
         // The outline: one row per turn, under the same day bands, the same search and the
         // same agents toggle. It keeps the turn's key, so the selection carries over.
-        if (outline) { out.push({ kind: "line", key, turn, s, si, last, running: live, numW, text: outlineText(noticeTurn(turn) ? kindWords(turn.sender) : turn.prompt, q) }); continue; }
+        if (outline) { out.push({ kind: "line", key, turn, s, si, last, running: live, numW, text: outlineText(noticeTurn(turn) ? kindWords(turn.sender) : messageOf(turn), q) }); continue; }
         // An open turn's steps check the slice's time too (stepRows): one with 400 steps ran a
         // slice far past its end. A turn they stop is dropped and built again first in the next
         // slice, where it is not stopped (the slice's first turn), so every slice gains a turn.
@@ -8110,7 +8144,7 @@ export default class Threads extends View {
     } else { preview = "No reply"; tone = "note"; }
     const bold = bubbleBold(turn);
     const sh = rowShape({
-      prompt: src(bold?.text ?? turn.prompt), reply: preview || " ", width: this.width, agent: turn.agent,
+      prompt: src(bold?.text ?? messageOf(turn)), reply: preview || " ", width: this.width, agent: turn.agent,
       cmd: cmd && { name: cmd.name, args: src(cmd.args) },
       promptLines, replyLines: tone === "reply" ? replyLines : 1,
       // While filtering, the row shows the text around the first match, as one run.
@@ -8155,7 +8189,7 @@ export default class Threads extends View {
     const kept = this.pinShapes.get(turn);
     if (kept?.key === key) return kept.sh;
     const cmd = commandParts(turn);
-    const prompt = cmd ? `${cmd.name} ${cmd.args}`.trim() : pinPromptText(noticeTurn(turn) ? kindWords(turn.sender) : turn.prompt.slice(0, PREVIEW_CHARS));
+    const prompt = cmd ? `${cmd.name} ${cmd.args}`.trim() : pinPromptText(noticeTurn(turn) ? kindWords(turn.sender) : messageOf(turn).slice(0, PREVIEW_CHARS));
     let reply = "";
     let tone = "reply";
     if (live) tone = "live";
@@ -10599,6 +10633,13 @@ export default class Threads extends View {
     this.pinnedOn = this.res.on ?? this.res.found?.on ?? null;
     this.pinnedVia = "picked";
     this.choosing = false;
+    this.leaveSessions();
+    this.res = { kind: "resolving" };
+    this.resolve(cx);
+    cx.notify();
+  }
+  // The pane lets go of every session it shows, and of its place in them.
+  leaveSessions() {
     this.dropAnchor();
     this.win.reset();
     this.capKey = null;
@@ -10620,9 +10661,6 @@ export default class Threads extends View {
     this.sel = null;
     // The selected turn's id holds its session: let it go with the list.
     this.selIdMemo = null;
-    this.res = { kind: "resolving" };
-    this.resolve(cx);
-    cx.notify();
   }
 
   // ---- the image viewer ----
@@ -10647,7 +10685,7 @@ export default class Threads extends View {
   // prompt, the caption's parts, the reply as Markdown with the link rules applied (and its
   // source for Copy reply), the stats, and the bubble's colours.
   viewerTurn(turn) {
-    const { style, theme: bt } = this.bubbleLook(theme(), turn.agent);
+    const { style, theme: bt } = this.lookOf(theme(), turn);
     const text = this.replyText(turn) ?? "";
     const md = text.length > FULL_REPLY_CHARS ? cutMd(text, FULL_REPLY_CHARS) : text;
     const prompt = String(this.youSource(turn) ?? "").replace(/\s+$/, "");
@@ -13938,7 +13976,7 @@ export default class Threads extends View {
   // or the prompt.
   youSource(turn) {
     const c = commandParts(turn);
-    return c ? c.args : turn.prompt;
+    return c ? c.args : messageOf(turn);
   }
 
   // The YOU block's text: the whole prompt with Show all, else each quote run cut to 2
@@ -13972,7 +14010,7 @@ export default class Threads extends View {
     // TextView draws Markdown in the theme's text colour, whatever its parent sets, which
     // does not read on a coloured bubble. There the message is plain text in the bubble's
     // ink, quotes behind their bar, as for a filter match.
-    const plain = hl || (r.turn.agent ? this.prefs.agentBubbleColor : this.prefs.bubbleColor) !== "plain";
+    const plain = hl || r.turn.headless || (r.turn.agent ? this.prefs.agentBubbleColor : this.prefs.bubbleColor) !== "plain";
     // An agent's bubble is at least as wide as the line inside it ("FROM BUILD-BOT ·
     // MATCHED BY RULE", 11.5 px capitals, about 7.5 px each, after an 11 px icon and a 5 px
     // gap), up to the bubble's limit.
@@ -14669,6 +14707,7 @@ export default class Threads extends View {
   // The text of the strip under a bubble: "#7 · 9:12 AM" on the selected turn, the time alone
   // under every other bubble with alwaysShowTime, else nothing.
   stripText(turn, sel, time = fmtTime(turn.ts)) {
+    if (turn.headless) return "";
     if (sel) return [`#${this.no(turn)}`, time].filter(Boolean).join(" · ");
     return this.prefs.alwaysShowTime ? time : "";
   }
@@ -14831,9 +14870,9 @@ export default class Threads extends View {
   // left), as wide as its widest line (ui.js rowShape bubbleW).
   bubble(t, turn, kids, w) {
     const agent = turn.agent;
-    const { style } = this.bubbleLook(t, agent);
+    const { style, theme } = this.lookOf(t, turn);
     const inset = this.edgeInset(turn, style);
-    const box = this.bubbleEdge(this.readFont(v_flex().flex_none().w(w).max_w_full().px(ROW.BUBBLE_PX - inset).py(ROW.BUBBLE_PY - inset).min_w(0)).bg(style.fill).text_color(this.bubbleLook(t, agent).theme.foreground), t, turn, style)
+    const box = this.bubbleEdge(this.readFont(v_flex().flex_none().w(w).max_w_full().px(ROW.BUBBLE_PX - inset).py(ROW.BUBBLE_PY - inset).min_w(0)).bg(style.fill).text_color(theme.foreground), t, turn, style)
       .when(!agent, (el) => el.rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4))
       .when(agent, (el) => el.rounded_tl(4).rounded_tr(14).rounded_bl(14).rounded_br(14))
       .children(kids);
@@ -14875,6 +14914,13 @@ export default class Threads extends View {
       this.bubbleMemo.set(k, look);
     }
     return look;
+  }
+
+  // The look of a turn's bubble. While its message is still being read (core/words.js messageOf),
+  // dim words with no fill stand where the bubble will be, in its room.
+  lookOf(t, turn) {
+    if (!turn.headless) return this.bubbleLook(t, turn.agent);
+    return { style: { ...this.bubbleLook(t, false).style, fill: CLEAR, outline: false }, theme: { ...t, foreground: t.dim }, under: t.background };
   }
 
   // "Show more" under a message or reply that was cut: Enter or a click opens the turn.
@@ -14952,7 +14998,7 @@ export default class Threads extends View {
     const sh = r.shape;
     const tone = sh.tone;
     const color = tone === "reply" ? t.foreground : tone === "why" || tone === "error" ? t.blocked : t.dim;
-    const bt = this.bubbleLook(t, turn.agent).theme;
+    const { theme: bt, under } = this.lookOf(t, turn);
     // Split: the meta line and tiles are the wtop item over it (closedRows).
     // Folded (foldState): the sender is the line over it, and the message is left out.
     return this.rowFrame(t, sel, focusedPanel, false, [
@@ -14960,7 +15006,7 @@ export default class Threads extends View {
       ...(r.fold === "folded" ? [] : [this.youGroup(t, turn, key, sel, [
         ...(sh.thumbs && !r.split ? [this.thumbStrip(t, turn, key)] : []),
         this.bubble(t, turn, [
-          this.promptBlock(bt, this.bubbleLook(t, turn.agent).under, turn, sh, sel, key),
+          this.promptBlock(bt, under, turn, sh, sel, key),
           ...(sh.pMore ? [this.moreLine(bt)] : []),
         ], sh.bubbleW),
       ])]),
@@ -14985,7 +15031,7 @@ export default class Threads extends View {
   // workingRow's order), or null for a row that draws none.
   stripTop(r) {
     const sh = r.shape;
-    if (!sh || r.compact || r.fold === "folded" || (r.kind !== "turn" && r.kind !== "wrow") || noticeTurn(r.turn)) return null;
+    if (!sh || r.compact || r.fold === "folded" || (r.kind !== "turn" && r.kind !== "wrow") || noticeTurn(r.turn) || r.turn.headless) return null;
     // The selected running turn draws its whole message, of no height known here (workingItem).
     if (r.kind === "wrow" && this.sel === r.key) return null;
     const cut = r.split || r.fold;
@@ -15327,12 +15373,12 @@ export default class Threads extends View {
     const sh = r.shape;
     const tokens = this.showTokens(stats(turn)) && stats(turn).tokens > 0 ? `${fmtTokens(stats(turn).tokens)}${this.narrow() ? "" : " tokens"}` : null;
     const none = answered(turn) ? null : "no reply yet";
-    const bt = this.bubbleLook(t, turn.agent).theme;
+    const { theme: bt, under } = this.lookOf(t, turn);
     // A task notification's turn: its quiet line, and no bubble (noticeCut).
     if (noticeTurn(turn)) return this.rowFrame(t, sel, focusedPanel, true, [this.quietLine(t, turn), this.liveLine(t, turn), this.statsLine(t, [tokens, none].filter(Boolean).join(" · "))], ROW.PAD_T);
     return this.rowFrame(t, sel, focusedPanel, true, [
       ...(!r.split && turn.agent ? [this.senderLine(t, turn)] : []),
-      this.youGroup(t, turn, key, sel, [this.bubble(t, turn, [this.promptBlock(bt, this.bubbleLook(t, turn.agent).under, turn, sh, false, key), ...(sh.pMore ? [this.moreLine(bt)] : [])], sh.bubbleW)]),
+      this.youGroup(t, turn, key, sel, [this.bubble(t, turn, [this.promptBlock(bt, under, turn, sh, false, key), ...(sh.pMore ? [this.moreLine(bt)] : [])], sh.bubbleW)]),
       this.liveLine(t, turn),
       this.statsLine(t, [tokens, none].filter(Boolean).join(" · ")),
     ], r.split ? ROW.GAP : ROW.PAD_T);
@@ -15553,7 +15599,7 @@ export default class Threads extends View {
         return div();
       case "you": {
         const y = this.youMd(r);
-        const { style, theme: bt, under } = this.bubbleLook(t, turn.agent);
+        const { style, theme: bt, under } = this.lookOf(t, turn);
         const c = { text: y.text, more: y.more };
         // A prompt taller than YOU_MAX shows its first YOU_MAX px, cut, and Show all; the
         // bubble is one list item, so a press on it opens the rest (click, "you"). Nothing in

@@ -233,9 +233,11 @@ export function lookDue(s, by) {
   return k.out !== by && clock() >= k.next;
 }
 // When the session started, in ms: its first timed turn's time, also once a trim let it go. A time
-// that could not be read is NaN (turns.js), which is no time.
-const firstTime = (turns) => turns.find((t) => Number.isFinite(t.ts))?.ts ?? null;
-export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns);
+// that could not be read is NaN (turns.js), which is no time. A time only first seen (tsSeen,
+// turns.js clockStart) is when the session started only on the session's own first turn. atStart:
+// turns[0] is that turn, none before it having been let go.
+const firstTime = (turns, atStart) => turns.find((t, i) => Number.isFinite(t.ts) && (!t.tsSeen || (atStart && !i)))?.ts ?? null;
+export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns, !droppedOf(s));
 
 // Turns that only got a new number (growHead gives every turn held one): the version that gave it,
 // and the one the turn's content has had since before.
@@ -295,7 +297,7 @@ export function cutHead(s, k, keep = null) {
   for (const t of stay) giveId(t, turnId(s.turns, t, m.ids));
   const went = s.turns.splice(0, k);
   // The first timed turn to go is where the session started, whatever goes later.
-  m.start ??= firstTime(went);
+  m.start ??= firstTime(went, !m.dropped);
   const dropped = new Set(went);
   for (const t of stay) dropped.delete(t);
   // What the turns that went add to the counts so far (countsBefore), while every one is known.

@@ -186,11 +186,20 @@ function readArgs(e, offset, chunk) {
   return [script("extract.sh"), e.file, String(offset), String(chunk), e.harness];
 }
 
+// Whether nothing watched e since `since`: no watch on its file, and longer ago than one is
+// kept (WATCH_KEEP_MS). What is read then was not seen arriving (core/read.js lapsed).
+const unwatched = (e, since, at) => !e.watch && since != null && at - since > WATCH_KEEP_MS;
+
 // Reads e's session from its offset to the end (core/read.js). No budget and no pauses: the
 // session is whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
-  const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); } });
+  // As main.js does: asked as each chunk is in, and once more at the end, for a computer that
+  // slept or a read that took long. From the last read's end, or from this one's start when a
+  // gap is known already (e.lapsed).
+  const since = e.lapsed === true || e.readAt == null ? now() : e.readAt;
+  const lapsed = () => { if (unwatched(e, since, now())) e.lapsed = true; return e.lapsed === true; };
+  const read = readSession(s, { now, seen: e.watched === true, lapsed, restart: () => { restart(e); } });
   try {
     let r = read.next();
     while (!r.done) {
@@ -214,6 +223,9 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   // From here on what turns up is seen as it happens, also in a file written again from the top
   // (restartSession: not loaded, but watched), as the pane has it.
   e.watched = true;
+  // Still set: the file is read once more, and that read sees nothing arrive (pull).
+  e.lapsed = unwatched(e, since, now());
+  e.readAt = now();
   s.error = null;
 }
 // script: a tail's read (tailOf), which stays with the script. place: waits for one of the server's
@@ -305,7 +317,8 @@ export function summaryOf(t) {
 // What a page from the end leaves out, the turns before number `first`: how many, their sizes
 // added up, the first and last of their times, and what they add up to in calls and tokens
 // (core/turns.js turnSums, the one way the mod counts), so a client that holds only the turns
-// after them can say what the whole session does.
+// after them can say what the whole session does. A time only first seen (tsSeen) is the first
+// only on turn 1 (budget.js startOf).
 function restOf(list, first) {
   let size = 0;
   let start = null;
@@ -314,7 +327,7 @@ function restOf(list, first) {
     const t = list[i];
     if (!t) continue;
     size += sizeOf(t);
-    if (start === null && Number.isFinite(t.ts)) start = t.ts;
+    if (start === null && Number.isFinite(t.ts) && (!t.tsSeen || !i)) start = t.ts;
     const at = Number.isFinite(t.endTs) ? t.endTs : t.ts;
     if (Number.isFinite(at)) last = at;
   }
@@ -493,8 +506,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     retired.set(e.key, e.s.version);
   }
 
+  // A gap since the last read, noted before a follow puts a watch on the file.
+  function lapse(e) {
+    if (unwatched(e, e.readAt, now())) e.lapsed = true;
+  }
+
   // Reads what is new, once at a time: a pull asked for while one runs runs again after it.
   function pull(e) {
+    lapse(e);
     if (e.reading) { e.again = true; return e.reading; }
     e.reading = (async () => {
       let t = 0;
@@ -520,7 +539,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           // Read to its end: the tail has nothing the session lacks (tailOf).
           e.failed = false;
           if (e.s.loaded) e.tail = null;
-        } while (e.again && !closed);
+        } while ((e.again || (e.lapsed && e.s.clock)) && !closed);
       } catch (err) {
         // Kept until a read gets somewhere again, for a request the tail would answer (newest).
         e.failed = true;
@@ -1153,6 +1172,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // Follow: the session's watchers, kept while follows come.
   function wake(e) { for (const f of e.follows) f.check(); }
   function watchOn(e) {
+    lapse(e);
     cancel(e.keep);
     e.keep = null;
     if (e.watch) return;
