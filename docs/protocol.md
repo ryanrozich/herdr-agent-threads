@@ -16,7 +16,7 @@ In the file a line starting `# ` is a note, `> ` is a request line, `< ` is its 
 
 ## Messages
 
-One JSON message per line, UTF-8, ended by a newline. The server writes one reply line for each request line. Over the WebSocket each message is one text message with no newline, and the server also sends pushes (see "The WebSocket"). Replies come as each finishes, not in the order asked, so match them by `id`.
+One JSON message per line, UTF-8, ended by a newline. The server writes one reply line for each request line. Over the WebSocket each message is one text message with no newline, and the server also sends pushes and a question of its own (see "The WebSocket"). Replies come as each finishes, not in the order asked, so match them by `id`.
 
 A request:
 
@@ -38,7 +38,7 @@ A reply is one of:
 { "id": "q1", "v": 1, "error": { "code": "bad_request", "message": "n must be an integer >= 1", "retry": "no" } }
 ```
 
-A reply's `id` is `null` when the request line was not JSON, or had no `id`, or one over 256 bytes. A push is not a reply: it has no `id` and no `ok` of a request, and is told apart by its `push` field.
+A reply's `id` is `null` when the request line was not JSON, or had no `id`, or one over 256 bytes. A push is not a reply: it has no `id` and no `ok` of a request, and is told apart by its `push` field. Neither is the server's question whether the client is there, which has an `ask` field.
 
 No reply line is over 1,048,576 UTF-8 bytes (1 MiB), its newline included. What does not fit is paged (`turns`, `ledger`, `export`), cut in pieces (`turn`, a part of an `export`) or left for another request (`calls`).
 
@@ -112,6 +112,7 @@ Says what the server is and what it can do. It is the one op a client may send w
 | `hash` | Optional string: the mod version of the client. The server does not use it. |
 | `client` | Optional string: the client's name. The server does not use it. |
 | `stats` | Optional boolean (revision 2). `true`: the reply has the server's counters, `stats`. A server from before it leaves it out in version 1 and refuses it by name in version 2. |
+| `answers` | Optional boolean (revision 3), for the WebSocket. `true`: the client answers when the server asks whether it is still there (see "Whether the client is there"). It counts in a connection's first `hello`. A server from before it ignores it in version 1 and refuses it by name in version 2. |
 
 Reply:
 
@@ -754,6 +755,18 @@ Ends a subscription.
 Reply: `sub`. A number the connection does not hold answers the same.
 
 A connection's subscriptions end when it closes, and so does every request it had in flight. A subscription's pushes carry the `v` its `subscribe` was sent in.
+
+### Whether the client is there
+
+The server ends after 10 minutes with no request, but not while it builds a search index, nor while a client that holds a subscription is there. A connection can stay open when the program behind it is gone: Herdr keeps the socket of a pane whose code was replaced. So when only subscriptions are left after those 10 minutes, and each of their connections said `answers: true` in its first `hello`, the server sends each of them
+
+```json
+{ "v": 1, "ask": "there" }
+```
+
+It is no reply and no push: it has neither an `id` nor a `push`, and its `v` is 1 also for a client that speaks version 2. Any message is an answer. The mod sends `{ "v": 1, "op": "ack", "upto": 0 }`, which acknowledges nothing and has no reply. One answer, a new request or a new subscription keeps the server for 10 minutes more. With none of them in 60 seconds it ends, as it does with no connection.
+
+A client that did not say `answers: true` is never asked, and its subscription keeps the server for as long as it is connected.
 
 ## The wire form
 
