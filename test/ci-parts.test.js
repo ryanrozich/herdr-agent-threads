@@ -19,6 +19,11 @@ test("every part of the tests runs, each once", () => {
   expect(parts).toEqual(Array.from({ length: of }, (_, i) => i + 1));
 });
 
+test("each part sends its results under the name its job has on GitHub", () => {
+  const step = jobs.tests.split("uses: mergifyio/gha-mergify-ci@")[1];
+  expect(step).toMatch(/^ {10}job_name: tests \(\$\{\{ matrix\.part \}\}\)$/m);
+});
+
 test("check waits for every other job, also after one of them failed", () => {
   const needs = jobs.check.match(/^ {4}needs: \[(.+)\]$/m)[1].split(", ");
   expect(needs.toSorted()).toEqual(Object.keys(jobs).filter((name) => name !== "check").toSorted());
