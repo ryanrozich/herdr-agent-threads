@@ -267,3 +267,34 @@ test("on a machine with no room for one more command the request waits, and the 
   await until(() => !v.resolving, "the pane's lookup", 2000);
   expect([v.res.kind, v.res.unsure, requests("locate").length - n, lookups()]).toEqual(["found", false, 1, []]);
 });
+
+test("a refusal of the early second request, after the first one failed, does not undo what the pane's own lookup finds", async () => {
+  const m = machine();
+  claude(m.root, 1);
+  record(m.root, PID, 1);
+  const { v, cx } = await open("m1/t1", { name: "zsh", argv: ["-zsh"], pid: PID + 5 });
+  H.hcBy = { "m1/t1": JSON.stringify({ foreground: { cwd: CWD, name: "claude", argv: ["claude"], pid: PID }, cwd: CWD }) };
+  const none = { current: () => null };
+  const again = () => askFree(none, null, Date.now() + BUSY_MS);
+  let n = 0;
+  let fail;
+  H.rpcHook = (_on, req) => {
+    if (req?.op !== "locate") return null;
+    if (++n === 1) return new Promise((_, no) => { fail = no; });
+    throw new Error("`herdr.exec`: 16 execs are running already");
+  };
+  try {
+    H.log = [];
+    v.resolve(cx);
+    await until(() => n === 1, "the first request", 2000);
+    askAgain(Date.now() + EARLY_MS);
+    await until(() => n === 2, "the second request", 2000);
+    // Refused each time but the last, which comes while the pane's own lookup runs.
+    while (n < 10) { const k = n; again(); await until(() => n > k, "the second request made again", 2000); }
+    fail(new Error("timed out after 8 s"));
+    await until(() => lookups().length > 0, "the pane's own lookup", 2000);
+    again();
+    await until(() => !v.resolving, "the end of the lookup", 3000);
+    expect([v.res.kind, v.res.id, v.res.unsure]).toEqual(["found", ID(1), false]);
+  } finally { H.rpcHook = null; windowState().locateOff?.clear(); }
+});

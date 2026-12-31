@@ -1281,7 +1281,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   // A test pane's claudeHome is not the home this computer's server reads.
   const on = at?.on ?? null;
   const rev = claudeHome && !on ? 0 : serverRev(on, "locate");
-  const send = (f, timeout) => (on ? whenFree(() => exec("sh", [`${at.dir}/core/rpc.sh`, JSON.stringify(rpcReq("locate", f))], { on, timeout })).catch((e) => { noteBusy(at, e); throw e; }) : rpcOn(null, "locate", f));
+  const send = (f, timeout) => (on ? whenFree(() => exec("sh", [`${at.dir}/core/rpc.sh`, JSON.stringify(rpcReq("locate", f))], { on, timeout })) : rpcOn(null, "locate", f));
   const r = (await askLocate(at, rev, q, send)) ?? (await findSession(lookupOn(at, claudeHome), q));
   const what = other ? cmd : claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?";
   const first = { what: "Program in pane", detail: `${what}${pid ? ` · pid ${pid}` : ""}`, ok: Boolean(other || claude) };
