@@ -3,12 +3,13 @@
 // settles. The window's other panes asked the same question once for all, and stood at "Finding…" for
 // good (onceask.js). Their 1 s timer, run here by hand, has them ask again.
 import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { slug } from "../mods/agent-threads/session.js";
+import { piFolder } from "../mods/agent-threads/harness.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { ASK_MS, LOOK_STALL_MS, askAnew, askOnce, askStep, asking, sweepAsks } from "../mods/agent-threads/onceask.js";
 
@@ -22,6 +23,7 @@ const STARTED = { code: 0, stdout: `${JSON.stringify({ address: "m1/s1", state: 
 const realNow = Date.now;
 let views = [];
 let fake = null;
+let box = null;
 afterEach(() => {
   Date.now = realNow;
   for (const v of views) { try { v.close(); } catch { /* closed already */ } }
@@ -36,7 +38,7 @@ async function waitFor(f, n = 400) {
 }
 // Machine m1 with one Claude Code session. hang(args): whether that call to m1 never answers.
 function machine(hang) {
-  const m = fakeMachine("m1");
+  const m = box = fakeMachine("m1");
   const dir = join(m.root, ".claude/projects", slug(CWD));
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(m.root, ".claude/sessions"), { recursive: true });
@@ -165,7 +167,7 @@ test("a lookup taken for lost that comes back after all changes nothing", async 
 test("while Herdr does not say what runs in the terminal, a pane that found nothing looks again by itself", async () => {
   machine(() => false);
   const get = H.hcBy["m1/t4"];
-  // The answer of a link that is down: the terminal lives, and no word of its program.
+  // The answer of a machine that does not get to its terminals: this one lives, and no word of its program.
   H.hcBy = { "m1/t4": JSON.stringify({ address: "m1/t4", state: "live", cwd: "/w/elsewhere" }) };
   const p = open();
   expect(await waitFor(() => p.v.res.kind === "none")).toBe(true);
@@ -185,6 +187,302 @@ test("with a program named that has no session, it does not look again by the ti
   p.tick(5000);
   await settle();
   expect(p.v.lookNo).toBe(no);
+});
+
+// m1's locate.sh from now on: held until the file go is there. began: there once it was started.
+function holdLocate() {
+  const { dir } = windowState().machines.get("m1").m;
+  const [held, began, go] = ["locate-held.sh", "began", "go"].map((f) => join(dir, f));
+  renameSync(join(dir, "locate.sh"), held);
+  writeFileSync(join(dir, "locate.sh"), `: > "${began}"; until [ -e "${go}" ]; do sleep 0.02; done; exec sh "${held}" "$@"\n`);
+  return { began, go };
+}
+
+test("a lookup that goes on slowly, each step within its time, is not taken for lost", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // Herdr answers about the terminal after 25 s, and the command that finds the session takes as long.
+  let answer;
+  H.hcWait = new Promise((r) => { answer = r; });
+  p.v.resolve(p.cx);
+  await settle();
+  const no = p.v.lookNo;
+  const { began, go } = holdLocate();
+  later(25000);
+  p.tick();
+  answer();
+  expect(await waitFor(() => existsSync(began))).toBe(true);
+  later(25000);
+  p.tick();
+  await settle();
+  expect([p.v.lookNo, p.v.resolving, p.v.lost ?? null]).toEqual([no, true, null]);
+  writeFileSync(go, "");
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([p.v.lookNo, p.v.res.kind]).toEqual([no, "found"]);
+});
+
+test("a server's start on a slow link, each step within its time, is not taken for lost", async () => {
+  let began = 0;
+  let up;
+  machine(() => false);
+  fake.down = 7;
+  // The terminal with the server starts after 25 s, and its hello takes another 25 s.
+  H.hcRunHook = () => { began++; return new Promise((r) => { up = () => { fake.down = 0; r(STARTED); }; }); };
+  const p = open();
+  expect(await waitFor(() => began === 1)).toBe(true);
+  later(25000);
+  p.tick();
+  const serve = H.rpcHook;
+  let said;
+  let hellos = 0;
+  H.rpcHook = (...a) => (hellos++ ? serve(...a) : new Promise((r) => { said = () => r(serve(...a)); }));
+  up();
+  expect(await waitFor(() => hellos === 1)).toBe(true);
+  later(25000);
+  p.tick();
+  await settle();
+  said();
+  expect(await waitFor(() => there(p))).toBe(true);
+  expect([began, p.v.lookNo, windowState().machines.get("m1").m.server]).toEqual([1, 1, true]);
+});
+
+test("a lookup that comes back after Retry does not take the tries Retry asked for", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  let answer;
+  let refuse;
+  H.hcWait = new Promise((r) => { answer = r; });
+  p.v.resolve(p.cx);
+  await settle();
+  // The link is gone for Retry's own lookup, and the one before it answers first.
+  H.hcWait = new Promise((_, no) => { refuse = no; });
+  H.hcWait.catch(() => {});
+  p.v.lost = { on: "m1", why: "gone", tries: 5 };
+  p.v.lostAsked = true;
+  p.v.lookAnew(p.cx);
+  await settle();
+  const calls = H.log.length;
+  answer();
+  expect(await waitFor(() => H.log.length > calls)).toBe(true);
+  await settle();
+  await settle();
+  refuse(new Error("m1 is not connected"));
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect(p.v.lost.tries).toBe(3);
+});
+
+test("the steps of an older lookup are no sign of the one that took its place", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  let answer;
+  H.hcWait = new Promise((r) => { answer = r; });
+  p.v.resolve(p.cx);
+  await settle();
+  H.hcWait = NEVER;
+  p.v.lookAnew(p.cx);
+  await settle();
+  const no = p.v.lookNo;
+  later(LOOK_STALL_MS + 1000);
+  const { log } = H;
+  const calls = log.length;
+  answer();
+  expect(await waitFor(() => log.length > calls)).toBe(true);
+  await settle();
+  p.tick();
+  expect(p.v.lookNo).toBeGreaterThan(no);
+});
+
+test("the read of a session's record is a step of a slow lookup too", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // The command finds no record, after 25 s, and the read of the record itself takes as long.
+  const record = join(box.root, ".claude/sessions", `${PID}.json`);
+  rmSync(record);
+  let reads = 0;
+  const slow = () => { reads++; later(25000); p.tick(); return JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }); };
+  H.remoteFiles = { m1: Object.defineProperty({}, record, { get: slow, enumerable: true }) };
+  const { began, go } = holdLocate();
+  p.v.resolve(p.cx);
+  const no = p.v.lookNo;
+  expect(await waitFor(() => existsSync(began))).toBe(true);
+  later(25000);
+  p.tick();
+  writeFileSync(go, "");
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([reads, p.v.lookNo, p.v.res.kind]).toEqual([1, no, "found"]);
+});
+
+test("a lookup whose commands all run out of time says so after 45 s, not after the last of them", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // From now on each command on m1 fails after Herdr's 30 s. A new pane has nothing to show meanwhile.
+  let q = null;
+  const said = [];
+  const { root } = box;
+  Object.defineProperty(box, "root", { get() {
+    if (!q || said.length >= 2) return root;
+    later(31000);
+    q.tick();
+    said.push(q.v.res.unreachable ?? false);
+    throw new Error("it took longer than 30 s");
+  } });
+  q = open();
+  expect(await waitFor(() => said.length === 2)).toBe(true);
+  expect(said).toEqual([false, true]);
+});
+
+// What Herdr answers of m1/t4 while m1 does not get to answer for its terminals, with a shell at its
+// prompt, and once the terminal has finished.
+const DOWN = JSON.stringify({ address: "m1/t4", state: "live", cwd: "/w/elsewhere" });
+const SHELL = JSON.stringify({ foreground: { name: "zsh", argv: ["zsh"], pid: PID, cwd: "/w/elsewhere" }, cwd: "/w/elsewhere" });
+const FINISHED = JSON.stringify({ address: "m1/t4", state: "finished", exit_code: 0, cwd: "/w/elsewhere" });
+async function lookNow(p, answer) {
+  H.hcBy = { "m1/t4": answer };
+  p.v.resolve(p.cx);
+  await settle();
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+}
+async function shown() {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  return { p, get: H.hcBy["m1/t4"], s: p.v.current() };
+}
+
+test("a pane with turns that looks again while m1 names no program does not say that its agent exited", async () => {
+  const { p, get, s } = await shown();
+  await lookNow(p, DOWN);
+  expect([p.v.res.kind, p.v.res.ended ?? null, p.v.current() === s]).toEqual(["found", null, true]);
+  // m1 answers again: the 5 s timer finds out, and then looks no more.
+  H.hcBy = { "m1/t4": get };
+  let no = p.v.lookNo;
+  later(40000);
+  p.tick(5000);
+  expect(p.v.lookNo).toBeGreaterThan(no);
+  await settle();
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([p.v.res.ended ?? null, p.v.current() === s]).toEqual([null, true]);
+  no = p.v.lookNo;
+  later(40000);
+  p.tick(5000);
+  expect(p.v.lookNo).toBe(no);
+});
+
+test("a pane whose agent exited while m1 named no program says so once it does, and looks no more", async () => {
+  const { p } = await shown();
+  await lookNow(p, DOWN);
+  await lookNow(p, SHELL);
+  expect(p.v.res.ended).toBe("exited");
+  const no = p.v.lookNo;
+  later(40000);
+  p.tick(5000);
+  expect(p.v.lookNo).toBe(no);
+  // It names none again: the agent has still exited.
+  const at = p.v.res.endedAt;
+  await lookNow(p, DOWN);
+  expect([p.v.res.ended, p.v.res.endedAt]).toEqual(["exited", at]);
+});
+
+test("a terminal on m1 that has finished has no program to name: its agent has exited", async () => {
+  const { p } = await shown();
+  await lookNow(p, FINISHED);
+  expect([p.v.res.ended, p.v.res.unsure]).toEqual(["exited", false]);
+});
+
+test("a new session the pane waits for is still waited for after m1 named no program", async () => {
+  const { p, get, s } = await shown();
+  const next = "00000000-0000-4000-8000-000000000031";
+  const record = join(box.root, ".claude/sessions", `${PID}.json`);
+  writeFileSync(record, JSON.stringify({ pid: PID, sessionId: next, cwd: CWD }));
+  await lookNow(p, get);
+  expect([p.v.res.pendingId, p.v.watchFor]).toEqual([next, next]);
+  // The banner that m1 can't be reached goes: it did answer.
+  p.v.lost = { on: "m1", why: "gone", tries: 3 };
+  await lookNow(p, DOWN);
+  expect([p.v.res.pendingId, p.v.watchFor, p.v.lost ?? null, p.v.current() === s]).toEqual([next, next, null, true]);
+});
+
+test("one tick of the timer looks once for a session that is waited for, also when m1 named no program", async () => {
+  const { p } = await shown();
+  p.v.res = { ...p.v.res, pendingId: "x", unsure: true };
+  let looks = 0;
+  p.v.resolve = () => { looks++; };
+  later(40000);
+  p.tick(5000);
+  expect(looks).toBe(1);
+});
+
+test("turns that came in after m1 could not be reached are shown while m1 names no program", async () => {
+  machine(() => false);
+  const serve = H.rpcHook;
+  let asked = false;
+  let give;
+  const gate = new Promise((r) => { give = r; });
+  H.rpcHook = async (on, req) => {
+    if (req?.op === "hello") return serve(on, req);
+    asked = true;
+    await gate;
+    return serve(on, req);
+  };
+  const p = open();
+  expect(await waitFor(() => p.v.current() && asked && !p.v.resolving)).toBe(true);
+  // The link drops before the first turn is in, and a lookup finds it so.
+  H.hcWait = Promise.reject(new Error("m1 is not connected"));
+  H.hcWait.catch(() => {});
+  p.v.resolve(p.cx);
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([p.v.res.kind, p.v.res.unreachable]).toEqual(["remote", true]);
+  H.hcWait = null;
+  await lookNow(p, DOWN);
+  give();
+  expect(await waitFor(() => there(p))).toBe(true);
+  expect([p.v.res.unreachable, p.v.res.unsure, p.v.res.ended ?? null]).toEqual([false, true, null]);
+});
+
+test("while m1 names no program a newer session in the same folder does not make the pane's own a guess or an exited one", async () => {
+  const { p, s } = await shown();
+  // The window still knows that Claude Code is in the terminal, so the folder's newest is a guess.
+  Object.assign(H.state.panes[0], { app: "claude-code", cwd: CWD });
+  const dir = join(box.root, ".claude/projects", slug(CWD));
+  await lookNow(p, JSON.stringify({ address: "m1/t4", state: "live", cwd: CWD }));
+  expect([p.v.res.guess, p.v.res.ended ?? null, p.v.current() === s]).toEqual([false, null, true]);
+  copyFileSync(fixture("--only", "3"), join(dir, "00000000-0000-4000-8000-000000000030.jsonl"));
+  await lookNow(p, JSON.stringify({ address: "m1/t4", state: "live", cwd: CWD }));
+  expect([p.v.res.guess, p.v.res.ended ?? null, p.v.current() === s]).toEqual([false, null, true]);
+});
+
+test("while m1 names no program a Pi pane does not go to a newer session of its folder", async () => {
+  machine(() => false);
+  const dir = piFolder(join(box.root, ".pi/agent/sessions"), CWD);
+  mkdirSync(dir, { recursive: true });
+  const [mine, newer] = [["10", "31"], ["11", "32"]].map(([h, n]) => {
+    const [id, at] = [`00000000-0000-7000-8000-0000000000${n}`, `2026-11-30T${h}:00:00.000Z`];
+    const file = join(dir, `${at.replace(/[:.]/g, "-")}_${id}.jsonl`);
+    const user = { type: "message", id: "00000001", parentId: null, timestamp: at, message: { role: "user", content: [{ type: "text", text: "Add the filter" }], timestamp: Date.parse(at) } };
+    return { file, text: `${[{ type: "session", version: 3, id, timestamp: at, cwd: CWD }, user].map((l) => JSON.stringify(l)).join("\n")}\n` };
+  });
+  writeFileSync(mine.file, mine.text);
+  Object.assign(H.state.panes[0], { app: "pi", program: { key: "pi", name: "Pi" } });
+  H.hcBy = { "m1/t4": JSON.stringify({ foreground: { name: "pi", argv: ["pi"], pid: PID, cwd: CWD }, cwd: CWD }) };
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  const s = p.v.current();
+  expect(s.file).toBe(mine.file);
+  writeFileSync(newer.file, newer.text);
+  await lookNow(p, JSON.stringify({ address: "m1/t4", state: "live", cwd: CWD }));
+  expect([p.v.sessions.length, p.v.current() === s]).toEqual([1, true]);
+});
+
+test("while m1 names no program an agent the window knows by name does not take the pane's turns for one it cannot read", async () => {
+  const { p, s } = await shown();
+  H.state.panes[0].program = { key: "codex", name: "Codex", agent: true };
+  await lookNow(p, DOWN);
+  expect([p.v.res.kind, p.v.current() === s]).toEqual(["found", true]);
 });
 
 test("Retry looks again at once while the last lookup hangs", async () => {
