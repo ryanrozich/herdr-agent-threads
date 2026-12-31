@@ -222,7 +222,8 @@ export function* thinkPieces(text, end = text.length) {
     const lead = para < 0 ? rest.slice(0, rest.length - inner.length).slice(0, 3) : rest.slice(0, rest.length - inner.length);
     if (para < 0) para = out.length;
     put(`${lead}${addr ? "\\" : ""}${inner}`);
-    if (alone) flush();
+    // The line under a heading's text ends its paragraph too.
+    if (alone || (indentOf(rest) < 4 && /^=+\s*$/.test(inner))) flush();
   }
   if (fence) mark(fence.mark);
   if (out.length) yield take(0);

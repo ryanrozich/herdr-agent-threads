@@ -116,6 +116,7 @@ test("tags, line breaks and code stay as written in tables, list items and quote
     // A line that leaves out the marks and indent around it is still of the paragraph.
     ["- one\ntwo <b>", "- one  \n      two \\<b>  "],
     ["> says\n    ```js\nafter <b>\n\n## More", "> says  \n>     ```js  \n>     after \\<b>  \n\n## More  "],
+    ["> Title\n> ===\nafter <b>", "> Title  \n> ===  \nafter \\<b>  "],
     // A tab after a bullet, and a bullet with nothing after it.
     ["-\tOne\n\n\tUse <b>\n\ttwo", "-   One  \n\n    Use \\<b>  \n    two  "],
     ["-\n[TODO]: later", "-\n\\[TODO]: later  "],
@@ -139,6 +140,8 @@ test("a long code block in a list item goes on as code in the next piece, and an
   for (const text of [`- item\n${"and a line of it\n".repeat(4000)}`, `- ${"word ".repeat(10000)}`, "\n".repeat(30000)]) {
     for (const p of thinkPieces(text)) expect(p.length).toBeLessThan(17000);
   }
+  // A table's head is never left alone at a piece's end.
+  expect([...thinkPieces(`${"x".repeat(2480)}\n\n| A | B |\n|---|---|\n| 1 | 2 |`)].length).toBe(1);
   const faces = `x${"\u{1F600}".repeat(20000)}`;
   expect(thinkCut(faces, 24000)).toBe(23999);
   for (const p of thinkPieces(faces)) expect(p.isWellFormed()).toBe(true);
