@@ -249,7 +249,7 @@ const TURN_KEYED = Object.freeze([
 // screen until then are moved by shiftRows) or the pins, or checked against what they were
 // made from (a signature, a version), or only read by the debug report, or a hover's.
 const TURN_KEYED_RESET = Object.freeze([
-  "capKey", "viewEndKey", "anchor", "rowsKey", "rowBuild", "rowJob", "win", "pinKeys", "pinTurns", "pinMemo", "pinMemoKey",
+  "capKey", "viewEndKey", "anchor", "rowsKey", "rowBuild", "rowJob", "behindKey", "win", "pinKeys", "pinTurns", "pinMemo", "pinMemoKey",
   "baseRows", "baseIndex", "baseSizes", "rowsMemo", "slotsMemo", "indexedRows", "fitKey", "capSpan", "capLaid", "countsKey", "countsMemo",
   "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "probeSolo", "probing", "measDrops", "dayOf", "keptBases", "cachedH",
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
@@ -5167,6 +5167,9 @@ export default class Threads extends View {
     // and their index apart: a splice from there found the turn in no row, and the card never drew.
     // The build of every row can take several draws, so the ones on screen are put right first.
     if (this.splicing) { this.mendSplice(); this.splicing = false; this.rowsKey = null; }
+    // Done this draw, and behind already: the next draw goes on (render). Only while nothing more
+    // came: a key or a read before that draw is to get the rows of now.
+    if (!job && this.behind != null && this.behind === this.renders && this.behindKey === key && this.rowsKey != null && this.baseRows?.length) return;
     if (!job && other != null && this.spliceRows(status, key, rest, other)) return;
     if (job) {
       job.key = key;
@@ -5235,6 +5238,9 @@ export default class Threads extends View {
         // the build began (textInView).
         job.sizes = this.baseSizes.slice(0, f.row);
       }
+      // What the rows are built from. The slice can wait a draw to size them, and what comes
+      // meanwhile is not in them: the build is recorded as of then, so the next one brings it.
+      job.of = { key, vers: this.sessions.map((x) => x.version), lens: this.sessions.map((x) => x.turns.length), open: firstOpen(this.sessions.at(-1)?.turns ?? []) };
       out = this.buildRows(status, job.from, until);
       if (job.from?.before && job.from.dayRow != null && !this.buildInfo.resume) job.sizes[job.from.dayRow] = this.height(out[job.from.dayRow]);
       // The trim's note, kept with new counts (buildRows): sized again, and no longer the same
@@ -5269,9 +5275,11 @@ export default class Threads extends View {
     const res = this.buildInfo.resume;
     if (res) {
       job.from = { ...res, rows: out, railRows: this.buildRail, own: true };
-      job.vers = this.sessions.map((x) => x.version);
-      job.lens = this.sessions.map((x) => x.turns.length);
-      job.open = firstOpen(this.sessions.at(-1)?.turns ?? []);
+      job.vers = job.of.vers;
+      job.lens = job.of.lens;
+      job.open = job.of.open;
+      // Not the key of now: the next slice then asks whether it can go on (jobGoesOn).
+      job.key = job.of.key;
       this.buildsLeft = (this.buildsLeft ?? 0) + 1;
       if (!this.baseRows) { this.baseRows = []; this.baseSizes = []; this.baseIndex = new Map(); this.probeList(); this.fitKey = null; }
       return;
@@ -5299,14 +5307,17 @@ export default class Threads extends View {
     this.baseIndex = job.index;
     this.staleRows = job.stale;
     this.probeList();
-    this.rowBuild = { rest, sessions: this.sessions.slice(), lens: this.sessions.map((x) => x.turns.length), vers: this.sessions.map((x) => x.version), open: firstOpen(this.sessions.at(-1)?.turns ?? []), multi: this.buildInfo.multi, marks: this.buildInfo.marks,
+    this.rowBuild = { rest, sessions: this.sessions.slice(), lens: job.of.lens, vers: job.of.vers, open: job.of.open, multi: this.buildInfo.multi, marks: this.buildInfo.marks,
       other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0, loaded: this.sessions.every((x) => x.loaded) };
-    this.rowsKey = key;
+    this.rowsKey = job.of.key;
+    this.behind = job.of.key !== key ? this.renders : null;
+    this.behindKey = key;
     this.fitKey = null;
     // The selection is on a turn the list no longer shows: agent turns were hidden, or a
     // hidden agent turn that showed while it was live has finished.
     if (this.reselect || this.selHidden()) this.reselectVisible();
-    this.latestAfterBuild();
+    // Behind: the newest turn can be one that the next build brings.
+    if (this.behind == null) this.latestAfterBuild();
     // The change is noted last: a draw Herdr stopped in the note leaves the rows recorded and
     // the steps above done, and the window's memos, finding no note, count afresh. Noted before
     // the record, a stop there left the rows under no key, and the next build was of every row.
@@ -8725,6 +8736,8 @@ export default class Threads extends View {
     this.latestDue = null;
     if (!this.follow || this.sel !== due.sel) return;
     const keys = this.turnKeys(this.baseRows);
+    // A search's rows, without the turn followed: the search selects its own match (landFind).
+    if (this.filterText() && !keys.includes(due.sel)) return;
     if (keys.length) { this.sel = keys[keys.length - 1]; this.toBottom = true; }
     if (this.selAuto === due.sel) this.selAuto = this.sel;
   }
@@ -11100,7 +11113,7 @@ export default class Threads extends View {
     this.syncOutEditors(cx);
     // Rows left with their old shape (SHAPE_MS): the next frame goes on with them.
     // A rows build left for later slices (buildStep): the next frame goes on with it.
-    if (this.rowJob && !this.buildNext) {
+    if ((this.rowJob || this.behind === this.renders) && !this.buildNext) {
       this.buildNext = true;
       this.after(cx, 0, (cx) => { this.buildNext = false; cx.notify(); });
     }
