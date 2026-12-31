@@ -4,19 +4,20 @@
 // the session's end is read, one placeholder stands for them, and where they can't come there is
 // neither. The server is the real one, in this process (test/endwin-harness.js). Made-up sessions
 // only.
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as budget from "../mods/agent-threads/budget.js";
 import { apartOf } from "../mods/agent-threads/core/held.js";
-import { apply, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
+import { apply, fmtCount, fmtTokens, newSession, rewindTail, sessionStats, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { WIN_KEEP, totalsOf } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { capabilities, fromWire, parseSeq } from "../mods/agent-threads/server/protocol.js";
 import { STATUS_LOADING, statusGroups, statusWidth } from "../mods/agent-threads/ui.js";
 import { claudeOn, cleanup, endServer, ends, heldRead, ID, idle, older, pageUntil, paneOn, place, promptLine, waitFor } from "./endwin-harness.js";
-import { fakeMachine, fixture, frame, H, pane, setup, theme } from "./render-harness.js";
+import { fakeMachine, fixture, frame, H, makeCx, pane, settle, setup, theme, Threads, unsliced } from "./render-harness.js";
 
 setup();
 afterEach(cleanup);
@@ -381,3 +382,283 @@ test("the server's sums are those of the turns before the page, for a page from 
   } finally { srv.close(); }
   expect(capabilities().turns.rev).toBe(5);
 }, 30000);
+
+// ---- the header's tooltip ----
+const tokensOf = (turns) => { const { input, output, cacheRead: r, cacheWrite: w } = turnSums(turns); return [`${fmtTokens(input + w + output)} tokens`, `(read ${fmtCount(r)} · written ${fmtCount(w)} · new input ${fmtCount(input)})`]; };
+const inTip = (v, turns) => { const tip = v.bindingTip(); for (const x of tokensOf(turns)) expect(tip).toContain(x); expect(tip).not.toContain("newest"); };
+
+test("the header's tooltip gives the tokens and the cache of the whole session, held in part or not", async () => {
+  const m = fakeMachine("m1");
+  const file = claudeOn(m, fileOf(130));
+  endServer("m1");
+  const { v, cx } = await paneOn("m1/t4");
+  const s = v.current();
+  expect(budget.droppedOf(s)).toBe(80);
+  inTip(v, await allTurns(file));
+  expect(await pageUntil(v, cx, () => s.turns.length === 130, () => place(v, "0:1", "0:1"))).toBe(true);
+  inTip(v, await allTurns(file));
+  // The memory budget lets some go of a session the pane read by itself.
+  const own = made(60);
+  const { v: p } = await pane(fixture("--only", "1"));
+  p.sessions = [own];
+  cut(own, 20);
+  expect(budget.droppedOf(own)).toBeGreaterThan(20);
+  inTip(p, made(60).turns);
+}, 60000);
+
+test("while the session is read the tooltip says so in place of a figure, and where the sums can't come it has neither", async () => {
+  const { v } = await pane(fixture("--only", "1"));
+  const s = made(30);
+  v.sessions = [s];
+  v.sel = null;
+  const none = () => { const tip = v.bindingTip(); expect(tip).not.toMatch(/tokens|cache/); return tip; };
+  // Not read to its end yet, by the pane itself.
+  s.loaded = false;
+  expect(none()).toContain(STATUS_LOADING);
+  for (const k of ["error", "missing"]) {
+    s[k] = "made up";
+    expect(none()).not.toContain(STATUS_LOADING);
+    s[k] = null;
+  }
+  // The selected turn's own cache is of that turn, and stays.
+  v.sel = "0:3";
+  expect(v.bindingTip()).toMatch(/Loading totals… · turn #3: cache /);
+  v.sel = null;
+  s.loaded = true;
+  inTip(v, made(30).turns);
+  // Its end alone.
+  s.endTail = { size: 1 };
+  expect(none()).toContain(STATUS_LOADING);
+  delete s.endTail;
+  // Turns before it that nobody summed.
+  budget.openTail(s, 100);
+  expect(none()).not.toContain(STATUS_LOADING);
+  expect(none()).toMatch(/^Reading \S+ · session /);
+  // An agent that records no tokens, as Cursor.
+  const bare = Object.assign(newSession("made-up-bare", "/made/up/bare.jsonl"), { loaded: true });
+  for (const e of [{ k: "p", o: "human", t: "prompt" }, { k: "u", id: "c1", n: "Read" }, { k: "t", t: "reply" }]) apply(bare, { ...e, ts: new Date(T0).toISOString() });
+  v.sessions = [bare];
+  expect(none()).not.toContain(STATUS_LOADING);
+});
+
+test("a session read again is summed on the way, a little in each draw, so the first draw after it has little left", async () => {
+  const { v } = await pane(fixture("--only", "1"));
+  const s = made(900);
+  s.loaded = false;
+  v.sessions = [s];
+  v.sel = null;
+  let read = 0;
+  for (const t of s.turns) { const x = t.tools; Object.defineProperty(t, "tools", { configurable: true, get() { read++; return x; } }); }
+  // A clock that goes on 2 ms each time it is asked: no draw may sum it all.
+  const real = performance.now;
+  let clock = real.call(performance);
+  performance.now = () => (clock += 2);
+  try {
+    v.bindingTip();
+    expect(read).toBeGreaterThan(0);
+    expect(read).toBeLessThan(900);
+    for (let i = 0; i < 20; i++) v.bindingTip();
+  } finally { performance.now = real; }
+  s.loaded = true;
+  s.version += 1;
+  read = 0;
+  inTip(v, made(900).turns);
+  expect(read).toBeLessThan(5);
+});
+
+// ---- a file the pane reads by itself, read again (no session server) ----
+// About 10 MB for 100 turns, so a read takes a call of 2 MiB and more after it.
+const FAT = { fat: 100000 };
+// What the line and the tooltip say at each call to the reader and at each pause of the read, and
+// once more at its end.
+async function said(v, cx, change) {
+  const out = [];
+  const say = () => out.push({ from: v.current().offset, turns: v.current().turns.length, line: lineIn(v, cx), tip: v.bindingTip() });
+  H.extractHook = async () => { say(); return null; };
+  cx.sleepHook = async () => { say(); await new Promise((r) => setTimeout(r, 0)); };
+  try { change(); v.read(cx); await waitFor(() => !v.reading, 30000); } finally { H.extractHook = null; cx.sleepHook = null; }
+  say();
+  return out;
+}
+const inFull = async (v, file, x) => { expect(x.line).toEqual(wholeLine(await allTurns(file))); inTip(v, await allTurns(file)); };
+
+for (const [what, change] of [
+  ["replaced by another one", (file) => writeFileSync(file, lines(1, 100, { ...FAT, id: "00000000-0000-4000-8000-0000000000bb" }).replaceAll('"uuid":"', '"uuid":"b'))],
+  ["much longer at once", (file) => appendFileSync(file, lines(61, 160, FAT))],
+]) test(`a file the pane reads by itself, ${what}: no figure of the part read so far, and the whole ones at its end`, async () => {
+  const file = fileOf(60, FAT);
+  const { v, cx } = await pane(file);
+  await settle(v);
+  await inFull(v, file, { line: lineIn(v, cx) });
+  const before = { line: lineIn(v, cx), tip: v.bindingTip() };
+  const seen = await said(v, cx, () => change(file));
+  // The first call finds the change: until then the old file's figures stand.
+  const from = seen.findIndex((x) => x.line[0] !== before.line[0]);
+  expect(from).toBeGreaterThan(0);
+  for (const x of seen.slice(0, from)) expect(x).toMatchObject(before);
+  const part = seen.slice(from, -1);
+  expect(part.filter((x) => x.turns > 0).length).toBeGreaterThan(1);
+  for (const x of part) {
+    expect(x.line).toEqual([STATUS_LOADING]);
+    expect(x.tip).toContain(STATUS_LOADING);
+    expect(x.tip).not.toContain(" tokens");
+  }
+  expect(v.current().turns.length).toBeGreaterThanOrEqual(100);
+  await inFull(v, file, seen.at(-1));
+}, 60000);
+
+test("with the status line off, the tooltip sums a session on the way while it is read again", async () => {
+  const { v } = await pane(fixture("--only", "1"));
+  const s = made(900);
+  s.behind = true;
+  v.sessions = [s];
+  v.sel = null;
+  v.prefs = { ...v.prefs, statusLine: false };
+  let read = 0;
+  for (const t of s.turns) { const x = t.tools; Object.defineProperty(t, "tools", { configurable: true, get() { read++; return x; } }); }
+  expect(v.bindingTip()).toContain(STATUS_LOADING);
+  for (let i = 0; i < 20; i++) v.bindingTip();
+  expect(read).toBeGreaterThan(0);
+  s.behind = false;
+  s.version += 1;
+  read = 0;
+  inTip(v, made(900).turns);
+  expect(read).toBeLessThan(5);
+});
+
+test("a read of the rest that fails leaves no figure and no placeholder, and the figures are back once it is read", async () => {
+  const file = fileOf(60, FAT);
+  const { v, cx } = await pane(file);
+  await settle(v);
+  const size = v.current().offset;
+  appendFileSync(file, lines(61, 160, FAT));
+  H.extractHook = async (args) => (Number(args[2]) > size ? { code: 1, stdout: "", stderr: "made up" } : null);
+  v.read(cx);
+  await waitFor(() => !v.reading, 30000);
+  H.extractHook = null;
+  expect(v.current().error).toContain("made up");
+  expect(v.current().turns.length).toBeGreaterThan(60);
+  expect(lineIn(v, cx)).toEqual([]);
+  expect(v.bindingTip()).not.toMatch(/Loading totals| tokens/);
+  v.read(cx);
+  await waitFor(() => !v.reading, 30000);
+  await inFull(v, file, { line: lineIn(v, cx) });
+}, 60000);
+
+test("a few new turns, and a last line still being written, never put the placeholder there", async () => {
+  const file = fileOf(60, FAT);
+  const { v, cx } = await pane(file);
+  await settle(v);
+  const more = lines(61, 62);
+  const seen = await said(v, cx, () => appendFileSync(file, `${more}${more.slice(0, 40)}`));
+  for (const x of seen) expect(x.line).not.toContain(STATUS_LOADING);
+  expect(seen.at(-1)).toMatchObject({ turns: 62, line: wholeLine(v.current().turns) });
+}, 60000);
+
+test("a file that goes missing in the middle of the read has no figure and no placeholder until it is back", async () => {
+  const file = fileOf(60, FAT);
+  const { v, cx } = await pane(file);
+  await settle(v);
+  const size = v.current().offset;
+  appendFileSync(file, lines(61, 160, FAT));
+  H.extractHook = async (args) => { if (Number(args[2]) > size) { H.extractHook = null; renameSync(file, `${file}.gone`); } return null; };
+  v.read(cx);
+  await waitFor(() => !v.reading, 30000);
+  expect(v.current().missing).toBe(true);
+  expect(lineIn(v, cx)).toEqual([]);
+  expect(v.bindingTip()).not.toMatch(/Loading totals| tokens/);
+  renameSync(`${file}.gone`, file);
+  v.read(cx);
+  await waitFor(() => !v.reading, 30000);
+  await inFull(v, file, { line: lineIn(v, cx) });
+}, 60000);
+
+test("a last line of over 2 MiB still being written puts the placeholder there in no read of it", async () => {
+  const file = fileOf(5);
+  const { v, cx } = await pane(file);
+  await settle(v);
+  appendFileSync(file, lines(6, 6, { fat: 3e6 }).slice(0, 2.6e6));
+  await said(v, cx, () => {});
+  v.current().behind = false;
+  // Nothing new came since: every read from here on finds no whole line.
+  const marks = [];
+  let behind = false;
+  Object.defineProperty(v.current(), "behind", { configurable: true, enumerable: true, get: () => behind, set: (x) => { marks.push(x); behind = x; } });
+  await said(v, cx, () => {});
+  expect(marks).not.toContain(true);
+}, 60000);
+
+// Two panes on one session: one reads it, and closes at a given moment of the read.
+function second(file) {
+  H.state = { terminals: [{ address: "t4", status: "idle", name: "claude" }], panes: [{ pane: "p1", tab: "A", terminal: "t4", program: { key: "claude", name: "Claude Code" } }, { pane: "p2", tab: "A", terminal: null, mod: "agent-threads" }], props: { terminal: "t4", transcript: file }, shared: H.state?.shared ?? {} };
+  const v = unsliced(new Threads());
+  const cx = makeCx();
+  v.init(H.state.props, cx);
+  return { v, cx };
+}
+for (const [what, late] of [["after the last call", false], ["in the middle, the other one opened during the read", true]]) {
+  test(`the pane that reads a much longer file closes ${what}: the other one reads on, and its figures come`, async () => {
+    const file = fileOf(60, FAT);
+    const a = second(file);
+    await settle(a.v);
+    let b = late ? null : second(file);
+    if (b) await settle(b.v);
+    const s = a.v.current();
+    let open;
+    const gate = new Promise((r) => { open = r; });
+    let held = false;
+    let calls = 0;
+    if (late) H.extractHook = async () => { if (++calls === 3) { held = true; await gate; } return null; };
+    else a.cx.sleepHook = async () => { if (s.behind && s.offset >= s.size && !s.partial) { held = true; await gate; } else await new Promise((r) => setTimeout(r, 0)); };
+    appendFileSync(file, lines(61, 160, FAT));
+    a.v.read(a.cx);
+    b?.v.read(b.cx);
+    await waitFor(() => held, 20000);
+    if (late) { b = second(file); await waitFor(() => b.v.current() === s, 5000); }
+    expect(b.v.current()).toBe(s);
+    expect(lineIn(b.v)).toEqual([STATUS_LOADING]);
+    a.v.close();
+    H.extractHook = null;
+    for (let i = 0; i < 200 && (s.behind || b.v.reading); i++) {
+      for (const x of b.cx.everies) if (x.ms === 1000) x.fn(b.cx);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    open();
+    await inFull(b.v, file, { line: lineIn(b.v) });
+    b.v.close();
+  }, 60000);
+}
+
+test("an OpenCode session of many new turns at once: its sizes count turns, and no figure of a part shows", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "threads-status-oc-")), "opencode.db");
+  const sid = "ses_000000000000000000000001";
+  const db = new Database(path);
+  db.run("create table session (id text primary key, parent_id text, directory text, title text, time_created integer, time_updated integer, time_archived integer)");
+  db.run("create table message (id text primary key, session_id text, time_created integer, data text)");
+  db.run("create table part (id text primary key, message_id text, session_id text, data text)");
+  db.run("insert into session values (?, null, '/w/shop', 'Made up', 1000, 9000, null)", [sid]);
+  const put = (id, ms, text, data) => {
+    db.run("insert into message values (?, ?, ?, ?)", [id, sid, ms, JSON.stringify({ time: { created: ms, completed: ms + 1000 }, ...data })]);
+    db.run("insert into part values (?, ?, ?, ?)", [`p${id}`, id, sid, JSON.stringify({ type: "text", text })]);
+  };
+  const turns = (from, to) => {
+    for (let k = from; k <= to; k++) {
+      const n = String(k).padStart(5, "0");
+      put(`a${n}`, T0 + k * 10000, `prompt ${k}`, { role: "user" });
+      put(`b${n}`, T0 + k * 10000 + 2000, `reply ${k}`, { role: "assistant", parentID: `a${n}`, modelID: "stub", finish: "stop", tokens: { input: 100, output: 10, reasoning: 0, cache: { read: 900, write: 0 } } });
+    }
+  };
+  turns(1, 5);
+  const { v, cx } = second(`${path}#${sid}`);
+  await settle(v);
+  expect(lineIn(v)[0]).toBe("5 turns");
+  const seen = await said(v, cx, () => turns(6, 105));
+  expect(new Set(seen.map((x) => x.line[0]))).toEqual(new Set([STATUS_LOADING, "105 turns"]));
+  // A few more, and then none, never put it there.
+  for (const to of [108, 108]) {
+    const few = await said(v, cx, () => turns(v.current().turns.length + 1, to));
+    expect(few.map((x) => x.line[0])).not.toContain(STATUS_LOADING);
+  }
+  db.close();
+  v.close();
+}, 60000);
