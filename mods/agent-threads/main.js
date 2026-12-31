@@ -246,7 +246,7 @@ const TURN_KEYED = Object.freeze([
 // screen until then are moved by shiftRows) or the pins, or checked against what they were
 // made from (a signature, a version), or only read by the debug report, or a hover's.
 const TURN_KEYED_RESET = Object.freeze([
-  "capKey", "viewEndKey", "anchor", "rowsKey", "rowBuild", "rowJob", "win", "pinKeys", "pinTurns", "pinMemo", "pinMemoKey",
+  "capKey", "viewEndKey", "anchor", "rowsKey", "rowBuild", "rowJob", "behindKey", "win", "pinKeys", "pinTurns", "pinMemo", "pinMemoKey",
   "baseRows", "baseIndex", "baseSizes", "rowsMemo", "slotsMemo", "indexedRows", "fitKey", "capSpan", "capLaid", "countsKey", "countsMemo",
   "ledgerMemo", "selIdMemo", "selSent", "probeWalk", "probeTries", "probeSolo", "probing", "measDrops", "dayOf", "keptBases", "cachedH",
   "tlModel", "tlJob", "tlKeep", "tlHatch", "fillMemo", "bubbleMemo", "mdMemo", "tableMemo", "outEds",
@@ -5160,8 +5160,9 @@ export default class Threads extends View {
     // and their index apart: a splice from there found the turn in no row, and the card never drew.
     // The build of every row can take several draws, so the ones on screen are put right first.
     if (this.splicing) { this.mendSplice(); this.splicing = false; this.rowsKey = null; }
-    // Done this draw, and behind already: the next draw goes on (render).
-    if (!job && this.behind != null && this.behind === this.renders && this.baseRows?.length) return;
+    // Done this draw, and behind already: the next draw goes on (render). Only while nothing more
+    // came: a key or a read before that draw is to get the rows of now.
+    if (!job && this.behind != null && this.behind === this.renders && this.behindKey === key && this.rowsKey != null && this.baseRows?.length) return;
     if (!job && other != null && this.spliceRows(status, key, rest, other)) return;
     if (job) {
       job.key = key;
@@ -5270,6 +5271,8 @@ export default class Threads extends View {
       job.vers = job.of.vers;
       job.lens = job.of.lens;
       job.open = job.of.open;
+      // Not the key of now: the next slice then asks whether it can go on (jobGoesOn).
+      job.key = job.of.key;
       this.buildsLeft = (this.buildsLeft ?? 0) + 1;
       if (!this.baseRows) { this.baseRows = []; this.baseSizes = []; this.baseIndex = new Map(); this.probeList(); this.fitKey = null; }
       return;
@@ -5301,6 +5304,7 @@ export default class Threads extends View {
       other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0, loaded: this.sessions.every((x) => x.loaded) };
     this.rowsKey = job.of.key;
     this.behind = job.of.key !== key ? this.renders : null;
+    this.behindKey = key;
     this.fitKey = null;
     // The selection is on a turn the list no longer shows: agent turns were hidden, or a
     // hidden agent turn that showed while it was live has finished.

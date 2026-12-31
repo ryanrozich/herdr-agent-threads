@@ -4,8 +4,8 @@
 // the words, and as running. Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
-import { draw, fakeMachine, pane, setup } from "./render-harness.js";
-import { claudeOn, cleanup, endServer, idle, paneOn, place, replyLine, session, sleep, waitFor } from "./endwin-harness.js";
+import { draw, fakeMachine, keyEv, pane, setup } from "./render-harness.js";
+import { claudeOn, cleanup, endServer, idle, paneOn, place, promptLine, replyLine, session, sleep, waitFor } from "./endwin-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { reply } from "../mods/agent-threads/core/turns.js";
 
@@ -15,7 +15,7 @@ afterEach(cleanup);
 const part = (n, id, text, stop) => { const o = JSON.parse(replyLine(n, text)); o.message.id = id; o.message.stop_reason = stop; return `${JSON.stringify(o)}\n`; };
 const look = (v, cx) => { draw(v, cx); v.rows(); };
 
-// A Chat on 120 turns, the newest still open, with a build of every row that waits to size them.
+// A Chat on 119 turns, the newest still open, with a build of every row that waits to size them.
 async function waiting(local) {
   const src = session(119);
   const file = local ? src : claudeOn(fakeMachine("m1"), src);
@@ -80,3 +80,18 @@ for (const local of [false, true]) {
     expect(got).toEqual(newest(v, s));
   });
 }
+
+// Between two draws a key, a click or a read asks for the rows too, and is to get those of now.
+test("the End key goes to a turn that came right after a build that ended behind", async () => {
+  const { v, cx, s, add } = await waiting(true);
+  await add(part(119, "msg_last", "the last words", "end_turn"));
+  cx.flush(0);
+  v.buildMax = () => 1000;
+  draw(v, cx);
+  // The build is behind, and the draw that goes on has not come yet.
+  expect(v.rowBuild.vers[0]).toBeLessThan(s.version);
+  await add(`${promptLine(120, "prompt 120")}\n${replyLine(120, "reply 120")}\n`);
+  v.key(keyEv("end"), cx);
+  expect(v.rows().filter((r) => r.kind === "turn").at(-1).key).toBe("0:120");
+  expect(v.sel).toBe("0:120");
+});
