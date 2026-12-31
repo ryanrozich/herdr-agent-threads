@@ -1840,13 +1840,15 @@ test("timeline seeded fuzz: 320 made-up sessions, the empty and the one-turn one
 // ---- turns that change by more than the last one, in a long session ----
 // Finished turns whose steps count each look at them, so a draw's work can be told.
 const looks = { n: 0 };
-const counted = (n, from = 0) => doneTurns(n).slice(from).map((h) => {
+const counting = (heads) => heads.map((h) => {
   const steps = h.steps;
   return Object.defineProperty({ ...h }, "steps", { enumerable: true, configurable: true, get() { looks.n += steps.length; return steps; } });
 });
+const counted = (n, from = 0) => counting(doneTurns(n).slice(from));
 // The looks at steps in one draw with a clock that ends its build soon: a few passes over
-// TL_BUILD_BARS rows. All 12,000 rows of 3,000 turns placed in one draw take many times that.
-const MOST = 12 * TL.TL_BUILD_BARS;
+// TL_BUILD_BARS rows (4,100 at most). All 12,000 rows of 3,000 turns placed in one draw take about
+// twice this limit.
+const MOST = 6 * TL.TL_BUILD_BARS;
 function draw3000(s, heads, c, cw = CW) {
   looks.n = 0;
   const d = drawn(s, heads, c, cw);
@@ -1875,15 +1877,16 @@ test("timeline in a long session: ten new turns in a row, rows sent again and an
   expect([s.J, s.M.heads === heads, s.M.geo.turns.length, ends > 0]).toEqual([null, true, 3010, true]);
   sameStrip(s.M, whole(heads));
   // Every row again as new objects (the server's rows asked for a second time).
-  const again = heads.map((h) => ({ ...h }));
+  const again = counting(heads);
   const kept = s.M;
   s = draw3000(s, again, c);
-  expect([s.M === kept, s.J?.heads === again]).toEqual([true, true]);
+  expect([s.M === kept, s.J?.heads === again, s.n > 0]).toEqual([true, true, true]);
+  most = Math.max(most, s.n);
   for (let j = 0; j < 500 && s.J; j++) { s = draw3000(s, again, c); most = Math.max(most, s.n); }
   expect(s.M.heads === again).toBe(true);
   // Another width: the strip at its own until the build ends.
   s = draw3000(s, again, c, 1143);
-  expect([s.M.cw, s.J?.cw]).toEqual([CW, 1143]);
+  expect([s.M.cw, s.J?.cw, s.n > 0]).toEqual([CW, 1143, true]);
   most = Math.max(most, s.n);
   for (let j = 0; j < 500 && s.J; j++) { s = draw3000(s, again, c, 1143); most = Math.max(most, s.n); }
   expect([s.J, s.M.cw]).toEqual([null, 1143]);
