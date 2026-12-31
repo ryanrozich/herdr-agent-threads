@@ -1,10 +1,13 @@
 // CI runs the tests in parts, a job each, and the merge queue goes by the job `check` alone
 // (.github/workflows/ci.yml, .mergify.yml). These hold what makes that safe: every part runs, and
 // `check` waits for every other job and is red unless each of them is green.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const read = (p) => readFileSync(join(import.meta.dir, "..", p), "utf8");
 const ci = read(".github/workflows/ci.yml");
