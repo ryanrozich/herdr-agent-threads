@@ -123,7 +123,8 @@ const ms = (ts) => {
   return Number.isFinite(n) ? n : null;
 };
 
-// How many calls wait for a result at most: past it the waiting list starts again.
+// How many calls wait for a result at most: past it the oldest goes. (Antigravity's stay on the list
+// once they have one, so it fills in a long session.)
 const CALLS_KEEP = 5000;
 
 // A tag's attribute value, or null: attr('<hc from="t7 review">', "from") is "t7 review".
@@ -425,6 +426,8 @@ function newTurn(s, e) {
 // input summary or a time keeps a record per call (info, beside ids): in, the input in up to
 // 120 characters; at, when the call was made; rt, when its result was written; f, whether it
 // failed (null when the result does not say). A result ("x") fills rt and f by the call's id.
+// done: it ended, at no time the session has (OpenCode and Antigravity, whose calls keep a record
+// with no time too, since their result can still say they failed).
 export const STEP_TEXT = 3400;
 export const STEP_CALLS = 200;
 export const STEP_MAX = 300;
@@ -566,14 +569,20 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
     if (g.ids) g.ids.push(ok ? id : null);
     const input = typeof e?.in === "string" && e.in ? e.in.slice(0, 120) : null;
     const at = ms(e?.ts);
-    if ((input || at != null) && !g.info) g.info = g.calls.slice(0, -1).map(() => null);
+    // With no time either, where its result can still say that it ended and failed: OpenCode's
+    // calls carry a status (st), Antigravity's their result's name (r).
+    const keep = input || at != null || (ok && (typeof e?.r === "string" || e?.st !== undefined));
+    if (keep && !g.info) g.info = g.calls.slice(0, -1).map(() => null);
     if (g.info) {
-      const info = input || at != null ? { in: input, at, rt: null, f: null } : null;
+      const info = keep ? { in: input, at, rt: null, f: null } : null;
       g.info.push(info);
       if (info && ok) {
         s.calls ??= new Map();
-        if (s.calls.size >= CALLS_KEEP) s.calls.clear();
-        s.calls.set(id, { info, turn: owner, runs: runs(name) });
+        // r: the name the call's result comes under, where that is not the call's id (Antigravity).
+        const under = typeof e.r === "string" ? e.r : id;
+        s.calls.delete(under); // set again, it is the newest
+        if (s.calls.size >= CALLS_KEEP) s.calls.delete(s.calls.keys().next().value);
+        s.calls.set(under, { info, turn: owner, runs: runs(name) });
       }
     }
   }
@@ -1000,8 +1009,17 @@ function applyOne(s, e) {
       // A call's result: when it was written and whether it failed. Only its own turn changes.
       const c = typeof e.id === "string" ? s.calls?.get(e.id) : null;
       if (!c) return;
-      s.calls.delete(e.id);
+      // Antigravity can write a step again (ERROR, then DONE), and the last one is the result.
+      if (e.at === undefined) s.calls.delete(e.id);
       c.info.rt = ms(e.ts);
+      // at: when the call itself began, where its result says (Antigravity): the call's line is
+      // from before that. A start past the end is no start.
+      if (e.at !== undefined) {
+        c.info.at = ms(e.at) ?? c.info.at;
+        if (c.info.rt != null && c.info.at > c.info.rt) c.info.at = null;
+      }
+      if (c.info.rt == null && (e.done || e.at !== undefined)) c.info.done = true;
+      else if (c.info.done) delete c.info.done;
       ranFor(s, c.info, e.ms, s.calls); // Pi's own time for the call (ms)
       const f = failedBy(c, e);
       c.info.f = typeof f === "boolean" ? f : null;

@@ -660,11 +660,12 @@ function agyReply(l, emit) {
   const calls = alt(() => get(l, "tool_calls"), () => []);
   const entries = Array.isArray(calls) ? calls.map((v, i) => [i, v]) : isObj(calls) ? Object.entries(calls) : null;
   if (entries === null) throw new JqError(`${type(calls)} has no keys`);
+  const at = get(l, "created_at");
   for (const [key, v] of entries) {
     if (!isObj(v)) continue;
-    emit({ k: "u", n: alt(() => get(v, "name"), () => "tool"), ...(typeof s === "number" ? { id: `s${interp(s)}.${interp(key)}` } : {}) });
+    if (typeof s === "number" && typeof key === "string") throw new JqError("number and string cannot be added");
+    emit({ k: "u", n: alt(() => get(v, "name"), () => "tool"), ...(typeof s === "number" ? { id: `s${interp(s)}.${interp(key)}`, r: `r${interp(s + 1 + key)}` } : {}), ...(truthy(at) ? { ts: at } : {}) });
   }
-  const at = get(l, "created_at");
   if (alt(() => get(l, "input_tokens"), () => get(l, "output_tokens"), () => get(l, "cache_read_tokens")) !== null) {
     const n = (k) => alt(() => get(l, k), () => 0);
     emit({ k: "m", id: `step-${interp(s)}`, u: { i: n("input_tokens"), o: n("output_tokens"), cr: n("cache_read_tokens"), cc: 0 }, ...(truthy(at) ? { ts: at } : {}) });
@@ -672,10 +673,23 @@ function agyReply(l, emit) {
   if (get(l, "status") === "ERROR") emit({ k: "e", t: cap(tostr(alt(() => get(l, "error"), () => "error"))) });
   if (len(t) > 0 && len(alt(() => get(l, "tool_calls"), () => [])) === 0) emit({ k: "d", ...(truthy(at) ? { ts: at } : {}) });
 }
+const AGY_ISO = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/;
+const AGY_TIME = new RegExp(`^(Created|Completed) At: [0-9T:.Z+-]{1,40}${END}`, "u");
+function agyResult(l, emit) {
+  const s = get(l, "step_index");
+  const st = upper(tostr(alt(() => get(l, "status"), () => "")));
+  if (typeof s !== "number" || st === "RUNNING" || st === "PENDING") return;
+  const lines = split(slice(tostr(alt(() => get(l, "content"), () => "")), 0, 400), "\n");
+  const body = lines.findIndex((x) => !AGY_TIME.test(x));
+  const head = body < 0 ? lines : lines.slice(0, body);
+  const times = (k) => head.filter((x) => x.startsWith(k)).map((x) => x.slice(k.length)).filter((x) => AGY_ISO.test(x));
+  emit({ k: "x", id: `r${interp(s)}`, at: times("Created At: ")[0] ?? null, ts: times("Completed At: ").at(-1) ?? get(l, "created_at"), f: st === "ERROR" || st === "FAILED" ? true : null });
+}
 function extractAgy(l, emit) {
   const ty = get(l, "type");
   if (ty === "USER_INPUT" && alt(() => get(l, "source"), () => "USER_EXPLICIT") === "USER_EXPLICIT") { emit({ k: "d" }); agyPrompt(l, emit); }
   else if (ty === "PLANNER_RESPONSE") agyReply(l, emit);
+  else if (ty === "_x" || ty === "GENERIC" || ty === "CODE_ACTION") agyResult(l, emit);
 }
 
 // ---- calls.sh ----
@@ -1128,6 +1142,8 @@ const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0
 const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
 const PI_RESULT = /^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/;
 const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*$)/;
+const AGY_TYPE = /"type":"([^"\\]*)"/;
+const AGY_TIMES = /"content":"((?:(?:Created|Completed) At: [0-9T:.Z+-]{1,40}(?:\\n|(?=")))+)/;
 const BYTES = {
   // extract.sh, Claude Code: a result line becomes a short "_x" line (its time, its calls'
   // ids, is_error, and for one call the first 600 characters of its text as written).
@@ -1176,6 +1192,16 @@ const BYTES = {
   // extract.sh and calls.sh, Codex (core/codex-lines.pl).
   "pre-codex": codexLines.pre,
   "pick-codex": codexLines.pick,
+  // extract.sh, Antigravity: a tool's step becomes a short "_x" line, its output left out.
+  "pre-agy": () => (l) => {
+    const y = AGY_TYPE.exec(l)?.[1];
+    if (y !== "GENERIC" && y !== "CODE_ACTION") return l;
+    const n = /"step_index":(\d+)/.exec(l);
+    if (!n) return "";
+    const at = /"created_at":"([0-9T:.Z+-]{1,40})"/.exec(l);
+    const h = AGY_TIMES.exec(l);
+    return `{"type":"_x","step_index":${n[1]},"status":"${/"status":"([A-Za-z_]{1,40})"/.exec(l)?.[1] ?? ""}","created_at":${at ? `"${at[1]}"` : "null"},"content":"${h ? h[1] : ""}"}\n`;
+  },
   // calls.sh: the lines that name one of the ids in IDS, and are no longer than
   // THREADS_LINE_MAX bytes when that is set.
   "pick-ids": (_args, env) => {

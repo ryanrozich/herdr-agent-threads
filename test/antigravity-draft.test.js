@@ -64,7 +64,7 @@ for (const [name, env] of [["jq", {}], ["Node", { THREADS_NOJQ: "1" }]]) {
       + user(2, "Never mind", 2) + plan(3, "PENDING", 3, "DRAFT-UNFINISHED") + user(4, "Stop", 4) + plan(5, "DONE", 5, "Stopped."));
     const s = read(f, env);
     expect(s.turns[0].toolNames).toEqual({ view_file: 1 });
-    expect(s.turns[0].steps).toEqual([{ k: "group", calls: ["view_file"], ids: ["s1.0"], count: 1 }]);
+    expect(s.turns[0].steps).toEqual([{ k: "group", calls: ["view_file"], ids: ["s1.0"], info: [{ in: null, at: Date.parse(at(1)), rt: null, f: null }], count: 1 }]);
     expect(s.turns.map((t) => reply(t))).toEqual(["", "", "Stopped."]);
     for (const x of everything(f, s)) expect(x).not.toContain("DRAFT-");
     expect(exportOf(f).steps.flatMap((st) => st.tool_calls ?? []).map((c) => c.tool_call_id)).toEqual(["s1.0"]);
