@@ -3267,9 +3267,9 @@ export default class Threads extends View {
     // the copy was begun (remark marks s's own turns only). Whoever waits asks live() and compares
     // the rules again after it, with no wait between that and showing the copy.
     const marked = (t, cx) => { const rules = (t.senders = s.senders); return sliced(t.turns, (x) => markTurn(x, rules), cx); };
-    cx.spawn(async (run) => {
-      // A push comes in the timer of the pane that opened the link, and run then redraws that pane.
-      const cx = this.ownCx ?? run;
+    cx.spawn(async (its) => {
+      // A push comes in the timer of the pane that opened the link, and its cx then redraws that pane.
+      const cx = this.ownCx ?? its;
       try {
         do {
           this.readAgain = false;
