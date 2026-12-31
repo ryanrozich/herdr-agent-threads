@@ -108,7 +108,7 @@ test("a turn is given the time it was seen only in a session read in full before
   const watched = (seen) => {
     const s = Object.assign(newSession("s", "f"), { clock: {} });
     drive(readSession(s, { seen, now: () => 1000 }), () => out(10, 10, [prompt("One")]));
-    return s.clock[1].start;
+    return Object.values(s.clock)[0].start;
   };
   expect(watched(true)).toBe(1000);
   expect(watched(false)).toBe(null);

@@ -12,7 +12,7 @@ import { cutHead, droppedOf, freshSums, measure, sumsBefore } from "../mods/agen
 import { apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { askSums, checkSums, sumsDue, sumsMoved } from "../mods/agent-threads/oldsums.js";
 import { fromWire } from "../mods/agent-threads/server/protocol.js";
-import { claudeOn, cleanup, endServer, idle, older, paneOn, secondPane, session, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, ends, endServer, idle, paneOn, secondPane, session, waitFor } from "./endwin-harness.js";
 import { fakeMachine, frame, H, setup } from "./render-harness.js";
 
 setup();
@@ -59,7 +59,8 @@ async function open(st = {}) {
   const hook = H.rpcHook;
   const real = (req) => (req.file ? { ...req, harness: "opencode", file: `${oc.path}#${SID}`, db: oc.path, oid: SID } : req);
   H.rpcHook = async (on, req) => {
-    if (!req.summary) return hook(on, real(req));
+    // The count of hidden turns asks the same page, with the sender rules (endwin.js countOlder).
+    if (!req.summary || req.senders) return hook(on, real(req));
     st.open = (st.open ?? 0) + 1;
     try { return (await st.on?.(req)) ?? await hook(on, real(req)); } finally { st.open--; }
   };
@@ -97,7 +98,7 @@ async function open(st = {}) {
   };
   return { oc, st, v, cx, s, cut, says, truth, grow, drawn };
 }
-const sumsAsked = (st) => older(st).filter((r) => r.summary);
+const sumsAsked = (st) => ends(st).filter((r) => r.summary && !r.senders);
 
 test("the figures stay while turns before the ones held come again unchanged", async () => {
   const { st, cut, says, truth, grow } = await open();
@@ -214,10 +215,10 @@ test("a call that ends while another one of its message runs is a change, for it
 test("without an answer the figures are left out, and the next read brings them back", async () => {
   const { oc, st, says, grow } = await open();
   oc.step(2);
-  st.failOlder = 100;
+  st.on = () => { throw new Error("a made-up failure"); };
   await grow();
   expect(says()).toEqual([31, 0, null]);
-  st.failOlder = 0;
+  st.on = null;
   await grow();
   expect(says()).toEqual([32, 2, 2400]);
 });

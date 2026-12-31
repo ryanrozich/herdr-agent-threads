@@ -1,5 +1,5 @@
--- agent-threads: one step group's calls from OpenCode 2.x's session_message table (opencode.sh
--- calls), for level 3: the tool items in an assistant message's content. Bound by the caller:
+-- agent-threads: one step group's calls from OpenCode 2.x's session_message and session_part
+-- tables (opencode.sh calls), for level 3: the tool parts of a reply. Bound by the caller:
 -- :sid the session, :ids a JSON array of call ids. Prints each call's input and output as
 -- calls.sh does. Selects named fields only.
 -- With :args 1 (the ATIF export) each call's whole input is printed too: an object as it is, and
@@ -13,7 +13,12 @@
 -- A completed call's text is its content only.
 -- A time counts when it is a number above 0, and an end only when it is not before the start.
 with want as (select value id from json_each(:ids)),
+-- From 2.4 a call is a row of session_part, before that an item of its message's content.
 c as (
+  select json_extract(p.data,'$.id') id, p.data v
+  from session_part p
+  where p.session_id = :sid and p.type = 'tool' and json_extract(p.data,'$.id') in (select id from want)
+  union all
   select json_extract(x.value,'$.id') id, x.value v
   from session_message m, json_each(m.data,'$.content') x
   where m.session_id = :sid and m.type = 'assistant' and json_extract(x.value,'$.type') = 'tool'
