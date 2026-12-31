@@ -68,9 +68,9 @@ fi
 # could not be read is said with a line "!", which ends the programs with an error.
 pick() {
   if [ -n "$threads_perl" ]; then
-    IDS="$kinds $more" perl "$threads_core/toolschema.pl" "$file" "$id" || echo "!"
+    IDS="$kinds $more" perl "$threads_core/toolschema.pl" "$file" "$id" || printf '\n!\n'
   else
-    IDS="$kinds $more $id" prefilter pick-ids < "$file" || echo "!"
+    IDS="$kinds $more $id" prefilter pick-ids < "$file" || printf '\n!\n'
   fi
 }
 # out: the answer from a definition {n, ns, d, s, f}. find: state {c: the call's {n, ns}, d: the

@@ -271,7 +271,7 @@ test("parameters: a choice says only what holds for every way it may go", () => 
     open: { anyOf: [{ enum: ["x", "y"] }, { type: "string" }] }, both: { anyOf: [{ enum: ["x"] }, { enum: ["y"] }] }, consts: { oneOf: [{ const: "x" }, { const: "y" }, { type: "null" }] },
     ref: { allOf: [{ $ref: "#/$defs/E" }], description: "d" }, zero: { type: "number", minimum: 0 }, below: { type: "number", minimum: -90 }, one: { type: "string", maxLength: 1 }, free: { anyOf: [{ type: "string" }, {}] },
   }, { $defs: { E: { type: "string", enum: ["p", "q"] } } })).toEqual([
-    ["open", "string", ""], ["both", "string", 'One of "x", "y"'], ["consts", "string or null", 'One of "x", "y"'],
+    ["open", "string", ""], ["both", "string", 'One of "x", "y"'], ["consts", "string or null", 'One of "x", "y" or null'],
     ["ref", "string", 'One of "p", "q"'], ["zero", "number", "At least 0"], ["below", "number", "At least -90"], ["one", "string", "At most 1 character"], ["free", "any", ""],
   ]);
 });
@@ -284,6 +284,43 @@ test("parameters: parts that hold together give the narrower limit, a list's ite
   })).toEqual([
     ["min", "integer", "At least 5"], ["common", "string", 'Always "b"'], ["any", "any", ""], ["each", "list of strings", 'Each "x"'], ["mixed", "string or list of strings", ""],
     ["sole", "string or null", "At most 9 characters"], ["when", "string", "Format date-time"], ["code", "string", "Pattern ^[a-z]+$"], ["map", "object", "Any names, each with string"],
+  ]);
+});
+
+test("parameters: lists of hundreds of allowed values on many parameters leave the later ones whole", () => {
+  for (const [params, values] of [[40, 500], [20, 1000], [100, 200], [190, 5000]]) {
+    const E = { type: "string", enum: Array.from({ length: values }, (_, i) => `v${i}`) };
+    const got = paramRows({ type: "object", $defs: { E }, properties: { ...Object.fromEntries(Array.from({ length: params }, (_, i) => [`e${i}`, i % 2 ? { $ref: "#/$defs/E" } : { anyOf: [{ $ref: "#/$defs/E" }, { type: "null" }] }])), last: { type: "string", description: "the words", maxLength: 9 } } });
+    expect([got.params.at(-1), got.deep, got.over]).toEqual([{ name: "last", type: "string", need: false, text: "the words", limits: "At most 9 characters", depth: 0 }, false, false]);
+  }
+  // One value of very many characters, compared over and over: ended, and said.
+  const V = { enum: ["x".repeat(900000)] };
+  const t = performance.now();
+  const huge = paramRows({ type: "object", $defs: { V }, properties: Object.fromEntries(Array.from({ length: 190 }, (_, i) => [`p${i}`, { allOf: Array(10).fill({ $ref: "#/$defs/V" }) }])) });
+  expect([performance.now() - t < 1000, huge.over]).toEqual([true, true]);
+  expect(schemaView({ st: "ok", tool: { ...huge, name: "T" } }).lines).toEqual(["This definition is too large to list in full"]);
+});
+
+test("parameters: an object that shares a part with the one around it, and names beside a reference, are listed", () => {
+  const rows = (s) => paramRows(s).params.map((p) => [p.name, p.type, p.need, p.depth]);
+  const $defs = { Base: { type: "object", required: ["id"], properties: { id: { type: "string" } } } };
+  const Base = { $ref: "#/$defs/Base" };
+  const S = { type: "string" };
+  expect(rows({ $defs, allOf: [Base], properties: { author: { allOf: [Base, { properties: { email: S } }] } } })).toEqual([["author", "object", false, 0], ["id", "string", true, 1], ["email", "string", false, 1], ["id", "string", true, 0]]);
+  expect(rows({ $defs, ...Base, required: ["extra"], properties: { extra: S } })).toEqual([["id", "string", true, 0], ["extra", "string", true, 0]]);
+  expect(rows({ $defs, properties: { p: { ...Base, properties: { extra: S } } } })).toEqual([["p", "object", false, 0], ["id", "string", true, 1], ["extra", "string", false, 1]]);
+  // One that holds itself is still listed once.
+  expect(rows({ $defs: { N: { type: "object", properties: { kids: { type: "array", items: { $ref: "#/$defs/N" } } } } }, $ref: "#/$defs/N" })).toEqual([["kids", "list of objects", false, 0]]);
+});
+
+test("parameters: null beside a fixed value, a map with set names, and types and patterns that hold together", () => {
+  const S = { type: "string" };
+  expect(rowsOf({
+    k: { anyOf: [{ const: "x" }, { type: "null" }] }, l: { type: "array", items: { anyOf: [{ enum: ["x", "y"] }, { type: "null" }] } }, few: { type: "object", propertyNames: { enum: ["x", "y"] }, additionalProperties: S },
+    form: { type: "object", propertyNames: { pattern: "^x-" }, additionalProperties: S }, c: { allOf: [{ enum: ["a", "b"] }, { const: "a" }] }, t: { allOf: [S, { type: ["string", "null"] }] }, p: { allOf: [{ pattern: "^a" }, { pattern: "b$" }], type: "string" }, n: { allOf: [{ type: "number" }, { type: "integer" }] },
+  })).toEqual([
+    ["k", "string or null", 'Always "x" or null'], ["l", "list of (string or null)", 'Each one of "x", "y" or null'], ["few", "object", 'Names "x", "y", each with string'],
+    ["form", "object", "Names of a set form, each with string"], ["c", "string", 'Always "a"'], ["t", "string", ""], ["p", "string", "Pattern ^a and b$"], ["n", "integer", ""],
   ]);
 });
 
@@ -302,7 +339,7 @@ test("parameters: those of a choice of objects and of allOf are listed, and requ
   expect(paramRows(s).params.map((p) => [p.name, p.type, p.need, p.limits, p.text])).toEqual([["kind", "string", true, 'One of "a", "b"', "Which"], ["path", "string", false, "", ""], ["url", "string", false, "", ""]]);
   const all = { allOf: [way("a", {}, ["kind"]), { $ref: "#/$defs/More" }], $defs: { More: { type: "object", required: ["n"], properties: { n: { type: "integer" } } } } };
   expect(paramRows(all).params.map((p) => [p.name, p.need])).toEqual([["kind", true], ["n", true]]);
-  expect([paramRows({ type: "object", patternProperties: { "^x": {} } }).open, paramRows({ type: "object" }).open, paramRows(true).open]).toEqual([true, false, false]);
+  expect([paramRows({ type: "object", patternProperties: { "^x": {} } }).open, paramRows({ type: "object" }).open, paramRows(true).open, paramRows({ type: "object", additionalProperties: true }).open]).toEqual(["form", null, null, "any"]);
 });
 
 test("parameters: a schema that refers to itself many times over is read in moments, and what is left out is said", () => {
