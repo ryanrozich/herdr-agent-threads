@@ -195,6 +195,13 @@ test("the model is found where the end of the file does not say it, and is not t
   expect((await h.ask(main)).agents.find((x) => x.id === uuid(4)).model).toBe(null);
   appendFileSync(b, [context(20, "late"), out(21, 1200000), says(22, "Now.")].map((l) => `${JSON.stringify(l)}\n`).join(""));
   expect((await h.ask(main)).agents.find((x) => x.id === uuid(4)).model).toBe("late");
+  // The line that says it was half written when the file was read.
+  const half = `${JSON.stringify(context(12, "in two parts"))}\n`;
+  const c = h.put(D1, 5, [first(5, 10, 1), says(11, "Wait.")], 11);
+  appendFileSync(c, half.slice(0, 60));
+  expect((await h.ask(main)).agents.find((x) => x.id === uuid(5)).model).toBe(null);
+  appendFileSync(c, half.slice(60) + [out(21, 1200000), says(22, "Now.")].map((l) => `${JSON.stringify(l)}\n`).join(""));
+  expect((await h.ask(main)).agents.find((x) => x.id === uuid(5)).model).toBe("in two parts");
 });
 
 test("a session taken back to an earlier point keeps the agents of its days before", async () => {
@@ -223,6 +230,13 @@ test("a day folder that is a link is left out", async () => {
   expect((await h.ask(main)).count).toBe(1);
   renameSync(day, join(h.base, "elsewhere"));
   symlinkSync(join(h.base, "elsewhere"), day);
+  expect((await h.ask(main)).count).toBe(0);
+  // Nor one of a month.
+  h.put("2027/01/01", 3, [first(3, 20, 1)], 20);
+  h.touch(main, 2 * 86400);
+  expect((await h.ask(main)).count).toBe(1);
+  renameSync(join(h.base, "2027/01"), join(h.base, "other"));
+  symlinkSync(join(h.base, "other"), join(h.base, "2027/01"));
   expect((await h.ask(main)).count).toBe(0);
 });
 
@@ -289,6 +303,7 @@ test("codexTail: each kind of call by name and in a few words, and the older nam
   // Codex makes most calls with a script: the words are the Chat's own for it.
   expect(last({ type: "custom_tool_call", name: "exec", input: 'const r = await tools.exec_command({cmd: "rg taxRate src"});\ntext(r)' })).toEqual({ kind: "call", name: "exec", text: "rg taxRate src" });
   expect(last({ type: "custom_tool_call", name: "exec", input: "\nawait tools.wait()\n" })).toEqual({ kind: "call", name: "exec", text: "await tools.wait()" });
+  expect(last({ type: "local_shell_call", action: "ls" })).toEqual({ kind: "call", name: "shell", text: null });
   expect(last({ type: "function_call", name: "plan", arguments: "" })).toEqual({ kind: "call", name: "plan", text: null });
   const end = (type) => codexTail([JSON.stringify(line(1, "event_msg", { type }))]).end;
   expect(["turn_complete", "turn_aborted", "turn_started", "token_count"].map(end)).toEqual(["done", "stopped", null, null]);
