@@ -93,14 +93,15 @@ async function clock(p, f, max = 200) {
 const there = (p) => p.v.res?.kind === "found" && Boolean(p.v.current()?.loaded);
 const LOOKUP = ["hello", "get", "locate.sh session"];
 
-for (const step of LOOKUP) test(`one lost answer (${step}) costs seconds, not Herdr's 30`, async () => {
+for (const step of [...LOOKUP, "rpc.sh hello"]) test(`one lost answer (${step}) costs seconds, not Herdr's 30`, async () => {
   const sent = machine((name, n) => name === step && n === 1);
   const p = open();
   const { s, words } = await clock(p, () => there(p));
   expect(s).toBeGreaterThanOrEqual(EARLY_MS / 1000);
   expect(s).toBeLessThan(25);
   expect(words).toEqual(["resolving", "found"]);
-  expect(sent[step]).toBe(2);
+  // The server is asked for its hello twice in any case (main.js askServer).
+  expect(sent[step]).toBe(step === "rpc.sh hello" ? 3 : 2);
 });
 
 test("a lookup that is answered in time asks nothing twice", async () => {
@@ -122,6 +123,15 @@ test("on a slow link the first answer counts, and the lookup comes to its end", 
   expect(s).toBeLessThan(60);
   expect(words).toEqual(["resolving", "found"]);
   expect(LOOKUP.map((n) => sent[n])).toEqual([2, 2, 2]);
+});
+
+test("the read of the turns is not asked twice at once: two of them share a slow link", async () => {
+  const sent = machine((name) => name === "rpc.sh turns");
+  const p = open();
+  expect((await clock(p, () => sent["rpc.sh turns"] === 1)).s).not.toBe(null);
+  const t0 = Date.now();
+  await clock(p, () => Date.now() - t0 >= 4 * EARLY_MS);
+  expect(sent["rpc.sh turns"]).toBe(1);
 });
 
 test("a machine that answers nothing is said to be out of reach no later than with one ask each", async () => {
