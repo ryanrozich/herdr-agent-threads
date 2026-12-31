@@ -61,11 +61,18 @@ function standing(states, works) {
   return n;
 }
 
+// Where a run is listed. One that has no end on disk but nobody left at work stands with its
+// agents: "Working · 1" over a run with "3 of 3 agents done" would read as a wrong count.
+function runStands(r, works) {
+  if (r.state !== "open" || count(r.states?.open)) return agentStands(r.state, works);
+  return count(r.states?.done) ? "done" : count(r.states?.failed) ? "failed" : agentStands("open", works);
+}
+
 // A run is one row: how many of its agents are done, and how many failed.
 const runRow = (r, works, now) => {
   const n = count(r.count);
   const failed = count(r.states?.failed);
-  const stands = agentStands(r.state, works);
+  const stands = runStands(r, works);
   return { key: `r:${r.run}`, open: { run: r.run }, run: true, name: r.name || "Workflow", tag: "workflow", stands, said: `${fmtCount(count(r.states?.done))} of ${agents(n)} done`, bad: failed ? `${fmtCount(failed)} failed` : stands === "failed" ? "failed" : null, ago: agoText(r.at, now), at: r.at ?? 0, up: null, color: null, depth: 0 };
 };
 
@@ -128,7 +135,7 @@ export function agentGroups(reply, { works = false, now = reply?.now ?? Date.now
     // An open run is at work with its session; the agents of one that has ended are not.
     for (const [k, x] of Object.entries(standing(r.states, works && r.state === "open"))) {
       n[k] += x;
-      if (k !== agentStands(r.state, works)) inside[k] += x;
+      if (k !== runStands(r, works)) inside[k] += x;
     }
   }
   // Newest first across agents and runs; the server's order holds between equals.

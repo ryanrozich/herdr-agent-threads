@@ -92,6 +92,43 @@ test("a visit during which another pane reads older turns: the reader's turn is 
   expect([v.sel, v.tsel, ...v.open].map((k) => v.findTurn(k)?.prompt)).toEqual([prompt, prompt, prompt]);
 });
 
+test("a double click on an agent opens it once, and the way back is to the session", async () => {
+  const S = session();
+  const p = await open(S.file);
+  const { v, cx } = p;
+  click(p, "th-agents-count");
+  const c = frame(v, cx);
+  const i = c.findIndex(([n, x]) => n === "id" && x === "th-agent-a:a2");
+  const press = c.slice(i).find(([n]) => n === "on_click")[1];
+  press({}, cx);
+  press({}, cx);
+  await shows(p, S.of("a2"));
+  v.agentBack(cx);
+  await shows(p, S.file);
+  expect([v.agentIn, has(frame(v, cx), "th-agents-list")]).toEqual([null, true]);
+  v.agentsOut(cx);
+  expect(v.current().turns.map((t) => t.prompt)).toEqual(["Add up the cart"]);
+});
+
+test("a reader who followed the session follows it after a visit, also when the agent's older turns were read", async () => {
+  const S = session();
+  let text = "";
+  for (let k = 1; k <= 200; k++) text += turnText(k);
+  writeFileSync(S.of("a1"), text.replaceAll('"type":"user"', '"isSidechain":true,"type":"user"').replaceAll('"type":"assistant"', '"isSidechain":true,"type":"assistant"'));
+  const p = await open(S.file);
+  const { v, cx } = p;
+  expect(v.follow).toBe(true);
+  await enter(p, S, "a1");
+  frame(v, cx);
+  const n = v.current().turns.length;
+  v.action("first", cx);
+  await until(p, () => { frame(v, cx); return v.current().turns.length > n; }, "the agent's older turns");
+  v.agentBack(cx);
+  await shows(p, S.file);
+  v.agentsOut(cx);
+  expect(v.follow).toBe(true);
+});
+
 test("nothing pins in an agent's chat, also not a press on the strip under a message", async () => {
   const S = session();
   const p = await open(S.file);
@@ -100,7 +137,11 @@ test("nothing pins in an agent's chat, also not a press on the strip under a mes
   frame(v, cx);
   v.closedHit = () => "pin";
   v.click("0:1", cx);
-  expect([v.togglePin("0:1", cx), Object.keys(v.pinStore.sessions), v.toast?.text]).toEqual([true, [], "Pins and the Inspector are for the session itself"]);
+  expect([v.togglePin("0:1", cx), Object.keys(v.pinStore.sessions)]).toEqual([true, []]);
+  // Nor is there a button for it: the one that is drawn copies.
+  v.sel = v.turnKeys(v.rows())[0];
+  const icons = () => frame(v, cx).filter(([n]) => n === "svg").map(([, x]) => String(x));
+  expect([icons().some((x) => /copy/.test(x)), icons().some((x) => /(^|\/)pin(-off)?\.svg$/.test(x))]).toEqual([true, false]);
   // And its selection is not the Chat's.
   expect(v.syncSel(cx)).toBe(false);
 });

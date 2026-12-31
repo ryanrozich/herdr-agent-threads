@@ -1072,7 +1072,7 @@ async function rpcOn(on, op, fields, owner = null, ms = null) {
   // unpack is asked for again plain, and so is every one after it in this window; the same where
   // the script there takes one argument only (its exit 2), as one from before -z does.
   const send = async () => {
-    const ask = (...z) => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields)), ...z], ms, follow ? 1 : 2, follow || Boolean(fields.since));
+    const ask = (...z) => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields)), ...z], ms, follow ? 1 : 2, follow || fields.since || op === "agents");
     if (!PACK_OPS.has(op) || windowState().noPack) return ask();
     const r = await ask("-z");
     const args = r?.code === 0 ? packedArgs(r.stdout) : null;
@@ -1095,7 +1095,7 @@ async function rpcOn(on, op, fields, owner = null, ms = null) {
   let j = lineOf(r);
   if (!j && !SERVER_WHY[r?.code] && r?.code !== 127) j = lineOf((r = await send()));
   if (!j) {
-    if (at.m?.server) { Object.assign(at.m, { server: false, serverWhy: SERVER_WHY[r?.code] ?? "no answer" }); serverOff(on); }
+    if (at.m?.server && op !== "agents") { Object.assign(at.m, { server: false, serverWhy: SERVER_WHY[r?.code] ?? "no answer" }); serverOff(on); }
     throw new Error(`The session server on ${on} did not answer (exit ${r?.code}): ${clean(r?.stderr) || "no message"}`);
   }
   serverOffs().delete(on);
@@ -14698,7 +14698,7 @@ export default class Threads extends View {
     const copied = this.copied?.id === `prompt:${key}`;
     return el.when(Boolean(agent), (e) => e.ml(-4))
       .when(icons, (e) => e.child(box(copied ? "check" : "copy", copied ? t.ansi2 : hot ? t.dim : null)).child(div().w(2).flex_none())
-        .child(box("pin", hot && this.isPinnedTurn(turn) ? t.accent : hot ? t.dim : null)).child(div().w(4).flex_none()))
+        .child(this.agentIn ? div().w(ICON_BOX) : box("pin", hot && this.isPinnedTurn(turn) ? t.accent : hot ? t.dim : null)).child(div().w(4).flex_none()))
       .child(div().flex_none().w(L.tw).whitespace_nowrap().overflow_hidden().when(lit, (e) => e.text_color(t.dim)).when(!agent, (e) => e.text_right()).child(text));
   }
 
@@ -17076,4 +17076,4 @@ export default class Threads extends View {
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
 for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
-agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr });
+agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn });

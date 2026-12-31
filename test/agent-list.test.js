@@ -83,6 +83,14 @@ test("a starter stands where the newest agent it started does", () => {
   expect(rows.slice(0, 4).map((r) => r.key)).toEqual(["a:boss", "a:fresh", "a:older", "a:b0"]);
 });
 
+test("a run with no end on disk and nobody left at work stands with its agents", () => {
+  const where = (by, works = true) => agentGroups(reply([agent("w", "open", 1)], [run("r", "open", 5, by)]), { works }).groups.map((g) => [g.stands, g.count, ids(g)]);
+  expect(where({ done: 3 })).toEqual([["working", 1, ["w"]], ["done", 3, ["r"]]]);
+  expect(where({ done: 3 }, false)).toEqual([["stopped", 1, ["w"]], ["done", 3, ["r"]]]);
+  expect(where({ failed: 2 })).toEqual([["working", 1, ["w"]], ["failed", 2, ["r"]]]);
+  expect(where({ done: 2, open: 1 })).toEqual([["working", 2, ["w", "r"]]]);
+});
+
 test("a run that failed with no failed agent says so, and its head has no zero", () => {
   const sum = agentGroups(reply([], [run("r", "failed", 5, { done: 2 })]));
   expect(agentItems(sum).map((x) => x.head ?? x.row.key)).toEqual(["Failed", "r:r"]);

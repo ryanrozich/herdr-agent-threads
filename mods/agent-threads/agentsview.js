@@ -45,7 +45,7 @@ export function agentsDue(a, { now, shown, version }) {
 // What the pane holds of its session, for the way back from an agent. OPENED: which turns and parts
 // of turns the reader opened, by keys an agent's turns have too (main.js turnSets).
 const OPENED = ["open", "full", "lineOpen", "lineTouched", "groupOpen", "groupTouched", "callOpen", "callAll"];
-const KEPT = ["pinned", "pinnedOn", "pinnedVia", "sessions", "res", "lost", "sel", "follow", "tsel", "tfollow", "outline", "outlineBack", ...OPENED];
+const KEPT = ["pinned", "pinnedOn", "pinnedVia", "sessions", "res", "lost", "sel", "follow", "tsel", "tfollow", "trajFrom", "outline", "outlineBack", ...OPENED];
 // The mod's names for what an agent's chat has no use for: pins are the session's, and so is the
 // Inspector.
 const NOT_IN_AGENT = /^(pin|undoUnpin|unpinSel|pinned|trajectory|go:.*|agents(:.*)?)$/;
@@ -70,12 +70,8 @@ export function agentHooks(P, got) {
     this.say(name.startsWith("agents") ? "Every message is shown in an agent's chat" : NO_PINS, "info", cx);
     return true;
   };
-  // The strip under a message calls this itself.
-  P.togglePin = function (key, cx) {
-    if (!this.agentIn) return togglePin.call(this, key, cx);
-    this.say(NO_PINS, "info", cx);
-    return true;
-  };
+  // A press where the pin button would be under a message, which is not drawn in an agent.
+  P.togglePin = function (key, cx) { return this.agentIn ? true : togglePin.call(this, key, cx); };
   P.setPrefs = function (values) { return setPrefs.call(this, this.agentIn ? { ...values, ...IN_CHAT } : values); };
   P.ledgerAction = function (name, cx) {
     if (this.agentIn || !this.agentsHere() || IN_LIST.has(name)) return ledgerAction.call(this, name, cx);
@@ -87,8 +83,11 @@ export class AgentViewMethods {
   // The session whose agents these are: the pane's, or while one agent is open, the one it is of.
   agentsOf() { return this.agentIn?.of ?? this.current(); }
   agentsCan(s) { return Boolean(s?.file) && !this.pinnedPane && keepsSteps(harnessOfFile(s.file)) && addrOf(s.file).agent == null; }
-  // How this pane asks a session's server (main.js, by agentHooks).
-  agentsIo(s) { return { caps: io.capsOn(s.on), ask: (f) => io.rpcOn(s.on, "agents", { ...io.serverAddr(s.file), ...f }, this) }; }
+  // How this pane asks a session's server (main.js, by agentHooks). On another machine the reads of
+  // the session itself find out that its server is gone, and that it is back: a question about
+  // agents that fails leaves the server and the machine as they are (rpcOn), and none is asked
+  // while the server is off.
+  agentsIo(s) { return { caps: s.on && !io.serverOn(s.on) ? null : io.capsOn(s.on), ask: (f) => io.rpcOn(s.on, "agents", { ...io.serverAddr(s.file), ...f }, this) }; }
   agentsAsk(s) { return this.agentsCan(s) && listOk(this.agentsIo(s).caps); }
   // Whether an agent with no end on disk is at work: as long as the session's agent runs in its
   // terminal, as for the marks in the Chat (agentWorks). Not by its turn: a background agent goes
@@ -148,15 +147,20 @@ export class AgentViewMethods {
     const flow = a.run;
     const mine = () => !this.forgotten && this.agv === a && a.busy === began;
     cx.spawn(async (cx) => {
+      let lost = false;
       try {
         const { ask } = this.agentsIo(s);
         const all = await ask({});
         const one = flow && mine() ? await ask({ run: flow }) : null;
         if (!mine()) return;
         Object.assign(a, { all, got: Date.now(), one: one && { run: flow, reply: one }, err: null });
-      } catch { if (mine()) a.err = "The agents could not be read"; }
+      } catch (e) {
+        lost = Boolean(s.on) && !e?.code;
+        if (mine()) a.err = "The agents could not be read";
+      }
       if (!mine()) return;
-      Object.assign(a, { busy: 0, at: Date.now(), took: Date.now() - began, version });
+      // Another machine that gave no reply is asked again after the longest wait.
+      Object.assign(a, { busy: 0, at: Date.now(), took: lost ? AGENTS_LAST_MS : Date.now() - began, version });
       // Another run, or none, was asked for meanwhile.
       if (a.run !== flow) { a.at = 0; this.agentsTick(cx); }
       // An open agent that ended has no running turn any more (pinnedResult).
@@ -271,6 +275,9 @@ export class AgentViewMethods {
 
   // One agent's session in this pane, and back to the list.
   agentOpen(agent, cx) {
+    // The second press of a double click, before the list is drawn away: what is kept for the way
+    // back would be the agent's own.
+    if (this.agentIn) return;
     const s = this.agentsOf();
     const flow = this.agv?.run ?? null;
     const path = agentFile(s?.file, agent, flow);
