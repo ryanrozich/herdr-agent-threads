@@ -5,8 +5,9 @@ import { mdSources } from "./render-harness.js";
 
 export const TAB_MD = "th-traj-think-md:";
 const source = (id) => mdSources.findLast(([x]) => x === id)?.[1] ?? "";
+export const MSG_MD = "th-traj-detail-md:"; // the Message tab's
 // The tab's Markdown views in the frame, in order: their sources.
-export const tabMd = (c) => c.filter((e) => e[0] === "TextView" && String(e[1]).startsWith(TAB_MD)).map((e) => source(e[1]));
+export const tabMd = (c, of = TAB_MD) => c.filter((e) => e[0] === "TextView" && String(e[1]).startsWith(of)).map((e) => source(e[1]));
 export function words(c) {
   const out = [];
   let md = null;
