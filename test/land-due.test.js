@@ -134,3 +134,15 @@ test("a landing left to the next draw is not taken over by the place on screen w
   v.landLate = { ...late, wheels: late.wheels - 1 };
   expect([stop(), v.landLate.stay]).toEqual([null, true]);
 }, 60000);
+
+test("a landing left to the next draw is over with the first layout after that draw, and not before", async () => {
+  const { v, first, laid } = await jumped();
+  const late = { key: "0:3", y: 40, wheels: v.wheelN ?? 0, landN: v.landN };
+  const range = { start: first, end: first + 3 };
+  v.landLate = late;
+  laid(range);
+  expect(v.landLate).toBe(late);
+  late.done = true;
+  laid(range);
+  expect(v.landLate).toBe(null);
+}, 60000);
