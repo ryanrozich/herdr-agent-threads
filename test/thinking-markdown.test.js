@@ -233,6 +233,10 @@ test("the 120 ms timer asks for the draws a long text still needs, once each, an
     v.dthinkN.job = (function* five() {
       for (let k = 0; k < 5; k++) { const t0 = performance.now(); while (performance.now() - t0 < 8); yield `Part ${k}.`; }
     })();
+    // A hidden window keeps no timer for them.
+    v.resting = true;
+    expect(v.thinkBusy()).toBe(false);
+    v.resting = false;
     expect(v.thinkBusy()).toBe(true);
     v.thinkTick(cx);
     v.thinkTick(cx);

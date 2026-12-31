@@ -331,7 +331,7 @@ export class TabViewMethods {
   thinkBusy() {
     const w = this.traj ? this.twant : null;
     const e = w ? this.thinkEntry() : null;
-    return Boolean(w) && (!e || Boolean(e.busy) || Boolean(this.dthinkN?.job && !this.dthinkN.asked) || e.mark !== turnMark(w.turn));
+    return Boolean(w) && (!e || Boolean(e.busy) || Boolean(this.dthinkN?.job && !this.dthinkN.asked && !this.resting) || e.mark !== turnMark(w.turn));
   }
   // From the 120 ms timer: reads the wanted turn's thinking once its tab has stayed put for
   // THINK_SETTLE_MS. One turn's thinking is kept, the last one read.
