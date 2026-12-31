@@ -524,18 +524,17 @@ export function growHead(s, older) {
   }
   outApart(s, (t) => t.n + k >= 1);
   s.version = v;
-  moveApart(s, k);
   for (let i = 0; i < s.turns.length; i++) {
     const t = s.turns[i];
-    const by = i + 1 + k - t.n;
-    t.n += by;
+    const n = i + 1 + k;
+    const to = { n, v };
+    for (const f of ["answeredIn", "answeredBy"]) if (t[f]) to[f] = t[f] + n - t.n;
     MOVED.set(t, { v, was: contentOf(t) });
-    t.v = v;
-    if (t.answeredIn) t.answeredIn += by;
-    if (t.answeredBy) t.answeredBy += by;
+    Object.assign(t, to);
     const b = SIZES.get(t);
     if (b) b[2] = v;
   }
+  moveApart(s, k);
   s.turns.unshift(...older);
   m.dropped -= k;
   if (s.settled) s.settled += k;

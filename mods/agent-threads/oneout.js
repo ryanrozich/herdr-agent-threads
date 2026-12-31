@@ -12,6 +12,8 @@ import { REOPEN_STALL } from "./budget.js";
 // again more and more seldom: the first limit doubles with each one lost in a row, WORK_TIMES times at most.
 export const WORK_LOST_MS = 5000;
 const WORK_TIMES = 5;
+// So many that end after one was lost, and the next asks for more again (lost goes down by one).
+export const GOOD_ENDS = 8;
 export const ASK_LOST_MS = REOPEN_STALL;
 
 // Whether o has a request under way that is not lost. o.out: one was begun and has not ended.
@@ -31,6 +33,7 @@ export function goOut(o, io, waits) {
   if (o.out && !o.sign?.pane?.forgotten) {
     o.lost = (o.lost ?? 0) + 1;
     o.again = (o.again ?? 0) + 1;
+    o.good = 0;
   }
   const by = { pane: io.pane ?? null, at: Date.now(), asks: 0, room: WORK_LOST_MS * 2 ** Math.min(o.again ?? 0, WORK_TIMES) };
   o.out = true;
@@ -45,5 +48,11 @@ export function goOut(o, io, waits) {
       try { return await io[name](...a); } finally { by.asks--; by.at = Date.now(); }
     };
   }
-  return { io: own, end: () => { if (!mine()) return false; o.out = false; o.sign = null; o.again = 0; return true; } };
+  const end = () => {
+    if (!mine()) return false;
+    Object.assign(o, { out: false, sign: null, again: 0, good: o.lost ? (o.good ?? 0) + 1 : 0 });
+    if (o.good >= GOOD_ENDS) { o.lost--; o.good = 0; }
+    return true;
+  };
+  return { io: own, end };
 }

@@ -6,10 +6,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { setup, fakeMachine } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, paneOn, place, prompts, range, secondPane, session, waitFor } from "./endwin-harness.js";
-import { droppedOf, growHead, openTail } from "../mods/agent-threads/budget.js";
+import { droppedOf, growHead, openTail, putApart } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP, canPage, letGo, olderPlan, pageOlder, reach, winOf } from "../mods/agent-threads/endwin.js";
 import { FEED_ANEW, FEED_HALVES, FEED_PAGE, feedAgents, feedGroup, feedList, feedOf, feedPull, feedReady, feedReset, feedStale, feedTidy, feedWants } from "../mods/agent-threads/ledgerfeed.js";
-import { ASK_LOST_MS, WORK_LOST_MS, goOut, isOut } from "../mods/agent-threads/oneout.js";
+import { ASK_LOST_MS, GOOD_ENDS, WORK_LOST_MS, goOut, isOut } from "../mods/agent-threads/oneout.js";
 
 setup();
 const realNow = Date.now;
@@ -85,6 +85,19 @@ test("rows are asked for again after a pull that Herdr stopped, in smaller pages
   expect(await feedPull(s, io)).toBe("ok");
   expect([feedReady(s), feedOf(s).out]).toEqual([true, false]);
   expect(io.reqs.map((r) => r.limit)).toEqual([FEED_PAGE / 2]);
+  // As many as before again once pulls end well, counted from the last that was lost.
+  stopped(feedOf(s), {});
+  later(WORK_LOST_MS + 1);
+  feedStale(s, 1);
+  await feedPull(s, io);
+  expect([feedOf(s).lost, feedOf(s).good]).toEqual([2, 1]);
+  feedOf(s).lost = 1;
+  for (let i = 1; i < GOOD_ENDS; i++) { feedStale(s, 1); await feedPull(s, io); }
+  expect(io.reqs.at(-1).limit).toBe(FEED_PAGE / 2);
+  feedStale(s, 1);
+  await feedPull(s, io);
+  expect([io.reqs.at(-1).limit, feedOf(s).lost]).toEqual([FEED_PAGE, 0]);
+  io.reqs.length = 0;
   // Stopped now and then, for ever: never fewer than a sixteenth.
   for (let i = 0; i < 40; i++) {
     stopped(feedOf(s), {});
@@ -92,7 +105,7 @@ test("rows are asked for again after a pull that Herdr stopped, in smaller pages
     feedStale(s, 1);
     await feedPull(s, io);
   }
-  expect(new Set(io.reqs.slice(3).map((r) => r.limit))).toEqual(new Set([FEED_PAGE >> FEED_HALVES]));
+  expect(new Set(io.reqs.slice(4).map((r) => r.limit))).toEqual(new Set([FEED_PAGE >> FEED_HALVES]));
 });
 
 test("rows are asked for at once after the pane that asked has closed, in pages as before", async () => {
@@ -185,6 +198,13 @@ test("work that Herdr stops each time is begun again more and more seldom, and t
     return hi;
   };
   expect([await have(FEED_ANEW - 1), await have(FEED_ANEW), await have(FEED_ANEW + 1)]).toEqual([30, 0, 30]);
+  // Panes that close after that do not have them start anew again.
+  for (let i = 0; i < FEED_ANEW; i++) stopped(f, {});
+  const gone = {};
+  stopped(f, gone);
+  gone.forgotten = true;
+  expect(f.again).toBe(FEED_ANEW);
+  expect(await have(0)).toBe(30);
 });
 
 test("rows let go of in part, when Herdr stopped that, are not listed and come again", async () => {
@@ -201,6 +221,12 @@ test("rows let go of in part, when Herdr stopped that, are not listed and come a
   expect([f.hi, feedReady(s), feedReady(s, 30), feedWants(s, CAPS, 30)]).toEqual([20, true, false, true]);
   expect(feedList(s, 0).rows.length).toBe(40);
   expect([20, 21, 30].map((k) => feedGroup(s, k)?.n ?? null)).toEqual([20, null, null]);
+  // The next pull lets go of what is left of them first: nothing stays counted that is not listed.
+  await feedPull(s, { ...rowServer(40), ask: async () => { throw new Error("no"); } }, 20);
+  expect(Object.keys(f.groups).map(Number)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+  expect(f.bytes).toBe(Object.values(f.groups).reduce((sum, g) => sum + g.bytes, 0));
+  expect(f.loose).toBe(0);
+  f.wait = 0;
   expect(await feedPull(s, rowServer(40), 30)).toBe("ok");
   expect(feedList(s, 0, Infinity, 30).rows.length).toBe(60);
 });
@@ -305,13 +331,16 @@ test("a page that Herdr stopped while it was put in is put in whole the next tim
   const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
   s.turns[3].answeredIn = 5;
   s.turns[3].answeredBy = 6;
+  // One held beside the others: #600 of the session.
+  const apart = { n: 600, prompt: "prompt 600", calls: [], texts: [] };
+  expect(putApart(s, apart)).toBe(true);
   // Stopped among the turns that come, and among the turns held.
   expect(() => growHead(s, Array.from({ length: 50 }, () => ({ get prompt() { throw new Error("stopped"); } })))).toThrow("stopped");
   expect([nos(), droppedOf(s)]).toEqual([seq(50), 650]);
   const t = s.turns[30];
   let no = t.n;
   let once = true;
-  Object.defineProperty(t, "n", { configurable: true, enumerable: true, get: () => { if (once) { once = false; throw new Error("stopped"); } return no; }, set: (x) => { no = x; } });
+  Object.defineProperty(t, "n", { configurable: true, enumerable: true, get: () => no, set: (x) => { if (once) { once = false; throw new Error("stopped"); } no = x; } });
   const older = range(601, 650).map((prompt, i) => ({ n: 601 + i, prompt, calls: [], texts: [] }));
   expect(() => growHead(s, older)).toThrow("stopped");
   expect([s.turns.length, s.turns[0].n, droppedOf(s)]).toEqual([50, 51, 650]);
@@ -320,7 +349,7 @@ test("a page that Herdr stopped while it was put in is put in whole the next tim
   // The page is asked for again, a smaller one.
   expect((await pageOlder(s, v.endIo(s, cx), 50)).got).toBe("came");
   expect(prompts(s)).toEqual(range(626, 700));
-  expect([nos(), droppedOf(s)]).toEqual([seq(75), 625]);
+  expect([nos(), droppedOf(s), apart.n + droppedOf(s)]).toEqual([seq(75), 625, 600]);
   expect([s.turns[28].answeredIn, s.turns[28].answeredBy]).toEqual([30, 31]);
 }, 60000);
 
