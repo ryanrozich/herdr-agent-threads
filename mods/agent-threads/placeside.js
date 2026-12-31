@@ -86,10 +86,12 @@ export function seatSide(p, picked, now = Date.now()) {
   // A turn that is not held is loaded back, for the detail as after a pick, unless a pane is loading turns back
   // already. Its row is listed until then, but not from a server that has no rows to give (ledgerfeed.js): then the
   // pane goes there once the turn is held, and nowhere when it does not come (no room for it, or too late).
-  const back = isOld(row) && canPage(s, p.endOpts(s).caps);
+  const caps = isOld(row) ? p.endOpts(s).caps : null;
+  const back = canPage(s, caps);
   const listed = !isOld(row) || p.fedBy(s);
   if (back && !winOf(s).floor && !p.viewAsked) p.viewAsked = reach(s, k.row.n, { row: true }, p);
-  if (on && (!read || (!listed && winOf(s).floor)) && now - p.viewFrom < WAIT_MS) return true;
+  // What its server can do is not known while the link to it is made anew.
+  if (on && (!read || (!listed && (winOf(s).floor || (s.srv && !caps)))) && now - p.viewFrom < WAIT_MS) return true;
   if (!listed) {
     row = null;
     if (winOf(s).by === p) unreach(s);

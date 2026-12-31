@@ -146,6 +146,28 @@ test.each([["the window has no room for it", (_p, s) => endwin.unreach(s)], ["it
   expect([endwin.winOf(s).floor, now.v.tfollow !== false, now.v.tsel?.startsWith("old:") ?? false]).toEqual([0, true, false]);
 });
 
+test("a row is not dropped while it is not known yet what the server can do", async () => {
+  world(session(180));
+  const was = await openSide(await build());
+  const { key } = rows(was).find((r) => r.key.startsWith("old:0:40:"));
+  was.v.tsel = key;
+  was.v.trajMoved();
+  const Build = await build();
+  const { fedBy, endOpts } = Build.prototype;
+  let known = false;
+  Object.assign(Build.prototype, {
+    fedBy(s) { return known && fedBy.call(this, s); },
+    endOpts(s) { return { ...endOpts.call(this, s), ...(known ? {} : { caps: null }) }; },
+  });
+  await open(Build);
+  const now = side(Build);
+  expect(await until(() => now.v.current()?.loaded && !now.v.current().endTail)).toBe(true);
+  await until(() => false, 300);
+  expect([Boolean(now.v.dockSaw), now.v.tsel?.startsWith("old:") ?? false]).toEqual([true, false]);
+  known = true;
+  expect(await until(() => now.v.tsel === key || now.v.tsel?.startsWith("tr:"))).toBe(true);
+});
+
 test("an Inspector along the bottom, which a move opened long ago, takes its place too", async () => {
   world(session(60));
   const props = { dock: "bottom", move: "m1" };
