@@ -186,6 +186,7 @@ import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { landingAt, landingDue, landingSeen } from "./landdue.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
+import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
 import { apartOf } from "./core/held.js";
@@ -193,6 +194,7 @@ import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, l
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
+machinesDue();
 // The rows the debug report gives a detail string for, at most (report()).
 const DETAIL_ROWS = 400;
 // How often a read waiting for the window's turn (budget.js takeRead) asks again.
@@ -1176,8 +1178,12 @@ function serverAddr(file) {
 async function machineOf(on, said = null, owner = null) {
   const map = machines();
   const was = map.get(on);
-  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) return was.m ?? was.ask;
-  const ask = askOnce(askKey(on), () => askMachine(on, said), { owner });
+  const askNow = () => askOnce(askKey(on), () => askMachine(on, said), { owner });
+  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) {
+    if (was.due != null) askBeside(on, was, readCore, askNow).catch(() => null);
+    return was.m ?? was.ask;
+  }
+  const ask = askNow();
   map.set(on, { ask, at: Date.now() });
   const m = await ask;
   const rec = map.get(on);
