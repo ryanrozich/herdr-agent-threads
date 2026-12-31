@@ -114,15 +114,18 @@ export class HitViewMethods {
     return comes;
   }
   // The Trajectory left (leaveTraj) on turn k: whether that is one not held (yet), and the Chat goes
-  // back to it. With no way there it stays at the turn it has.
+  // back to it. With no way there it stays at the turn it has. A Chat with none (its turn went, and no row has
+  // it) has none selected until that one has come (endwin.js paneLand): it may never.
   leftOld(k) {
     const old = oldParts(k);
     if (!old) return false;
     const was = this.sel;
-    const stays = was && this.findTurn(was); // none is selected when its turn went (no row for it)
+    const stays = was && this.findTurn(was);
     const { scrollTo, follow, toBottom } = this;
     this.openWait = null;
-    if (!this.goBackTo(`${old.si}:${old.n - droppedOf(this.sessions[old.si])}`) && stays) Object.assign(this, { sel: was, scrollTo, follow, toBottom });
+    const comes = this.goBackTo(`${old.si}:${old.n - droppedOf(this.sessions[old.si])}`);
+    if (!comes && stays) Object.assign(this, { sel: was, scrollTo, follow, toBottom });
+    else if (comes && !stays) this.sel = null;
     return true;
   }
   // The Inspector's key for the Chat's turn key: a turn held beside the run has the row the server gives.

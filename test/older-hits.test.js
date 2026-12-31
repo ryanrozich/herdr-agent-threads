@@ -371,6 +371,17 @@ test("the Trajectory opened in the Chat's place from an older match is on that t
   expect([at(x), x.v.follow]).toEqual([90, false]);
 }, 60000);
 
+test("a Chat with no turn selected, back from the Trajectory on a turn it does not hold, has none selected until that turn has come", async () => {
+  const w = await searched(400, [], { q: "" });
+  w.v.enterTraj();
+  // Its own turn went meanwhile, and no row has it.
+  Object.assign(w.v, { tsel: "old:0:90", sel: null, follow: false, toBottom: false });
+  w.v.leaveTraj();
+  expect([w.v.sel, w.v.follow, droppedOf(w.s)]).toEqual([null, false, 350]);
+  await settle(w);
+  expect([at(w), w.v.follow, droppedOf(w.s) < 90]).toEqual([90, false, true]);
+}, 60000);
+
 test("with no room for the turns back to an older match, a reader who leaves the search is at the oldest turn held", async () => {
   // Closed from the Chat, and with the Trajectory opened in its place and left again.
   for (const leave of [(w) => w.v.setQuery("", w.cx), (w) => { w.v.enterTraj(); w.v.leaveTraj(); }]) {
