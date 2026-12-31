@@ -9,6 +9,13 @@
 -- and image data never leave the database, and reasoning only with :think.
 with msg as (
   select id, seq, type, time_created t, data from session_message where session_id=:sid),
+-- Who a prompt is from. A subagent's session has a parent, whose agent writes its first
+-- prompt. A later one can be a person's, who opened that session: 2.x begins the agent's with a
+-- sentence of its own.
+who as (
+  select case when s.parent_id is null then '{}'
+    else json_object('o','peer','n', case when u.parent_id is null then 'main' end) end w
+  from session_v2 s left join session_v2 u on u.id = s.parent_id where s.id=:sid),
 -- A prompt, or a compaction, which takes a prompt's place as it did in 1.x.
 users as (
   select id, seq, t, type, data, row_number() over (order by seq) - 1 n,
@@ -65,8 +72,9 @@ ev as (
   -- The prompt: its typed text and the image types. Image data stays in the database.
   select w.n un, w.seq, 0 ord, '' pid, w.id mid,
     case w.type when 'compaction' then json_object('k','c','ts', strftime('%Y-%m-%dT%H:%M:%fZ', w.t / 1000.0, 'unixepoch'))
-    else json_object('k','p','o','human','ts', strftime('%Y-%m-%dT%H:%M:%fZ', w.t / 1000.0, 'unixepoch'),
-      't', substr(coalesce(json_extract(w.data,'$.text'), ''), 1, 200000)) end line,
+    else json_patch(json_object('k','p','o','human','ts', strftime('%Y-%m-%dT%H:%M:%fZ', w.t / 1000.0, 'unixepoch'),
+      't', substr(coalesce(json_extract(w.data,'$.text'), ''), 1, 200000)),
+      coalesce(case when w.n = 0 or json_extract(w.data,'$.text') like 'You are a subagent spawned by another session.%' then (select w from who) end, '{}')) end line,
     (select json_group_array(json_extract(f.value,'$.mime')) from json_each(w.data,'$.files') f
       where json_extract(f.value,'$.mime') like 'image/%') imgs,
     w.type wtype

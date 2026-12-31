@@ -11,7 +11,7 @@
 // that no reader here takes yet, and Cursor joins its thinking onto the reply, so for
 // those two the tab reads nothing and says why (UNREAD).
 
-import { newSession, apply, parseChunk, nextChunk, reply, rewindTail } from "./turns.js";
+import { newSession, applyAs, parseChunk, nextChunk, reply, rewindTail } from "./turns.js";
 
 const THINKS = new Set(["claude", "codex", "opencode", "pi"]);
 // Whether an agent's session is read for thinking (harness: the reader's name for the agent).
@@ -208,9 +208,11 @@ export function shed(turn) {
 // head: prompt is only the turn's first that many characters (a request to the session server
 // carries no more: PROMPT_HEAD), so a turn matches when its prompt starts with it.
 // base, near: how much one read takes, from the top and from the wanted turn (thinkChunks).
+// top: where the session starts in its file (a fork's does not start at its first line). events:
+// gives, for each read, what turns.js applyAs takes, for a session whose events are read as others.
 // Returns { found, cells }: found false when the session no longer has that turn, with
 // missing true when the session's file is not there.
-export async function readThinking({ read, seek = null, ts = null, prompt = null, head = null, n = null, alive = null, base = 1 << 20, near = base }) {
+export async function readThinking({ read, seek = null, ts = null, prompt = null, head = null, n = null, alive = null, base = 1 << 20, near = base, top = 0, events = null }) {
   if (seek && ts != null) {
     let from = null;
     try { from = seekOffset(await seek(new Date(ts).toISOString())); } catch { from = null; }
@@ -218,11 +220,11 @@ export async function readThinking({ read, seek = null, ts = null, prompt = null
     if (from != null && from > 0) {
       // From its own line the turn is the first with its time and prompt: its number from the
       // session's first turn means nothing here.
-      const got = await readFrom({ read, ts, prompt, head, n: null, alive, base: near, from });
+      const got = await readFrom({ read, ts, prompt, head, n: null, alive, base: near, from, events });
       if (!got || (got.found && !(got.twin && n != null))) return got;
     }
   }
-  return readFrom({ read, ts, prompt, head, n, alive, base, from: 0 });
+  return readFrom({ read, ts, prompt, head, n, alive, base, from: top, events });
 }
 // The offset in a seek's answer, or null.
 export function seekOffset(text) {
@@ -232,7 +234,8 @@ export function seekOffset(text) {
   }
   return null;
 }
-async function readFrom({ read, ts, prompt, head, n, alive, base, from }) {
+async function readFrom({ read, ts, prompt, head, n, alive, base, from, events }) {
+  const event = events?.() ?? null;
   const s = newSession("thinking", "");
   s.offset = from;
   const named = ts != null || prompt != null;
@@ -257,7 +260,7 @@ async function readFrom({ read, ts, prompt, head, n, alive, base, from }) {
     s.size = r.size;
     // OpenCode's reader gives the turns after the last finished one again on each read.
     if (r.rewind) { rewindTail(s); passed = Math.min(passed, s.turns.length); }
-    for (const e of r.events) apply(s, e);
+    for (const e of r.events) applyAs(s, e, event);
     s.offset += r.used;
     const i = at();
     // The turn after it has begun: the wanted one is whole.
