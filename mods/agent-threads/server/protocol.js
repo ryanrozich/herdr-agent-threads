@@ -101,6 +101,8 @@ export const IMAGE_PAGE_MAX = 720000;
 // is given, and at most.
 export const AGENTS_DEFAULT = 200;
 export const AGENTS_MAX = 500;
+// Whose sessions it can list the agents of.
+export const AGENTS_OF = ["claude", "codex", "opencode"];
 // The ops that read one of those agents' own transcript as a session, when a request names the
 // session as always and, beside it, the agent (and the run it belongs to). Over the WebSocket
 // subscribe does too.
@@ -366,9 +368,10 @@ export function check(req) {
     case "pins":
       return onName(req);
     case "agents":
-      if (!keepsSteps(req.harness)) return bad("this agent's subagents have no transcript to read");
-      if (!subFile(req.file, req.harness, "a")) return bad("file must be a session's .jsonl");
+      if (!AGENTS_OF.includes(req.harness)) return bad("this agent's subagents have no transcript to read");
+      if (req.harness !== "opencode" && !req.file.endsWith(".jsonl")) return bad("file must be a session's .jsonl");
       if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
+      if (req.run != null && !keepsSteps(req.harness)) return bad("this agent has no workflow runs");
       return req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= AGENTS_MAX) ? bad(`limit must be an integer 1..${AGENTS_MAX}`) : null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
@@ -457,7 +460,7 @@ export function capabilities(ws = false) {
     steps: { rev: 1, steps_max: STEPS_MAX },
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     pins: { rev: 1, limit: PIN_LIMIT },
-    agents: { rev: 2, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS },
+    agents: { rev: 3, harnesses: AGENTS_OF, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS },
   };
   if (ws) caps.agents.reads = [...AGENT_READS, "subscribe"];
   if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });

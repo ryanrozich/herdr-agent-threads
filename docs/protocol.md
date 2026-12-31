@@ -164,7 +164,7 @@ Reply:
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `pins` | `limit` (the most pins a session has in the pane, 7) |
-| `agents` | `limit_default` and `limit_max` (how many agents, and how many runs, a reply lists: 200, and 500 at most); `reads` (revision 2: the ops that take `agent`, see "One of a session's agents") |
+| `agents` | `harnesses` (revision 3: whose sessions it lists the agents of; before that `claude` alone); `limit_default` and `limit_max` (how many agents, and how many runs, a reply lists: 200, and 500 at most); `reads` (revision 2: the ops that take `agent`, see "One of a session's agents") |
 | `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -642,11 +642,15 @@ A pin:
 
 ### `agents`
 
-Answers a session's subagents and teammates, and its workflow runs, from the files Claude Code keeps beside the transcript (`<session>/subagents`). For `claude` only: any other `harness` answers `bad_request`. It asks nothing of the session the server holds, reads only the end of each agent's transcript, and reads a file again only once it has changed. A link in place of a transcript or of one of the folders is left out.
+Answers a session's subagents and teammates, and its workflow runs, from the files Claude Code keeps beside the transcript (`<session>/subagents`). For the `harnesses` of its entry in `capabilities`; any other `harness` answers `bad_request`. It asks nothing of the session the server holds, reads only the end of each agent's transcript, and reads a file again only once it has changed. A link in place of a transcript or of one of the folders is left out.
+
+Codex writes each subagent as a session of its own, a rollout file in the same day folders whose first line names the thread that started it. So for `codex` an agent has `file`, and is read as any session, by that file and with no `agent`. The list has the subagents of its subagents too, and no `runs`. Reviews and compactions, which Codex runs in threads of their own, are not among them, and neither are a subagent that was archived when its session was not (or the other way round) and one whose file Codex has compressed (`.jsonl.zst`). One taken back to an earlier point days after anything else of the session was written is listed with its older file.
+
+An OpenCode subagent is a session of its own too, in the same database, with the one that started it as its parent. For `opencode` an agent is read by its `id` as the `oid` and with no `agent`; the list again has the subagents of its subagents and no `runs`.
 
 | Request field | Value |
 | --- | --- |
-| `run` | Optional. A workflow run's name, as `runs` gives it: the reply then has that run's agents and no `runs`. Letters, digits, `-` and `_`, at most 80. |
+| `run` | Optional, for `claude` only. A workflow run's name, as `runs` gives it: the reply then has that run's agents and no `runs`. Letters, digits, `-` and `_`, at most 80. |
 | `limit` | Optional. How many agents and how many runs to list, the newest by the last write to their transcripts, from 1 to 500. 200 when not given. |
 
 Reply:
@@ -664,9 +668,10 @@ An agent:
 
 | Field | Value |
 | --- | --- |
-| `id` | Its id. The ops in `reads` take it as `agent`, and so does `steps` for one that is not in a run. |
+| `id` | Its id. The ops in `reads` take it as `agent`, and so does `steps` for one that is not in a run. For `codex` its thread's id, which no op takes, and for `opencode` its session's, which the other ops take as `oid` with the same `db`. |
+| `file` | Only for `codex` (revision 3): its own transcript, an absolute path, which the other ops take as `file`. |
 | `kind` | `subagent`, `teammate` or `workflow` (an agent of a run). |
-| `name` | A teammate's name, a workflow agent's label, or what a subagent was started for. Its type, then its id, where the files have none. |
+| `name` | A teammate's name, a workflow agent's label, or what a subagent was started for. Its type, then its id, where the files have none. For `codex` the name its task was given, or its nickname, and for `opencode` its session's title. |
 | `type`, `color` | The agent type it was started as, and a teammate's colour by name. `null` when not known. |
 | `model`, `effort` | As its newest reply names them. `effort` is `null` when not known. |
 | `up` | The id of the agent that started it, or `null` when the session did. |

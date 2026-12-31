@@ -27,6 +27,8 @@ import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
 import { agentEvent, createAgents } from "./agents.js";
+import { createCodexAgents } from "./agents-codex.js";
+import { opencodeAgents } from "./agents-opencode.js";
 import { pinsKey, pinsOf, pinsRead } from "./pins.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { forkOffset, newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
@@ -1161,11 +1163,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return Buffer.byteLength(line) + 1 <= CAP ? line : JSON.stringify(failure(req.id, "read_failed", "the session's pins are over the reply limit", req.v));
   }
 
-  // The session's subagents, teammates and workflow runs (agents.js), of its files alone: it asks
+  // The session's subagents, teammates and workflow runs (agents.js, and agents-codex.js and
+  // agents-opencode.js for theirs), of its files or OpenCode's database alone: it asks
   // nothing of the session the server holds. A list over the reply limit is cut to its newest.
   const agentLists = createAgents();
-  async function agents(req) {
-    const got = await agentLists.list(req.file, { run: req.run ?? null, limit: req.limit ?? AGENTS_DEFAULT });
+  const codexLists = createCodexAgents();
+  async function agents(req, signal) {
+    const got = req.harness === "opencode" ? opencodeAgents(await printed(["opencode.sh", "agents", req.db, req.oid, String(req.limit ?? AGENTS_DEFAULT)], signal))
+      : await (req.harness === "codex" ? codexLists : agentLists).list(req.file, { run: req.run ?? null, limit: req.limit ?? AGENTS_DEFAULT });
     for (;;) {
       const line = JSON.stringify(reply(req.id, got, req.v));
       if (Buffer.byteLength(line) + 1 <= CAP) return line;
@@ -1683,7 +1688,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "steps": return steps(req, signal);
           case "export": return exports.answer(req, signal);
           case "pins": return pins(req);
-          case "agents": return agents(req);
+          case "agents": return agents(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
