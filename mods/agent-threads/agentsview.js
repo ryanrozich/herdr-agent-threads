@@ -34,11 +34,12 @@ const FRESH_MS = 120000;
 const OPEN_MS = 8000;
 
 // Whether to ask again. a is what is held: at (when the last answer came, 0 for none yet), took,
-// version (the session's then), all (the reply) and busy (when a question went out, or 0).
-export function agentsDue(a, { now, shown, version }) {
+// version (the session's then), all (the reply) and busy (when a question went out, or 0). far: on
+// another machine, where each question is a process of its own: soon only while the list is shown.
+export function agentsDue(a, { now, shown, version, far = false }) {
   if (a.busy) return now - a.busy > LOST_MS;
   const fresh = (x) => x.state === "open" && a.all.now - x.at < FRESH_MS;
-  const soon = shown || version !== a.version || a.all?.agents.some(fresh) || a.all?.runs.some(fresh);
+  const soon = shown || (!far && (version !== a.version || a.all?.agents.some(fresh) || a.all?.runs.some(fresh)));
   return now - a.at >= Math.max(soon ? AGENTS_AGAIN_MS : AGENTS_IDLE_MS, Math.min(AGENTS_LAST_MS, SHARE * (a.took ?? 0)));
 }
 
@@ -138,7 +139,7 @@ export class AgentViewMethods {
     if (this.agv?.key !== key) this.agv = { key, at: 0, more: {}, run: this.agentIn?.run ?? null };
     const a = this.agv;
     const version = this.current()?.version;
-    if (!agentsDue(a, { now: Date.now(), shown: here, version })) return;
+    if (!agentsDue(a, { now: Date.now(), shown: here, version, far: Boolean(s.on) })) return;
     this.agentsRead(cx, s, a, version);
   }
   agentsRead(cx, s, a, version) {

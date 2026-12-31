@@ -58,8 +58,8 @@ test("what is open in the session is not open in the agent, and the other way ro
   await enter(p, S);
   expect([sets().flat(), v.outline]).toEqual([[], false]);
   v.turnSets().forEach((x) => { x.add("0:1:9"); });
-  v.query = "rules";
-  v.filtering = true;
+  // A search from a turn the reader stood at: leaving it goes back to that turn, which is the agent's.
+  Object.assign(v, { query: "rules", filtering: true, follow: false, toBottom: false, scrollTo: null, searchFrom: { key: "0:1" } });
   // One Esc for the search, and one to go back.
   v.agentBack(cx);
   expect([sets(), v.outline, v.scrollTo ?? null, v.query]).toEqual([was, true, null, ""]);
@@ -142,8 +142,26 @@ test("nothing pins in an agent's chat, also not a press on the strip under a mes
   v.sel = v.turnKeys(v.rows())[0];
   const icons = () => frame(v, cx).filter(([n]) => n === "svg").map(([, x]) => String(x));
   expect([icons().some((x) => /copy/.test(x)), icons().some((x) => /(^|\/)pin(-off)?\.svg$/.test(x))]).toEqual([true, false]);
-  // And its selection is not the Chat's.
-  expect(v.syncSel(cx)).toBe(false);
+});
+
+test("a turn selected in an agent is not selected in the Chat beside it", async () => {
+  const S = session();
+  const p = await open(S.file, () => { H.state.props.view = "trajectory"; H.state.shared["threads.agentsByTerminal"] = { t4: { at: Date.now() + 1e6, own: false } }; });
+  const { v, cx } = p;
+  const said = () => JSON.stringify(H.state.shared["threads.turnSel"]?.t4 ?? null);
+  click(p, "th-agent-a:a2");
+  await shows(p, S.of("a2"));
+  const was = said();
+  Object.assign(v, { sel: "0:1", tsel: "0:1", selAuto: null, tselAuto: null });
+  v.syncSel(cx);
+  frame(v, cx);
+  expect(said()).toBe(was);
+  // The session's own is.
+  v.agentBack(cx);
+  await shows(p, S.file);
+  Object.assign(v, { sel: "0:1", tsel: "0:1", selAuto: null, tselAuto: null });
+  v.syncSel(cx);
+  expect(said()).not.toBe(was);
 });
 
 test("while the list is shown, keys and commands for what it covers do nothing", async () => {
@@ -174,10 +192,13 @@ test("the agents are asked for no more than needed: not by an Inspector that doe
   click(p, "th-agents-count");
   await until(p, () => !v.agv.busy, "the last answer");
   const m = written("agents").length;
-  for (let i = 0; i < 5; i++) { v.agentsRun("wf_1", cx); v.agentsRun(null, cx); }
+  // The one that goes out is for the list.
+  for (let i = 0; i < 5; i++) { v.agentsRun(null, cx); v.agentsRun("wf_1", cx); }
   v.agentsRun("wf_1", cx);
   expect(written("agents").length - m).toBeLessThanOrEqual(1);
-  await until(p, () => has(frame(v, cx), "th-agent-a:a3"), "the run asked for last");
+  // It is asked for as soon as that answer is in, not at the next tick of the pane's clock.
+  for (let i = 0; i < 100 && v.agv.one?.run !== "wf_1"; i++) { cx.flush(0, 1); await sleep(50); }
+  expect(has(frame(v, cx), "th-agent-a:a3")).toBe(true);
   expect(words(frame(v, cx))).not.toContain("Find the tax rules");
 });
 

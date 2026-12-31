@@ -4,7 +4,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { capabilities } from "../mods/agent-threads/server/protocol.js";
 import { slug } from "../mods/agent-threads/session.js";
+import { newWindow } from "./local-harness.js";
 import { fakeMachine, fixture, frame, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 
@@ -23,6 +25,8 @@ async function waitFor(f, n = 400) {
 }
 // A pane on a session of machine m1. answer: what m1's server says to a question about agents.
 async function pane(answer) {
+  // Not the machine as the test before left it.
+  newWindow();
   const m = fakeMachine("m1");
   const dir = join(m.root, ".claude/projects", slug(CWD));
   mkdirSync(dir, { recursive: true });
@@ -33,7 +37,9 @@ async function pane(answer) {
   const hook = fake.hook("m1");
   const asked = [];
   const on = { answer };
-  H.rpcHook = (at, req) => {
+  H.rpcHook = async (at, req) => {
+    // What the server can do, as the real one says it.
+    if (req?.op === "hello") { const r = await hook(at, req); if (r?.ok) r.ok.capabilities = capabilities(); return r; }
     if (req?.op !== "agents") return hook(at, req);
     asked.push(req);
     return on.answer(req);
@@ -99,4 +105,57 @@ test("while the machine's server is off, nothing about agents is asked of it, an
   v.agentsTick(cx);
   await new Promise((r) => setTimeout(r, 100));
   expect([asked.length, v.agv.all === all]).toEqual([n, true]);
+});
+
+test("a visit in a pane whose session is found by its terminal: the lookup begun before the session was back is not taken", async () => {
+  const p = await pane((req) => ({ id: req.id, v: req.v, ok: list }));
+  const { v, cx } = p;
+  v.agentsTick(cx);
+  expect(await waitFor(() => v.agv?.all)).toBe(true);
+  const was = v.current();
+  const { prompt } = was.turns.at(-1);
+  expect([v.pinned ?? null, v.res.via === "picked"]).toEqual([null, false]);
+  v.agentsToggle(cx);
+  v.agentOpen("a1", cx);
+  expect(await waitFor(() => !v.resolving && !v.reading && v.current()?.loaded && v.current().file.endsWith("/agent-a1.jsonl"))).toBe(true);
+  const { adopt } = v;
+  let taken = 0;
+  v.adopt = function (...x) { taken++; return adopt.apply(this, x); };
+  v.agentBack(cx);
+  expect([v.current() === was, v.pinned ?? null]).toEqual([true, null]);
+  expect(await waitFor(() => !v.resolving)).toBe(true);
+  expect([taken, v.current() === was, v.current().turns.at(-1).prompt, v.res.kind]).toEqual([1, true, prompt, "found"]);
+});
+
+// Each question is a process on the other machine, so what a minute costs there is kept here.
+test("a minute on another machine: four questions, also while the session and an agent write, and no more than one in 2 s with the list open", async () => {
+  // An agent at work, which wrote just now.
+  const busy = () => ({ ...list, now: Date.now(), agents: [{ ...list.agents[0], state: "open", at: Date.now() }] });
+  const p = await pane((req) => ({ id: req.id, v: req.v, ok: busy() }));
+  const { v, cx, asked } = p;
+  const real = Date.now;
+  let t = real();
+  // The pane's clock for a minute, each question answered before the next second.
+  const minute = async (each = () => {}) => {
+    const n = asked.length;
+    for (let i = 0; i < 60; i++) {
+      t += 1000;
+      Date.now = () => t;
+      each();
+      v.agentsTick(cx);
+      for (let k = 0; k < 200 && v.agv.busy; k++) await new Promise((r) => setTimeout(r, 2));
+    }
+    return asked.length - n;
+  };
+  try {
+    await minute();
+    expect(await minute()).toBe(4);
+    expect(await minute(() => { v.current().version = (v.current().version ?? 0) + 1; })).toBe(4);
+    v.agentsToggle(cx);
+    H.state.shared["threads.agentsByTerminal"][v.terminal].at = t + 1e9;
+    v.agv.at = 0;
+    const open = await minute();
+    expect(open).toBeGreaterThan(20);
+    expect(open).toBeLessThanOrEqual(30);
+  } finally { Date.now = real; }
 });

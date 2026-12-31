@@ -136,6 +136,9 @@ test("a session's agents are asked for soon while the list is open, one writes o
   expect(due({}, { version: 4 })).toEqual([true, true]);
   expect(due({ all: { ...all, agents: [{ state: "open", at: 1e6 - 5000 }] } }, {})).toEqual([true, true]);
   expect(due({ all: { ...all, agents: [{ state: "done", at: 1e6 - 5000 }] } }, {})).toEqual([false, true]);
+  // On another machine only while the list is open.
+  expect(due({}, { version: 4, far: true })).toEqual([false, true]);
+  expect(due({}, { shown: true, far: true })).toEqual([true, true]);
   // A slow answer is asked for less often, and none is asked for while one is out.
   expect(due({ took: 200 }, { shown: true })).toEqual([false, true]);
   // But a very slow one does not end it.

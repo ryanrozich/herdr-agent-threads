@@ -8,7 +8,9 @@
 //   p.drop("cut")          Herdr says at once that m1 is not connected, to every call
 //   p.back()               the link carries again; what was lost stays lost
 //   p.all()                whether the pane shows every turn written
-//   p.calls                every request to m1's server since the last p.clear(), as sent
+//   p.calls                every request to m1's server since the last p.clear(), as sent, but for
+//                          the question about the session's agents: it comes by a clock of its own,
+//                          and test/agents-remote.test.js counts it
 //   p.others()             the other commands run on m1 since then, by name
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -50,7 +52,7 @@ export async function farPane({ rtt = 300, waitMs = null, status = "idle" } = {}
     if (on !== "m1") return null;
     const asked = H.log.at(-1)[0] === "exec-time" ? H.log.at(-1)[2] : 30000;
     const call = { ...req, asked };
-    p.calls.push(call);
+    if (req.op !== "agents") p.calls.push(call);
     const never = new Promise(() => {});
     const carry = async () => {
       if (mode) await never;

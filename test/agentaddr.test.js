@@ -1,11 +1,14 @@
 // bun test: how an agent's transcript is named to the session server (agentaddr.js).
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { addrOf, agentFile, listOk, readOk, sideArgs } from "../mods/agent-threads/agentaddr.js";
 import { capabilities, check } from "../mods/agent-threads/server/protocol.js";
+import { TEST_LIMIT_MS } from "./limits.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const S = "/w/projects/shop/0001.jsonl";
 
