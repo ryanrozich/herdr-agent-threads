@@ -203,6 +203,37 @@ test("a text that is no JSON is drawn as before, and so is an input that is a co
   }
 });
 
+// What comes over a link that another pane opened comes in that pane's timer, and a task begun in there is
+// that pane's: its draws go there, and it ends with it (ownpane.js).
+test("a long JSON output that comes over another pane's link is laid out and drawn in its own pane, also when that one closes", async () => {
+  const big = JSON.stringify({ items: Array.from({ length: 1500 }, (_, i) => ({ sku: `cup-${i}`, count: i })) });
+  for (const pages of [1, 3]) {
+    const { v, cx, rest } = await pane("result", { out: big.slice(0, 24576), outMore: true });
+    let theirs = false;
+    const begun = [];
+    const mine = cx.spawn;
+    cx.spawn = (fn) => {
+      begun.push(theirs ? "other" : "own");
+      return theirs ? fn({ ...cx, notify() {}, sleep: () => new Promise(() => {}) }) : mine.call(cx, fn);
+    };
+    const asked = [];
+    const step = Math.ceil(big.length / pages);
+    // What goes on at once after the answer is still in the other pane's timer.
+    const after = async () => { for (let i = 0; i < 40; i++) await null; theirs = false; };
+    v.pageRead = async (_w, _part, key) => {
+      asked.push(theirs ? "other" : "own");
+      await new Promise((r) => setTimeout(r, 1));
+      theirs = true;
+      after();
+      const from = Number(key) || 0;
+      return { text: big.slice(from, from + step), next: from + step < big.length ? String(from + step) : null, lines: 1 };
+    };
+    await rest();
+    expect([asked, begun.includes("other")]).toEqual([Array(pages).fill("own"), false]);
+    expect(shown(v, "result")).toHaveLength(6004);
+  }
+});
+
 test("a long JSON output is read whole and only the lines in view are drawn; one over the limit stays in pages", async () => {
   const big = JSON.stringify({ items: Array.from({ length: 1500 }, (_, i) => ({ sku: `cup-${i}`, count: i })) });
   const { v, cx, rest, reads, tick, view } = await pane("result", { out: big.slice(0, 24576), outMore: true }, { whole: { out: big } });
