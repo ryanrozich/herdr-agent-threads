@@ -5,7 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FAR_READS, REOPEN_STALL, dropCall, dropRead, joinWindow, leaveWindow, takeCall, takeRead } from "../mods/agent-threads/budget.js";
+import { FAR_READS, QUEUE_STALE, REOPEN_STALL, dropCall, dropRead, joinWindow, leaveWindow, takeCall, takeRead } from "../mods/agent-threads/budget.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { setup, fakeMachine, localMachine, fixture, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { CWD, cleanup as endCleanup, endServer, session, turnLines } from "./endwin-harness.js";
@@ -109,9 +109,11 @@ test("a machine's calls: four at once, on this computer too, until each has ende
   const views = Array.from({ length: 6 }, () => ({}));
   const es = views.map((v) => joinWindow(v, "chat"));
   try {
+    let out1 = null;
     for (const on of ["m1", null]) {
       // Two of one pane, whose first read was replaced, are two.
       const out = [es[0], es[0], es[1], es[2]].map((e) => takeCall(on, e, 0));
+      out1 ??= out;
       expect(out.map(Boolean)).toEqual([true, true, true, true]);
       expect(takeCall(on, es[3], 10)).toBe(null);
       dropCall(out[0]);
@@ -120,10 +122,13 @@ test("a machine's calls: four at once, on this computer too, until each has ende
     }
     // Another machine has its own.
     expect(Boolean(takeCall("m2", es[5], 30))).toBe(true);
-    // A pane that left, and a call older than any can be.
+    // A pane that left. The one that waits longest is next, and one that asks no more is not waited for.
     leaveWindow(es[1]);
-    expect([takeCall("m1", es[5], 40), takeCall("m1", es[4], 40)].map(Boolean)).toEqual([true, false]);
-    expect(Boolean(takeCall("m1", es[4], REOPEN_STALL + 1))).toBe(true);
+    expect([takeCall("m1", es[5], 40), takeCall("m1", es[4], 40), takeCall("m1", es[5], 50)].map(Boolean)).toEqual([false, true, false]);
+    dropCall(out1[1]);
+    expect([takeCall("m1", es[3], 60), takeCall("m1", es[3], 51 + QUEUE_STALE)].map(Boolean)).toEqual([false, true]);
+    // A call older than any can be.
+    expect(Boolean(takeCall("m1", es[5], REOPEN_STALL + 51 + QUEUE_STALE))).toBe(true);
     // One outside the window's panes is not held up.
     expect(Boolean(takeCall(null, {}, 50))).toBe(true);
   } finally { for (const e of es) leaveWindow(e); }
