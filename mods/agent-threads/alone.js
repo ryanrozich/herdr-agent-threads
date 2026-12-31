@@ -25,6 +25,9 @@ const LOOK_MS = 400;
 // How often a key kept meanwhile looks for the widths just sent, and for how long at most.
 const KEY_LOOK = 50;
 const KEY_WAIT = 1000;
+// The side pane that opened last: { id, px (what it was sent, null before that), at }. For the pane itself,
+// which does not see the Chat's ask. One for the window, not kept over an update.
+let opening = null;
 // The narrowest side pane w leaves, and the widest Pinned column (main.js resizeColumn).
 const SIDE_MIN = 200;
 const PIN_MAX = 640;
@@ -47,7 +50,7 @@ export function settleColumn(t, a, cx) {
   if (a.back) { run("pane.focus", { pane: a.back }); a.back = null; }
   const now = Date.now();
   const w = shared(WIDTH_KEY)?.[a.made];
-  a.madeAt ??= now;
+  if (!a.madeAt) opening = { id: a.made, px: null, at: (a.madeAt = now) };
   if (!a.stack) {
     let wait = !Number.isFinite(w) && now - a.madeAt < FIRST_WIDTH;
     if (noRest(w)) {
@@ -80,6 +83,7 @@ export function settleColumn(t, a, cx) {
 // The side pane made was just sent px. moves: that changes the Chat's width too.
 export function sized(t, made, px, chat, moves) {
   t.sized = { made, px, chat, at: Date.now(), was: moves ? shared(WIDTH_KEY)?.[chat] : null };
+  opening = { id: made, px, at: Date.now() };
 }
 const closed = (a) => !panes().some((p) => p.pane === a.made);
 // Whether both panes report what they were sent: a width read before that is an old one.
@@ -126,14 +130,21 @@ function watchKeys(t, kept, cx) {
   t.after(cx, KEY_LOOK, look);
 }
 
-// - and = while the side pane id, just opened, has no width yet: true, and the step is done once it
-// has one. A step from no width would be kept as the width the reader chose. In the side pane itself
-// its own age says that it just opened.
+// - and = while the side pane id opens: true, and the step is done once it has the width it was sent.
+// The ones before are the split's, which a step would keep as the width the reader chose. For the
+// column what the Chat sent it says so (opening), for an Inspector with no width yet its ask in the
+// Chat, and in the Inspector itself its age.
 export function stepLater(t, id, d, cx) {
-  const opens = cx?.timer && noRest(shared(WIDTH_KEY)?.[id]) && (t.pinnedPane || t.trajPane ? Date.now() - (t.firstSizeAt ?? 0) < FIRST_WIDTH : t.splitAsk?.made === id || (t.sized?.made === id && waits(t.sized)));
+  const w = shared(WIDTH_KEY)?.[id];
+  const o = opening?.id === id ? opening : null;
+  const comes = o && (o.px ? Date.now() - o.at < KEY_WAIT && !(Math.abs(w + PANE_FRAME - o.px) <= 2) : Date.now() - o.at < FIRST_WIDTH + LOOK_MS);
+  const opens = cx?.timer && (comes || (noRest(w) && (t.pinnedPane || t.trajPane ? Date.now() - (t.firstSizeAt ?? 0) < FIRST_WIDTH : t.splitAsk?.made === id)));
   if (opens) t.after(cx, KEY_LOOK, (cx) => t.resizeColumn(d, cx));
   // The step writes both widths itself: nothing sent before it is waited for.
-  else t.sized = null;
+  else {
+    t.sized = null;
+    if (o) opening = null;
+  }
   return Boolean(opens);
 }
 

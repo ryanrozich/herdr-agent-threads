@@ -185,11 +185,11 @@ test("what the Chat knows of its row from before does not hide that no terminal 
 });
 
 test("w, - and = in such a row size the side pane, and the Chat keeps filling the rest", async () => {
-  for (const [open, map] of [[inspector, "threads.trajByTerminal"], [column, "threads.pinnedByTerminal"]]) {
+  for (const [open, map, px] of [[inspector, "threads.trajByTerminal", 560], [column, "threads.pinnedByTerminal", 440]]) {
     const { v, cx } = await open(0);
     state.shared[map] = { t4: { pane: "p3" } };
-    measured("p2", 1057);
-    measured("p3", 438);
+    measured("p2", 1495 - px);
+    measured("p3", px - 2);
     H.log = [];
     v.resizeColumn(-1, cx);
     expect(sent().length).toBe(1);
@@ -515,11 +515,12 @@ test("w right after the Inspector opened in such a row waits for the widths", as
   expect(sent()).toEqual([["resize", "p3", 937 + 558 + 4 - v.readingPx()]]);
 });
 
-test("- and = before the column has a width are done from the width it gets, in the Chat and in the column", async () => {
-  for (const inColumn of [false, true]) {
+test("- and = before the column has the width it was sent are done from that one, in the Chat and in the column", async () => {
+  // first: what the split gives it, beside a terminal some width of its own.
+  for (const [inColumn, first] of [[false, 0], [true, 0], [false, 268], [true, 268]]) {
     const { v, cx, settle, runs } = await waiting();
     measured("p2", 1498);
-    measured("p3", 0);
+    measured("p3", first);
     let by = v;
     let its = cx;
     if (inColumn) {
@@ -537,12 +538,13 @@ test("- and = before the column has a width are done from the width it gets, in 
     H.log = [];
     by.resizeColumn(40, its);
     by.resizeColumn(40, its);
-    both(100);
+    if (!first) both(100);
     expect(sent().filter((x) => x[1] === "p3" && typeof x[2] === "number")).toEqual([]);
     expect(state.shared["threads.pinWidth"]?.px).toBe(undefined);
-    settle("p3", 0);
+    settle("p3", first);
     both(100);
     expect(sent().filter((x) => x[1] === "p3" && typeof x[2] === "number")).toEqual([["resize", "p3", 440]]);
+    expect(state.shared["threads.pinWidth"]?.px).toBe(undefined);
     measured("p2", 1057);
     measured("p3", 438);
     both(100);
@@ -586,4 +588,43 @@ test("in such a row w kept with y waits until the Inspector has its width", asyn
   measured("p4", sent().filter((x) => x[1] === "p4").at(-1)[2] - 2);
   runs(150);
   expect(done).toBe(1);
+});
+
+test("= in a column whose sent width never comes is done after a second, and at once in one long open", async () => {
+  const { v, cx, runs } = await column(268);
+  measured("p2", 1057);
+  H.log = [];
+  v.resizeColumn(40, cx);
+  runs(500);
+  expect(sent().filter((x) => x[1] === "p3")).toEqual([]);
+  runs(700);
+  expect(sent().filter((x) => x[1] === "p3").length).toBe(1);
+  H.log = [];
+  v.resizeColumn(40, cx);
+  expect(sent().filter((x) => x[1] === "p3").length).toBe(1);
+});
+
+test("= while the Inspector is measured waits for its width, in the Chat and in the Inspector", async () => {
+  const { v, cx, come, settle, runs } = await chat();
+  v.openTraj(cx);
+  come("p3");
+  measured("p2", 1498);
+  measured("p3", 0);
+  v.settleSplit(cx);
+  state.shared["threads.trajByTerminal"] = { t4: { pane: "p3" } };
+  const steps = () => sent().filter((x) => x[1] === "p3" && typeof x[2] === "number").map((x) => x[2]);
+  v.resizeColumn(40, cx);
+  const own = Object.assign(Object.create(v), { trajPane: true, splitAsk: null, sized: null, firstSizeAt: Date.now(), me: () => state.panes.find((p) => p.pane === "p3"), mainPane: () => state.panes.find((p) => p.pane === "p2") });
+  const its = makeCx();
+  own.resizeColumn(40, its);
+  runs(50);
+  its.flush(50, 1);
+  expect(steps()).toEqual([]);
+  settle("p3", 0);
+  measured("p2", 937);
+  measured("p3", 558);
+  runs(100);
+  expect(steps()).toEqual([560, 600]);
+  its.flush(50, 1);
+  expect(steps()).toEqual([560, 600, 640]);
 });

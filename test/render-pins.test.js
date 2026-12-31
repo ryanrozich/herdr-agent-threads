@@ -705,7 +705,11 @@ test("v in a pane from 480 px splits the Pinned column beside it, 380 px at 700,
   // the terminal keeps its width (a drag on the divider between them resizes Threads alone).
   state.shared["threads.width"] = { p2: 698, p3: 250 }; // measured: the px sizes less the 2 px frame
   H.log = [];
+  // Long after the split: right after it a step waits for the width the column was sent (alone.js).
+  const clock = Date.now;
+  Date.now = () => clock() + 5000;
   w.key(keyEv("="), cx2);
+  Date.now = clock;
   expect(log.filter(([, n]) => n === "layout.resize").map((x) => x[2])).toEqual([{ id: "p3", px: 292 }, { id: "p2", px: 660 }]);
   H.log = [];
   v.key(keyEv("-"), cx);
