@@ -46,6 +46,8 @@ parts() {
   *) return 1 ;;
   esac
 }
+# The rows of 2.x that a read counts as prompts (opencode-read-v2.sql, users).
+heads="'user','skill','compaction','shell','synthetic'"
 
 # Whether process $1 is alive and this user's, so that its folder should have shown.
 unseen() {
@@ -116,9 +118,9 @@ read)
     sql=opencode-read-v2.sql
     none=$(parts "$db") || exit 3
     file=$(q "$db" "select json_object('k', 'file', 'size', count(*), 'head', coalesce(min(id), ''),
-        'anchor', (select id from session_message where session_id='$sid' and type in ('user','compaction')
+        'anchor', (select id from session_message where session_id='$sid' and type in ($heads)
           order by seq limit 1 offset $prev))
-      from session_message where session_id='$sid' and type in ('user','compaction');")
+      from session_message where session_id='$sid' and type in ($heads);")
   else
     file=$(q "$db" "select json_object('k', 'file', 'size', count(*), 'head', coalesce(min(id), ''),
         'anchor', (select id from message where session_id='$sid' and json_extract(data,'\$.role')='user'
@@ -163,7 +165,7 @@ seek)
   case $ms in "" | *[!0-9]*) echo "bad time" >&2; exit 2 ;; esac
   [ -f "$db" ] || { echo '{"k":"missing"}'; exit 0; }
   if v2 "$db"; then
-    from="session_message where session_id='$sid' and type in ('user','compaction')" by=seq
+    from="session_message where session_id='$sid' and type in ($heads)" by=seq
   else
     from="message where session_id='$sid' and json_extract(data,'\$.role')='user'" by="time_created, id"
   fi

@@ -26,7 +26,7 @@ Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5, 2.2.5 and 2.7
 
 Where an agent has no data, the pane leaves the feature out:
 
-- **OpenCode has no agent messages.** Its subagents run as separate sessions, so nothing arrives in the session you are reading, and the agents button and `a` hint stay hidden.
+- **OpenCode has no messages from other agents.** Its subagents run as separate sessions, and OpenCode does not say that a prompt came from one. Two things count as agent messages, both in OpenCode 2.x. When a background command or a subagent is back, what the agent says then is a turn under the line "Background task finished". An automation's prompt is a turn as "Scheduled". In a session with neither, the agents button and `a` hint stay hidden.
 - **Only Claude Code records subagent states.** It writes each subagent's launch and the notice when it is back, so the pane can say which subagents work, which are back or failed, and how long each took. The other agents record no such notice, so their subagent calls show as calls only.
 - **Pi has no agent messages** either: it has no subagents of its own. Nor do Cursor's or Antigravity's records.
 - **Pi pastes an image as a file path.** `Ctrl-V` in Pi saves the image to a temporary file and puts its path in your prompt. The pane shows `[Image #1]` in place of that path and the image as a thumbnail, after checking the file starts like a PNG, JPEG, GIF or WebP. It reads only files named `pi-clipboard-<id>` in the temp folder, the name Pi gives them. The pane keeps its own copy once shown. If macOS or a reboot clears the file before then, the open turn shows its path with "Image no longer on disk".
