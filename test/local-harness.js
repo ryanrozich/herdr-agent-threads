@@ -38,7 +38,8 @@ export function settingsFile(obj) {
 let views = [];
 // A pane on file, on a terminal of its own: the first one starts a window, each later one
 // joins it. Its link reconnects on a short schedule. prep(v, cx) runs before the pane starts.
-export function localPane(file, prep = null) {
+// Build: the pane's class, when the mod is evaluated anew.
+export function localPane(file, prep = null, Build = Threads) {
   if (views.length === 0) H.state = { terminals: [], panes: [], props: {}, shared: {} };
   const k = H.state.terminals.length;
   const terminal = `t${k + 4}`;
@@ -46,7 +47,7 @@ export function localPane(file, prep = null) {
   H.state.panes.push({ pane: `a${k}`, tab: "A", terminal, program: { key: "claude", name: "Claude Code" } }, { pane: `p${k}`, tab: "A", terminal: null, mod: "agent-threads" });
   const props = { terminal, transcript: file, debug: true };
   H.state.props = props;
-  const v = unsliced(new Threads());
+  const v = unsliced(new Build());
   v.wsBackoff = [20, 40, 80, 160, 320, 640];
   const cx = makeCx();
   prep?.(v, cx);
@@ -85,7 +86,8 @@ export const onServer = (v) => { const s = v.current(); return settled(v) && s.s
 // Read with the pane's own reader.
 export const onReader = (v) => settled(v) && !v.current().srv;
 // The calls this computer's session server took (hello, the scripts' write, core/rpc.sh), as the
-// harness logs them: each one's last field ("remote.sh" for hello, "sh" for the write, else the
+// harness logs them: each one's last field ("same" for the look at the scripts in place,
+// once for each evaluation of the mod, "remote.sh" for hello, "sh" for the write, else the
 // request's line).
 export const serverCalls = () => H.log.filter((e) => e[0] === "exec-local").map((e) => e[3]);
 export const hellos = () => serverCalls().filter((x) => x === "remote.sh").length;

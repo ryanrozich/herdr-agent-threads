@@ -94,7 +94,8 @@ function threePanes(terminal, props) {
 }
 // A session of three turns on this computer, read through its session server.
 function here() {
-  localMachine();
+  // On a busy computer a server that ends after 2 s is gone before the panes have reached it.
+  localMachine({ idleMs: 30000 });
   threePanes("t4", { transcript: fixture("--only", "3") });
 }
 // The same on machine m1, whose session server runs while up.now is true.

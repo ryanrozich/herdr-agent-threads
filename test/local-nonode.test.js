@@ -79,8 +79,9 @@ test("a computer with no Node shows the same 8 turns with the pane's own reader,
   expect(a.v.current().turns.length).toBe(8);
   expect(turnsOf(a.v.current())).toEqual(expected(file));
   expect(a.v.current().error ?? null).toBeNull();
-  // One hello, and nothing after it: no scripts written, no server asked or started, no link.
-  expect(serverCalls()).toEqual(["remote.sh"]);
+  // The look for the scripts in place, one hello, and nothing after it: no scripts written, no
+  // server asked or started, no link.
+  expect(serverCalls()).toEqual(["same", "remote.sh"]);
   expect(existsSync(cache())).toBe(false);
   expect(localStarts()).toEqual([]);
   expect(wsSockets.length).toBe(0);
@@ -93,7 +94,7 @@ test("a computer with no Node shows the same 8 turns with the pane's own reader,
   expect(await waitFor(() => onReader(b.v))).toBe(true);
   expect(turnsOf(b.v.current())).toEqual(expected(other));
   expect(H.extractCalls.length).toBeGreaterThan(0);
-  expect(serverCalls()).toEqual(["remote.sh"]);
+  expect(serverCalls()).toEqual(["same", "remote.sh"]);
   expect(existsSync(cache())).toBe(false);
   expect(localStarts()).toEqual([]);
 }, 60000);

@@ -59,6 +59,21 @@ export function clearLocalNo() {
 // scripts' folder when no server runs (exit 7). Anything else goes on to hello, which says what
 // is missing: the scripts, or the Node to run them.
 export const WS_FIRST = 'd="$HOME/.cache/agent-threads/core-$2"; if [ "$(cat "$d/.hash" 2> /dev/null)" = "$2" ]; then sh "$d/core/rpc.sh" --ws; c=$?; [ $c = 7 ] && printf "%s\\n" "$d"; case $c in 0 | 7) exit $c ;; esac; fi\n';
+// The call before that one, in a window that has not read the mod's scripts yet: to read all of them
+// and work out their hash takes a pane about 2 s. sh -c WS_SAME same <mod's folder>
+// <name> ... compares each script with the copy in one of the three newest folders here, by size
+// and checksum. Where they are the same, that folder's hash is the scripts' own, and it ends as
+// above: 0 with the server's line, 7 with the folder. Anything else (an update, a script gone, no
+// Node) is exit 1, and the scripts are read. It writes nothing.
+export const WS_SAME = 'm=$1; shift; a=$(cd "$m" && cksum "$@" 2> /dev/null) || exit 1; c="$HOME/.cache/agent-threads"; for f in $(cd "$c" 2> /dev/null && ls -td core-* 2> /dev/null | head -n 3); do d="$c/$f"; [ "core-$(cat "$d/.hash" 2> /dev/null)" = "$f" ] && [ "$(cd "$d" && cksum "$@" 2> /dev/null)" = "$a" ] || continue; sh "$d/core/rpc.sh" --ws; r=$?; [ $r = 7 ] && printf "%s\\n" "$d"; case $r in 0 | 7) exit $r ;; esac; exit 1; done; exit 1';
+// What it said: { info } (the server's line), { dir, hash } with no server running, or null.
+export function sameSaid(r) {
+  const info = parseWsInfo(r);
+  if (info) return { info };
+  const dir = r?.code === 7 ? String(r.stdout).trim() : "";
+  const hash = /\/core-([0-9a-f]+)$/.exec(dir)?.[1];
+  return hash ? { dir, hash } : null;
+}
 // The server's host, port and token in what core/rpc.sh --ws gave, with its process and run (pid,
 // gen), which the link holds hello's answer against (wslink.js), or null. A daemon writes all of
 // them, so a line without one is no server's.

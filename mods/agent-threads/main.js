@@ -124,7 +124,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, leaveLink } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, WS_SAME, sameSaid, endLeft, leaveLink } from "./localsrv.js";
 import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -1124,13 +1124,16 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // One call does it when the server runs (localsrv.js WS_FIRST): the hello the link then says over
 // the socket shows the server and its version, and a server that does not outlive the call that
 // started it closes the socket. The same call says hello where that is no answer, so scripts not
-// in place, or a Node that cannot run the server, cost no call more.
+// in place, or a Node that cannot run the server, cost only the short look before it (WS_SAME).
 // With the window's link let go meanwhile (the switch turned off), no scripts are written here
 // and no server is started (startServerNow). w: the window this began in, so what is still out
 // when that one is gone does nothing for the next (the tests' windows follow each other).
 async function localWsInfo() {
   const w = windowState();
   forgetMachine(null);
+  const same = coreTexts || rewrite().has(null) ? null : sameSaid(await exec("sh", ["-c", WS_SAME, "same", `${appHome()}/mods/${MOD}`, ...REMOTE_FILES]).catch(() => null));
+  if (same?.info || !w.ws) return same?.info ?? null;
+  if (same) return (await startServer(null, same.dir, same.hash, wsOnce)).h ?? null;
   const core = await readCore();
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
   if (!hello || !w.ws) return null;
@@ -4350,7 +4353,7 @@ export default class Threads extends View {
     this.wsSubbed = s;
     link.subscribe(this, {
       addr: serverAddr(s.file),
-      cursor: () => (this.current() === s ? (s.cursor ?? null) : null),
+      cursor: () => (!this.forgotten && this.current() === s ? (s.cursor ?? null) : null),
       push: (p) => this.wsPushed(s, p, cx),
       // Resting: the subscription is let go at once, and the read waits for the window (wake).
       lost: () => { if (this.wsSubbed === s) this.wsSubbed = null; if (!this.forgotten && !this.resting && this.current() === s && s.srv) { this.read(cx); cx.notify(); } },
