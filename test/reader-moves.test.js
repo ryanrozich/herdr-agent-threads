@@ -23,7 +23,9 @@ const moves = (v) => v.readerMoves ?? 0;
 // Each action a key can give, and whether it is the reader's movement (1) or not (0).
 const ACTIONS = {
   prev: 1, next: 1, first: 1, latest: 1, olderMatch: 1, newerMatch: 1, open: 1, jump: 1, prevDay: 1, nextDay: 1,
-  outline: 1, pinned: 1, trajectory: 1, select: 1, legend: 1, deeper: 1, shallower: 1, filter: 1, escape: 1,
+  outline: 1, pinned: 1, trajectory: 1, select: 1, legend: 1, deeper: 1, shallower: 1, filter: 1,
+  // Here it has nothing to close and goes on to Herdr. One that closes something counts (below).
+  escape: 0,
   "go:1": 1, "go:2": 1, "go:3": 1, "go:4": 1, "go:5": 1, "go:6": 1, "go:7": 1,
   copy: 0, quote: 0, focus: 0, terminal: 0, settings: 0, keys: 0, agents: 0, narrower: 0, wider: 0, fit: 0, pin: 0, undoUnpin: 0,
 };
@@ -88,7 +90,8 @@ function allKeys() {
 }
 const label = (e) => `${e.modifiers.shift ? "shift-" : ""}${e.key}`;
 // What a key that goes on to keyAction counts (the first walk's rows).
-const onward = (v, e) => { const n = keyAction(e, v.filtering, v.quoteKey); return n ? ACTIONS[n] ?? `no row for ${n}` : 0; };
+// An Escape counts where it closes something, here the settings card.
+const onward = (v, e) => { const n = keyAction(e, v.filtering, v.quoteKey); return n === "escape" && v.settingsOpen ? 1 : n ? ACTIONS[n] ?? `no row for ${n}` : 0; };
 // The Trajectory in the Chat's own pane at 800 px: y shows it there under the split width, and
 // the pane is then made wider (from 480 px, y opens the Trajectory's own pane instead).
 function wideTraj(v, cx) {

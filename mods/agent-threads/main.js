@@ -214,7 +214,7 @@ import { apartOf } from "./core/held.js";
 import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
 import { lateChange } from "./latechange.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, stillOn, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder(keepOver);
@@ -610,8 +610,8 @@ const DAY_REACH = 200;
 // The actions by which the reader moves the list or leaves the view (readerMoved): the moving
 // keys (j, k, Home, End, the days, n and Shift n, Enter and the arrows into and out of a
 // turn), the outline, the Pinned view, the Trajectory, the select mode, the Turn card, the
-// search opened or closed, and Escape. Besides these, "go:" (a pin's jump), "pick:" (a session
-// switch) and "search:" (a search set by command).
+// search opened or closed, and an Escape that closes something. Besides these, "go:" (a pin's
+// jump), "pick:" (a session switch) and "search:" (a search set by command).
 const READER_ACTIONS = new Set(["prev", "next", "first", "latest", "olderMatch", "newerMatch", "open", "jump", "prevDay", "nextDay",
   "outline", "outline:on", "outline:off", "pinned", "trajectory", "select", "legend", "deeper", "shallower", "filter", "escape"]);
 // Enter and the steps: pressed while typed words wait to be asked for, they end the wait (searchNow).
@@ -10339,7 +10339,9 @@ export default class Threads extends View {
         if (this.outlined()) return this.leaveOutline(null);
         if (this.sel && this.open.has(this.sel)) { this.toggle(this.sel, cx); return true; }
         if (this.view === "pinned" && !this.pinnedPane) { this.setView("all"); return true; }
-        return this.agentBack(cx);
+        if (this.agentBack(cx)) return true;
+        this.readerMoves--; // nothing to close: Herdr's, and no move here
+        return false;
     }
     if (name.startsWith("go:")) {
       this.editorFocused = false;
@@ -15935,7 +15937,9 @@ export default class Threads extends View {
   // scrolls to the Trajectory's turn. A reader who followed on the newest turn on the way in, follows
   // still and is on the turn it opened on only looked: the Chat is back at its end, following.
   leaveTraj() {
-    this.readerMoved();
+    // With no turn selected there the Chat goes on to the one it was loading back to (hitview.js goBackTo).
+    if (this.tsel) this.readerMoved();
+    else stillOn(this.current(), this);
     this.traj = false;
     this.keysOpen = false;
     const k = this.turnOfRow(this.tsel);
