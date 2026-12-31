@@ -16,6 +16,8 @@ export const ICON = (n) => `mods/${MOD}/${n}.svg`;
 // The floating top: the band the state and the icons sit in over the top of the list, and the
 // gap the list leaves above its first row so nothing starts under them.
 export const TOP_BAND = 32;
+// Where a jump puts the top of a turn taller than the list (main.js landTall).
+export const TALL_TOP = TOP_BAND - 1;
 // shared(AGENTS_KEY)[terminal]: { at, own, agent } while the list of a session's agents has the
 // Inspector's place, for the Chat and the pane beside it (agentsview.js). own: the pane was opened
 // for the list, and closes with it. agent: one agent is open there.

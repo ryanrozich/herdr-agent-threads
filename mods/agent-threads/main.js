@@ -137,7 +137,7 @@ import {
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
-import { AGENTS_KEY, maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
+import { AGENTS_KEY, maybe, paintKit, ICON, TOP_BAND, TALL_TOP, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
 import { inOrder, placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
@@ -4918,7 +4918,7 @@ export default class Threads extends View {
       Math.round(this.width), Boolean(this.res.ended),
       `${P.textSize}.${this.chars()}.${P.promptLines}.${P.replyLines}.${P.truncate ? 1 : 0}.${P.agentTurns ? 1 : 0}.${P.agentRail === true ? 1 : 0}`, this.selecting ?? "",
       this.linksVer, this.sendersVer, this.repoSig(), this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
-      this.view, this.view === "pinned" ? this.pinVer : "", dayKey(Date.now()), this.outlined() ? "outline" : "",
+      this.view, this.view === "pinned" ? `${this.pinVer}.${this.sessions.map(pinSeen)}` : "", dayKey(Date.now()), this.outlined() ? "outline" : "",
       // A server's search result as it is now: the rows it filters are built again when it changes.
       this.srvSearch ? this.sessions.map((s) => this.searchMark(s, this.filterText())).join(",") : "",
       // The line over a session held by its end says what it would now.
@@ -8418,7 +8418,7 @@ export default class Threads extends View {
   // 1 px. Row 0, as high as that top, keeps 1 px (anchorPlan): with none to spare the lift would
   // be one of hundreds of px, and the frame it lasts shows another turn.
   landTall(slots, top, cx) {
-    const want = this.slotPre(slots)[top] - (this.floating() ? TOP_BAND - 1 : 0);
+    const want = this.slotPre(slots)[top] - (this.floating() ? TALL_TOP : 0);
     this.landAt(slots, want > 1 ? want : 0, cx);
   }
   // Whether rows top to i, a turn and what comes along with it (landTop), are taller than the list
@@ -12586,7 +12586,7 @@ export default class Threads extends View {
     else if (this.follow && rows.length && !this.scrollTo && this.view !== "pinned" && !this.outlined() && (rows !== this.endRows || slots !== this.endSlots)) this.askEnd();
     // And a reader anywhere else: what is on screen stays where it is.
     else if (this.stayDue(rows, slots)) { this.stayPut(rows, slots, cx); rows = this.rows(); slots = this.slotsMemo; }
-    const moved = this.scrollTo && heightsNew(this, this.endRows, this.endSlots);
+    const moved = this.scrollTo && heightsNew(this);
     this.endRows = rows;
     this.endSlots = slots;
     this.endAt = this.endLayout();

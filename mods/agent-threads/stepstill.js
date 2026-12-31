@@ -6,10 +6,13 @@ import { filling } from "./textwait.js";
 // with a scroll on its way: that says where to be. It says so 16 ms later, though, or once its own
 // rows have their text, and until then the list showed other turns.
 
-// Whether p's list has other rows or heights than at its last layout while rows get their first text.
-// Other changes land as they did. rows, slots: those of the draw before (endRows, endSlots).
-export function heightsNew(p, rows, slots) {
-  return Boolean(rows && slots) && (p.rowsMemo !== rows || p.slotsMemo !== slots) && filling(p);
+// Whether p's list has other rows or heights than at its last layout (stay) while rows get their
+// first text. Other changes land as they did. Not other than in the draw before: Herdr can stop that
+// one, and then the list was never laid out with them. With the older turns just in, the next draw
+// left the list at its px among turns far from the reader's, with no text for seconds.
+export function heightsNew(p) {
+  const at = p.stay;
+  return Boolean(at) && (p.rowsMemo !== at.rows || p.slotsMemo !== at.slots) && filling(p);
 }
 
 // What is on screen stays where it is in this draw, whether the scroll waits or was taken by it and
