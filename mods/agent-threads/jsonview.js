@@ -8,7 +8,7 @@ import { ICON } from "./shared.js";
 import { labelColor, scrollPos } from "./ui.js";
 import { tabOf } from "./pagepane.js";
 import { readAll } from "./pages.js";
-import { jsonPieces, jsonRows, jsonLines, lineAt, linesIn, rowsIn } from "./jsonrows.js";
+import { jsonPieces, jsonRows, jsonLines, lineAt, linesIn, rowsIn, OPENS } from "./jsonrows.js";
 
 // The longest text drawn so, in characters, and the longest whose rows are made in one step.
 export const JSON_MAX = 131072;
@@ -22,6 +22,10 @@ const MARK_W = 14;
 // how tall its view is.
 const SPARE = 20;
 const FIRST = 60;
+// The most rows drawn on a Herdr that does not say where the view is, where all of them are drawn: a
+// text with more has the pages and their buttons (pages.js).
+const BLIND = 160;
+const says = (handle) => typeof handle?.offset === "function";
 
 // The colour of each kind of piece: the theme's own, and one that reads on its background.
 export function jsonInks(t, bg = t.background) {
@@ -68,11 +72,12 @@ export class JsonViewMethods {
       const input = of === "input";
       const src = input && v.summary ? "" : String((input ? c.whole : c.out) ?? "");
       const more = input ? v.inputOf != null : v.outMore;
-      if (e && e.src === src && e.more === more) { e.view = v; continue; }
       const size = Number(input ? c.wholeLen : c.chars) || 0;
+      const lines = input ? 0 : c.lines;
+      if (e && e.src === src && e.more === more && e.size === size && e.lines === lines) { e.view = v; continue; }
       const may = more ? size <= JSON_MAX && jsonPieces(src.slice(0, 2000), true) !== null : src.length <= JSON_MAX;
       // The rows the text had stay drawn until the whole of it is here again.
-      j[of] = { view: v, src, more, rows: may ? e?.rows ?? null : null, text: e?.text, folds: e?.folds ?? new Set(), lay: may ? e?.lay ?? null : null, handle: e?.handle ?? null, due: more && may, busy: false };
+      j[of] = { view: v, src, more, size, lines, rows: may ? e?.rows ?? null : null, text: e?.text, folds: e?.folds ?? new Set(), lay: may ? e?.lay ?? null : null, handle: e?.handle ?? null, due: more && may, busy: false };
       if (!more && may) this.jsonMade(cx, j, of, src, newHandle);
       if (j[of].rows || e?.rows) cx.notify();
     }
@@ -100,19 +105,19 @@ export class JsonViewMethods {
         cx.notify();
       });
     }
-    return Boolean(e.rows || e.busy);
+    return Boolean(this.jsonNow(tab) || e.busy);
   }
   // The rows of j's entry for a tab from its whole text. A long text's are made in steps, with a pause
   // after each: one long step would hold up the window, and Herdr ends one that is too long.
   jsonMade(cx, j, tab, text, newHandle) {
     const e = j[tab];
     const done = (rows, lay = null) => {
-      Object.assign(e, { busy: false, text: rows ? text : null, rows, lay, folds: new Set() });
       if (rows) e.handle ??= newHandle();
-      // With no scroll handle every line is drawn, which a long text has too many of: it has the pages.
-      if (rows && !e.handle && !atOnce(e)) Object.assign(e, { rows: null, text: null, lay: null });
+      const ok = rows && (says(e.handle) || (rows.length <= BLIND && text.length <= AT_ONCE));
+      // Lines still being laid out are of the rows before (jsonLay).
+      Object.assign(e, { busy: false, laying: null, drawn: null, text: ok ? text : null, rows: ok ? rows : null, lay, folds: new Set() });
     };
-    if (text.length <= AT_ONCE || !jsonPieces(text.slice(0, 200), true)) return done(jsonRows(text));
+    if (text.length <= AT_ONCE || !OPENS.test(text)) return done(jsonRows(text));
     e.busy = true;
     const gone = () => this.forgotten || this.djson !== j || j[tab] !== e;
     cx.spawn(async (cx) => {
@@ -160,7 +165,8 @@ export class JsonViewMethods {
   jsonWindow(e) {
     const n = e.lay.row.length;
     const pos = scrollPos(e.handle);
-    if (!pos) return { a: 0, b: e.handle ? Math.min(n, FIRST) : n, top: 0, bottom: e.handle ? Math.max(0, n - FIRST) * LINE : 0 };
+    // Not said before the first frame is laid out, or on an older Herdr never.
+    if (!pos) { const b = says(e.handle) ? Math.min(n, FIRST) : n; return { a: 0, b, top: 0, bottom: (n - b) * LINE }; }
     const step = SPARE / 2;
     const a = Math.max(0, Math.floor(Math.min(pos.off / LINE, n) / step) * step - SPARE);
     const b = Math.min(n, Math.ceil((pos.off + pos.view) / LINE / step) * step + SPARE);

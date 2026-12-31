@@ -45,6 +45,12 @@ test("a text that is no JSON object or list has no rows, and neither has the sta
   }
   for (const x of ["[1", '{"a":', "[1,", "{"]) expect([jsonRows(x), jsonPieces(x, true) !== null]).toEqual([null, true]);
   expect(kinds('{"a":[tr', true)).toEqual(["name:\"a\"", "mark::", "mark:[", "word:tr"].toSpliced(0, 0, "mark:{"));
+  // Ending anywhere in a number, a word or an escape.
+  const all = String.raw`{"a":[-10.25E+17,1e5,true,null],"\u00e9\n":"\\x\"\u12aF"}`;
+  for (let n = 1; n <= all.length; n++) expect([n, jsonPieces(all.slice(0, n), true)?.map((p) => p[1]).join("")]).toEqual([n, all.slice(0, n)]);
+  expect(kinds("[2.5E-", true)).toEqual(["mark:[", "num:2.5E-"]);
+  for (const x of ["[1.", "[1e]", "[1.]", String.raw`["\x"]`, String.raw`["\u12"]`]) expect([x, jsonRows(x)]).toEqual([x, null]);
+  expect([jsonRows('\ufeff{"a":1}'), jsonPeek('\ufeff{"a":1}', 40, 6)]).toEqual([null, null]);
   expect(kinds('{"na', true)).toEqual(["mark:{", 'name:"na']);
 });
 
@@ -65,6 +71,8 @@ test("a long row goes on in lines no wider than the detail, wide characters coun
     const lines = laid(rows, [], cols);
     for (const l of lines) expect(widthOf(l.text) + l.d).toBeLessThanOrEqual(cols);
     expect(lines.map((l) => l.text).join("")).toContain(long);
+    // No emoji is cut in two.
+    for (const l of lines) expect(l.text.isWellFormed()).toBe(true);
   }
   expect(["abc", "é…—", "漢字", "カナ", "😀"].map(widthOf)).toEqual([3, 3, 4, 4, 2]);
   expect(wrapPieces([["text", "abcdef"]], 4, 2).map((l) => l[0][1])).toEqual(["abcd", "ef"]);
@@ -98,6 +106,15 @@ test("a long text's rows and lines are made in many small steps, whatever is in 
     expect(steps).toBeGreaterThan(8);
     expect(lay.row.length).toBeGreaterThan(2000);
   }
+  // Wide characters are measured one by one, so a step has fewer of them: many short texts, and lines
+  // of 200 columns.
+  const texts = JSON.stringify(Array.from({ length: 640 }, () => "两个杯子在架子上，".repeat(22)));
+  let n = 0;
+  const count = (g) => { n = 0; for (;;) { n++; const r = g.next(); if (r.done) return r.value; } };
+  const rows = count(rowsIn(texts));
+  expect(n).toBeGreaterThan(8);
+  count(linesIn(rows, new Set(), 200));
+  expect(n).toBeGreaterThan(15);
 });
 
 const at = (n) => new Date(Date.UTC(2026, 10, 1, 9, 0) + n * 1000).toISOString();
@@ -107,7 +124,8 @@ const words = (c, id) => c.slice(idx(c, id)).filter((e) => e[0] === "child" && t
 
 // One call in the Inspector with its detail open on a tab, its entry put in hand as a read leaves
 // it. whole: the texts of the pages, where the entry has only their start. tick(): the 120 ms timer.
-async function pane(tab, entry, { whole = {}, width = 900 } = {}) {
+// says: whether Herdr says where the view is (view.y px down, 400 px tall), as it does from 0.1.18 on.
+async function pane(tab, entry, { whole = {}, width = 900, says = true } = {}) {
   const { v, cx } = await scripted([{ k: "p", o: "human", t: "Count the shelf", ts: at(0) }, { k: "u", n: "mcp__stock__list", id: "toolu_1", in: "north", ts: at(1) }, { k: "x", id: "toolu_1", ts: at(2), f: false }, { k: "t", t: "Done." }, { k: "d", ms: 9000, ts: at(9) }]);
   Object.assign(v, { debug: false, width, paneW: width, rootH: 720, tlistH: 526 });
   v.enterTraj();
@@ -116,6 +134,10 @@ async function pane(tab, entry, { whole = {}, width = 900 } = {}) {
   frame(v, cx);
   const put = (over) => { const c = { st: "ok", input: "north", whole: '{"shop":"north"}', wholeLen: 16, out: "ok", lines: 1, err: false, ...over }; v.calls.set(v.dwant.key, { ...c, view: callView(c, false) }); };
   put(entry);
+  const view = { y: 0 };
+  let released = 0;
+  const tickJson = v.jsonTick;
+  v.jsonTick = function (cx, w, c, make) { return tickJson.call(this, cx, w, c, () => Object.assign(make(), { release() { released++; } }, says ? { offset: () => ({ x: 0, y: view.y }), viewport_size: () => ({ width: 500, height: 400 }), content_size: () => ({ width: 500, height: 200000 }) } : {})); };
   const reads = [];
   v.pageRead = async (_w, part, key, max) => { reads.push([part, key]); const t = whole[part]; const from = Number(key) || 0; return { text: t.slice(from, from + max), next: from + max < chars(t) ? from + max : null, lines: 1 }; };
   v.dwant.at -= 1000;
@@ -131,7 +153,7 @@ async function pane(tab, entry, { whole = {}, width = 900 } = {}) {
     }
     throw new Error("the view never came to rest");
   };
-  return { v, cx, put, reads, rest, tick: () => { asked = 0; timer(cx); return asked; }, draw: () => frame(v, cx) };
+  return { v, cx, put, reads, rest, view, released: () => released, tick: () => { asked = 0; timer(cx); return asked; }, draw: () => frame(v, cx) };
 }
 const shown = (v, tab) => { const e = v.jsonNow(tab); return e?.lay.row.map((_, n) => lineAt(e.rows, e.lay, n).s.map((p) => p[1]).join("")); };
 const OUT = '{"ok":true,"items":[{"sku":"cup-12","count":31}],"next":null}';
@@ -176,7 +198,7 @@ test("a text that is no JSON is drawn as before, and so is an input that is a co
 
 test("a long JSON output is read whole and only the lines in view are drawn; one over the limit stays in pages", async () => {
   const big = JSON.stringify({ items: Array.from({ length: 1500 }, (_, i) => ({ sku: `cup-${i}`, count: i })) });
-  const { v, cx, rest, reads, tick } = await pane("result", { out: big.slice(0, 24576), outMore: true }, { whole: { out: big } });
+  const { v, cx, rest, reads, tick, view } = await pane("result", { out: big.slice(0, 24576), outMore: true }, { whole: { out: big } });
   let pauses = 0;
   cx.sleepHook = () => { pauses++; return new Promise((r) => setTimeout(r, 0)); };
   let c = await rest();
@@ -188,11 +210,17 @@ test("a long JSON output is read whole and only the lines in view are drawn; one
   // The view 40,000 px down: the timer asks for a frame, which draws the lines there.
   v.dwant.at -= 1000;
   expect(v.fastBusy()).toBe(false);
-  Object.assign(e.handle, { offset: () => ({ x: 0, y: 40000 }), viewport_size: () => ({ width: 500, height: 400 }), content_size: () => ({ width: 500, height: 114076 }) });
+  view.y = 40000;
   expect([v.fastBusy(), tick()]).toEqual([true, 1]);
   c = await rest();
   expect(drawn(c)).toContain('"cup-526"');
   expect(drawn(c)).not.toContain('"cup-1"');
+  // The scroll area follows the JSON's own handle, and the spaces above and below stand for the rest.
+  expect(c.filter((y) => y[0] === "track_scroll").at(-1)[1]).toBe(e.handle);
+  const inside = c.slice(idx(c, "th-traj-out-json")).filter((y) => y[0] === "h").map((y) => y[1]);
+  const [above, below] = [inside.find((y) => y !== 19), inside.findLast((y) => y !== 19 && y > 1000)];
+  expect(above + below + e.drawn.b * 19 - e.drawn.a * 19).toBe(6004 * 19);
+  expect(above).toBe(e.drawn.a * 19);
   // Folding the list of a long text lays it out again and keeps nothing of what is in it.
   v.jsonFold(e, 1, cx);
   await rest();
@@ -218,7 +246,7 @@ test("a long JSON output is read whole and only the lines in view are drawn; one
 });
 
 test("a call read again with the same text keeps its folds, and one with another text starts open", async () => {
-  const { v, cx, put, rest, tick } = await pane("result", { out: OUT });
+  const { v, cx, put, rest, tick, released } = await pane("result", { out: OUT });
   await rest();
   v.jsonFold(v.jsonNow("result"), 0, cx);
   // The timer may run before the frame the press asked for.
@@ -232,12 +260,9 @@ test("a call read again with the same text keeps its folds, and one with another
   put({ out: '{"ok":false}' });
   await rest();
   expect(shown(v, "result")).toEqual(["{", '"ok": false', "}"]);
-  // Nothing is kept once the detail is of another call.
-  const { handle } = v.jsonNow("result");
-  let let_go = 0;
-  handle.release = () => { let_go++; };
-  v.jsonDrop();
-  expect([let_go, v.jsonNow("result")]).toEqual([1, null]);
+  // Nothing is kept once the pane is let go of.
+  v.forget();
+  expect([released() > 0, v.djson ?? null]).toEqual([true, null]);
 });
 
 test("Summary has the start of a JSON input and output in colours, and nothing to fold", async () => {
@@ -266,4 +291,90 @@ test("Summary says there is more wherever the coloured start leaves something ou
   const start = JSON.stringify({ note: "d".repeat(900) }).slice(0, 400);
   const p = of({ input: start }, 100);
   expect([p.say, p.json?.at(-1).s.at(-1)[1]]).toEqual(["The summary only", "…"]);
+});
+
+// Lets a test hold a read's answer: answers.shift()(text) gives the oldest one.
+function held(v) {
+  const answers = [];
+  v.pageRead = () => new Promise((ok) => { answers.push((text) => ok({ text, next: null, lines: 1 })); });
+  return answers;
+}
+const many = (n, name = "cup") => JSON.stringify({ items: Array.from({ length: n }, (_, i) => ({ sku: `${name}-${i}`, count: i })) });
+const some = (text) => ({ out: text.slice(0, 24576), outMore: true });
+
+test("a long text whose 200th or 2,000th character is a decimal point is JSON like any other", async () => {
+  for (const [place, long] of [[199, false], [1999, true]]) {
+    const pad = '{"pad":"","price":1.25,"items":'.indexOf(".");
+    const text = `{"pad":"${"p".repeat(place - pad)}","price":1.25,${many(long ? 1500 : 300).slice(1)}`;
+    expect(text[place]).toBe(".");
+    const { v, rest } = await pane("result", long ? some(text) : { out: text }, { whole: { out: text } });
+    await rest();
+    expect(shown(v, "result")).toContain('"price": 1.25,');
+    expect(v.fastBusy()).toBe(v.jsonBusy());
+  }
+});
+
+test("of a call read again and again, only the newest text's rows are drawn, whichever read ends first", async () => {
+  const { v, cx, put, rest, tick, draw } = await pane("result", some(many(1500)), { whole: { out: many(1500) } });
+  await rest();
+  const answers = held(v);
+  put(some(many(1400, "plate")));
+  tick();
+  // The rows before stay, and a press folds them, while the new text is read.
+  draw();
+  expect(shown(v, "result")).toHaveLength(6004);
+  const pauses = [];
+  cx.sleepHook = () => new Promise((r) => pauses.push(r));
+  v.jsonFold(v.jsonNow("result"), 0, cx);
+  put(some(many(1300, "bowl")));
+  tick();
+  expect(answers).toHaveLength(2);
+  answers[1]('{"small":true}');
+  await new Promise((r) => setTimeout(r, 0));
+  answers[0](many(1400, "plate"));
+  cx.sleepHook = null;
+  for (let i = 0; i < 50; i++) { pauses.splice(0).forEach((r) => { r(); }); await new Promise((r) => setTimeout(r, 0)); }
+  await rest();
+  expect(shown(v, "result")).toEqual(["{", '"small": true', "}"]);
+});
+
+test("a layout still running for the rows before does not land on the new ones", async () => {
+  const { v, cx, put, rest, tick, draw } = await pane("result", some(many(1500)), { whole: { out: many(1500) } });
+  await rest();
+  const answers = held(v);
+  put(some(many(1400, "plate")));
+  tick();
+  draw();
+  expect(shown(v, "result")).toHaveLength(6004);
+  const pauses = [];
+  cx.sleepHook = () => new Promise((r) => pauses.push(r));
+  v.jsonFold(v.jsonNow("result"), 3, cx);
+  expect(pauses.length).toBeGreaterThan(0);
+  answers[0]('{"small":true}');
+  cx.sleepHook = null;
+  await new Promise((r) => setTimeout(r, 0));
+  pauses.splice(0).forEach((r) => { r(); });
+  for (let i = 0; i < 100; i++) await new Promise((r) => setTimeout(r, 0));
+  await rest();
+  expect(shown(v, "result")).toEqual(["{", '"small": true', "}"]);
+});
+
+test("a long text that grew only past its first part is read again", async () => {
+  const [one, two] = [many(1500), many(1510)];
+  const { v, put, rest } = await pane("result", { ...some(one), chars: one.length }, { whole: { out: one } });
+  await rest();
+  v.pageRead = async () => ({ text: two, next: null, lines: 1 });
+  put({ ...some(two), chars: two.length });
+  await rest();
+  expect(shown(v, "result")).toHaveLength(6044);
+});
+
+test("a Herdr that does not say where the view is shows a long JSON text in pages, with their buttons, and a short one in colours", async () => {
+  const text = many(1500);
+  const { v, rest } = await pane("result", some(text), { whole: { out: text }, says: false });
+  await rest();
+  expect([v.jsonNow("result"), v.dpage?.result != null]).toEqual([null, true]);
+  const short = await pane("result", { out: OUT }, { says: false });
+  await short.rest();
+  expect(shown(short.v, "result")).toHaveLength(10);
 });

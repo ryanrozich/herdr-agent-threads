@@ -8,9 +8,14 @@
 
 // The kinds of a piece.
 const [NAME, TEXT, NUM, WORD, MARK] = ["name", "text", "num", "word", "mark"];
-const TOKEN = /[ \t\n\r]+|"[^"\\\u0000-\u001f]*(?:\\.[^"\\\u0000-\u001f]*)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\],:]/y;
-// What is left at the end of a text cut off inside a piece.
-const HALF = /^(?:"[^"\\\u0000-\u001f]*(?:\\.[^"\\\u0000-\u001f]*)*\\?|-?(?:0|[1-9]\d*)?(?:\.\d*)?(?:[eE][+-]?)?|t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?)$/;
+const TOKEN = /[ \t\n\r]+|"[^"\\\u0000-\u001f]*(?:\\(?:["\\/bfnrt]|u[\da-fA-F]{4})[^"\\\u0000-\u001f]*)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\],:]/y;
+// What is left at the end of a text cut off inside a piece: of a text, a word or a number's sign, and
+// of a number after its digits (NUM_HALF).
+const NUM_HALF = /^(?:\.|[eE][+-]?)$/;
+const HALF = /^(?:"[^"\\\u0000-\u001f]*(?:\\(?:["\\/bfnrt]|u[\da-fA-F]{4})[^"\\\u0000-\u001f]*)*(?:\\(?:u[\da-fA-F]{0,3})?)?|-|t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?)$/;
+
+// How a JSON object or list begins.
+export const OPENS = /^[ \t\n\r]*[{[]/;
 
 // The pieces of a JSON text in order, spaces with kind null: [[kind, text], ...]. null for a text
 // that is no JSON object or list. cut: the text is the start of a longer one, so it can end
@@ -22,7 +27,7 @@ const STEP_PIECES = 1000;
 const atOnce = (steps) => { for (;;) { const r = steps.next(); if (r.done) return r.value; } };
 function* piecesIn(text, cut = false) {
   const s = String(text ?? "");
-  if (!/^[ \t\n\r]*[{[]/.test(s)) return null;
+  if (!OPENS.test(s)) return null;
   const out = [];
   const stack = [];
   // What may come next: "value", "name", "colon", "comma" or "end". first: right after an opening
@@ -38,6 +43,8 @@ function* piecesIn(text, cut = false) {
     const m = TOKEN.exec(s);
     if (!m) {
       const rest = s.slice(i);
+      const was = out[out.length - 1];
+      if (cut && was?.[0] === NUM && NUM_HALF.test(rest)) { was[1] += rest; return out; }
       if (!cut || !HALF.test(rest) || next === "end") return null;
       if (next === "name" ? rest[0] !== '"' : next !== "value") return null;
       out.push([next === "name" ? NAME : rest[0] === '"' ? TEXT : /[tfn]/.test(rest[0]) ? WORD : NUM, rest]);
@@ -84,7 +91,7 @@ function* piecesIn(text, cut = false) {
 // else -1. n: how many entries that one has.
 // w: the columns its pieces take, of one longer than LONG only about: it is wider than any detail.
 // An empty object or list is one row with its marks.
-const LONG = 2000;
+const LONG = 600;
 export const jsonRows = (text) => atOnce(rowsIn(text));
 // The same in steps (piecesIn): next() until it is done, whose value are the rows.
 export function* rowsIn(text) {
@@ -97,8 +104,10 @@ export function* rowsIn(text) {
   // The piece after i that is no space.
   const after = (i) => { do i++; while (pieces[i]?.[0] === null); return i; };
   for (let i = 0, left = STEP_PIECES; i < pieces.length; i++) {
-    if (left-- === 0) { yield; left = STEP_PIECES; }
     const p = pieces[i];
+    // By how much there is to measure too: a text of wide characters is measured one by one.
+    if (left <= 0) { yield; left = STEP_PIECES; }
+    left -= 1 + (p[1].length >> 4);
     if (p[0] === null) continue;
     const c = p[0] === MARK ? p[1] : "";
     if (c === "{" || c === "[") {
@@ -149,11 +158,13 @@ export const widthOf = (text) => fits(text, 0, Number.MAX_SAFE_INTEGER)[1];
 // Pieces in lines of cols columns, the ones after the first in cols - hang, broken after a space where
 // one stands in the line's second half. A line end in a piece of spaces starts a line too.
 export const wrapPieces = (pieces, cols, hang = 0) => atOnce(wrapIn(pieces, cols, hang));
-const STEP_LINES = 300;
-function* wrapIn(pieces, cols, hang) {
+// How much work a step of laying out does, in units of about a microsecond or two: a row, a line, and
+// each wide character of a line, which are measured one by one. work: what is left of this step's.
+const STEP_WORK = 12000;
+const [ROW_WORK, LINE_WORK, WIDE_WORK] = [8, 40, 2];
+function* wrapIn(pieces, cols, hang, work = { left: STEP_WORK }) {
   const lines = [[]];
   let room = cols;
-  let left = STEP_LINES;
   const put = (k, x, w) => { if (x) lines[lines.length - 1].push([k, x]); room -= w; };
   const fresh = (n) => { lines.push([]); room = Math.max(2, n); };
   for (const [k, x] of pieces) {
@@ -170,11 +181,10 @@ function* wrapIn(pieces, cols, hang) {
       if (w > room && w <= cols - hang) fresh(cols - hang);
     }
     for (let i = 0; i < x.length;) {
-      if (left <= 0) { yield; left = STEP_LINES; }
+      if (work.left <= 0) { yield; work.left = STEP_WORK; }
       if (room <= 0) fresh(cols - hang);
       let [to, w] = fits(x, i, room);
-      // A line of wide characters is measured one by one, which takes longer.
-      left -= w > to - i ? 4 : 1;
+      work.left -= LINE_WORK + (w > to - i ? w * WIDE_WORK : 0);
       // One wide character does not fit in a line's last column.
       if (w > room && lines[lines.length - 1].length) { fresh(cols - hang); continue; }
       if (to < x.length) {
@@ -205,23 +215,22 @@ function shutPieces(rows, i) {
 // row, part, wraps, folds }. row, part: of each line, its row and which of the row's lines it is.
 // wraps: the lines of each row that takes more than one. folds: the rows folded.
 export const jsonLines = (rows, folds, cols) => atOnce(linesIn(rows, folds, cols));
-const STEP_ROWS = 1500;
 // The same in steps (piecesIn).
 export function* linesIn(rows, folds, cols) {
   const out = { cols, folds: new Set(folds), row: [], part: [], wraps: new Map() };
   const rooms = [];
-  for (let i = 0, left = STEP_ROWS; i < rows.length; i++) {
-    if (left-- === 0) { yield; left = STEP_ROWS; }
+  const work = { left: STEP_WORK };
+  for (let i = 0; i < rows.length; i++) {
+    if (work.left <= 0) { yield; work.left = STEP_WORK; }
+    work.left -= ROW_WORK;
     const r = rows[i];
     const room = (rooms[r.d] ??= roomOf(r.d, cols));
     const shut = r.end >= 0 && out.folds.has(i);
     let n = 1;
     if (shut || r.w > room) {
-      const lines = yield* wrapIn(shut ? shutPieces(rows, i) : r.s, room, HANG);
+      const lines = yield* wrapIn(shut ? shutPieces(rows, i) : r.s, room, HANG, work);
       n = lines.length;
       if (n > 1) out.wraps.set(i, lines);
-      left -= n;
-      if (left < 0) left = 0;
     }
     for (let k = 0; k < n; k++) { out.row.push(i); out.part.push(k); }
     if (shut) i = r.end;
@@ -243,7 +252,8 @@ export function lineAt(rows, lay, n) {
 // itself only a start. One that fits so has one value a line; any other is drawn as it is written.
 // all: whether that is all of it.
 export function jsonPeek(text, cols, max, more = false) {
-  const src = String(text ?? "").trim();
+  if (!OPENS.test(text ?? "")) return null;
+  const src = String(text).trim();
   const rows = !more && src.length <= cols * max ? jsonRows(src) : null;
   if (rows && rows.length <= max) {
     const lay = jsonLines(rows, new Set(), cols);
