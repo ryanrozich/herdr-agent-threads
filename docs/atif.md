@@ -98,14 +98,14 @@ The fields from `duration_ms` down are about the whole turn and stand on its las
 |---|---|---|---|
 | `result_ts` | string | ours | When the result was written (ISO 8601). |
 | `tool_result_is_error` | boolean | Harbor | Whether the call failed. Left out when that is not known. |
-| `no_result` | boolean | ours | `true` when the call has no result yet. The entry then has no `content`. |
+| `no_result` | boolean | ours | `true` when no result is recorded for the call, usually because it has none yet. A call with no time of its own can have `content` all the same, so do not drop the text because of this field. |
 | `subagent` | object | ours | The helper's run, on the call that started it. |
 | `subagent.agent` | string | ours | The helper's id. |
 | `subagent.state` | string | ours | The run's state as last recorded, for example `running` or `completed`. |
 | `subagent.tokens` | integer | ours | The tokens the run used. |
 | `subagent.ms` | integer | ours | The run's time in milliseconds. |
 | `subagent.bg` | boolean | ours | `true` when the helper was started in the background and no time for it is recorded. |
-| `subagent_transcript` | string | ours | `not found`: the helper's steps are not in the file, because its transcript was not found or was not accepted, or the helper is below the fourth level. |
+| `subagent_transcript` | string | ours | `not found`: the helper's steps are not in the file, because its transcript was not found, was not accepted or holds no turn, or the helper is below the fourth level. |
 | `subagent_reason` | string | ours | With `subagent_transcript`, why a transcript that was found was not accepted. The text is for a person to read. |
 | `subagent_link` | string | ours | The helper is linked on weaker evidence than usual. The text starts with `id only:` and says why, for a person to read. |
 
@@ -123,4 +123,4 @@ A helper is an agent that a call started. Its steps come from its own transcript
 
 **Nested.** Each trajectory's steps are in its session's order: turn by turn, the user step first, then the agent's steps, then any background updates. The order does not come from `timestamp`, which is left out where the transcript gives no time.
 
-**With `--inline-helpers`.** The steps of all sessions are merged by time, and each session's own steps keep the order above. A step with no time, or a time earlier than the one before it in its session, is placed by that earlier step's time. A helper's steps with no time yet are placed by the time of the call that started it. `timestamp` itself is not changed.
+**With `--inline-helpers`.** The steps of all sessions are merged by the time each is placed by, and each session's own steps keep the order above. A step is placed by its own `timestamp`, unless it has none or the step before it in its session is placed by a later time: then it is placed by that later time. A helper's step is also never placed by an earlier time than the one that places the step holding the call that started the helper. The call's own time, in `tool_calls[].extra.started`, does not count, even when it is later. A step with no time to be placed by comes first. Of steps placed by the same time, a session's come before its helpers', and those of transcripts that no call names come last. `timestamp` itself is not changed.
