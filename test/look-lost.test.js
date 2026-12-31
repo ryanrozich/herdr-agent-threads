@@ -320,7 +320,9 @@ test("a lookup whose commands all run out of time says so after 45 s, not after 
   machine(() => false);
   const p = open();
   expect(await waitFor(() => there(p))).toBe(true);
-  // From now on each command on m1 fails after Herdr's 30 s. A new pane has nothing to show meanwhile.
+  // From now on each command on m1 fails after Herdr's 30 s. A new pane has nothing to show meanwhile:
+  // none is open that could give it its session (takeover.js).
+  p.v.close();
   let q = null;
   const said = [];
   const { root } = box;
@@ -339,6 +341,19 @@ test("a lookup whose commands all run out of time says so after 45 s, not after 
   q = open();
   expect(await waitFor(() => said.length === 2)).toBe(true);
   expect(said).toEqual([false, true]);
+});
+
+test("a pane opened beside one with the session, on a machine that no longer answers, keeps the turns and says that it can't be reached", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  const { root } = box;
+  Object.defineProperty(box, "root", { get() { throw new Error("it took longer than 30 s"); } });
+  const q = open();
+  expect(await waitFor(() => q.v.lostNow())).toBe(true);
+  expect([there(q), q.v.current() === p.v.current(), q.v.lostNow().on, q.v.res.unreachable ?? false]).toEqual([true, true, "m1", false]);
+  expect(q.v.lostSpec({})[2]).toBe("m1 can't be reached");
+  Object.defineProperty(box, "root", { value: root });
 });
 
 // What Herdr answers of m1/t4 while m1 does not get to answer for its terminals, with a shell at its
@@ -397,6 +412,24 @@ test("a terminal on m1 that has finished has no program to name: its agent has e
   const { p } = await shown();
   await lookNow(p, FINISHED);
   expect([p.v.res.ended, p.v.res.unsure]).toEqual(["exited", false]);
+});
+
+test("a pane opened beside one with the session, while m1 names no program, keeps it over a guess until m1 answers", async () => {
+  const { p, get, s } = await shown();
+  // Another transcript of the folder was written last: it is what a lookup with no program guesses.
+  const dir = join(box.root, ".claude/projects", slug("/w/elsewhere"));
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(fixture("--only", "3"), join(dir, "00000000-0000-4000-8000-000000000033.jsonl"));
+  H.hcBy = { "m1/t4": DOWN };
+  // Herdr knows the program from the terminal's own pane.
+  Object.assign(H.state.panes[0], { app: "claude-code", cwd: "/w/elsewhere" });
+  const q = open();
+  await settle();
+  expect(await waitFor(() => !q.v.resolving && q.v.res.unsure)).toBe(true);
+  expect([q.v.sessions.map((x) => x.id), q.v.current() === s, q.v.res.guess]).toEqual([[ID], true, false]);
+  await lookNow(q, get);
+  expect([q.v.sessions.map((x) => x.id), q.v.res.unsure, q.v.res.guess]).toEqual([[ID], false, false]);
+  expect(p.v.current()).toBe(s);
 });
 
 test("a new session the pane waits for is still waited for after m1 named no program", async () => {
