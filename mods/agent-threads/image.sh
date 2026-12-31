@@ -88,8 +88,27 @@ dims() {
 }
 
 k=0
+skip=0
 if [ "$harness" = pi ]; then
-  clips=$(jq -rs --arg re "$PI_CLIP" '.[0].message.content | (if type == "string" then . else [.[]? | select(type == "object" and .type == "text") | (.text // "")] | join("\n") end) | match($re; "g") | .string' "$line")
+  # skip: how many paths a skill's own text has. The prompt shows the skill's command in place of
+  # that text (core/extract-pi.jq as_typed, the same rule), so they have no number. A file is
+  # named by its place in the whole text, as one kept from before is.
+  clips=$(jq -rs --arg re "$PI_CLIP" 'def clips: [match($re; "g") | .string];
+    def typed:
+      . as $t
+      | if test("\\A<skill name=\"[^\"\\n]+\" location=\"[^\"\\n]+\"\u003e\\nReferences are relative to ") | not then $t
+        else ($t | split("\n</skill\u003e")) as $p
+          | (($p | length) - 1) as $last
+          | (first(range(1; $last + 1) as $i
+              | if $i == $last and $p[$i] == "" then ""
+                elif ($p[$i] | startswith("\n\n")) and ($i < $last or 2 < ($p[$i] | length)) then ($p[$i:] | join("\n</skill\u003e"))
+                else empty end) // $t)
+        end;
+    .[0].message.content | (if type == "string" then . else [.[]? | select(type == "object" and .type == "text") | (.text // "")] | join("\n") end)
+    | (typed | clips) as $own | ((clips | length) - ($own | length)), $own[]' "$line")
+  skip=${clips%%[!0-9]*}
+  clips=${clips#"$skip"}
+  k=$skip
   for p in $clips; do
     name=""
     for e in png jpg gif webp; do [ -s "$dir/$uuid-$k.$e" ] && name="$uuid-$k.$e"; done
@@ -99,12 +118,12 @@ if [ "$harness" = pi ]; then
       name="$uuid-$k.$ext"
       if cp "$p" "$tmp" && mv "$tmp" "$dir/$name"; then tmp=$(mktemp "${TMPDIR:-/tmp}/agent-threads-img.XXXXXX"); else k=$((k + 1)); continue; fi
     else
-      [ -e "$p" ] || printf '{"i":%s,"gone":true}\n' "$k"
+      [ -e "$p" ] || printf '{"i":%s,"gone":true}\n' "$((k - skip))"
       k=$((k + 1)); continue
     fi
     wh=$(dims "$dir/$name")
     w=${wh%% *} h=${wh##* }
-    printf '{"i":%s,"file":"%s","w":%s,"h":%s}\n' "$k" "$name" "${w:-0}" "${h:-0}"
+    printf '{"i":%s,"file":"%s","w":%s,"h":%s}\n' "$((k - skip))" "$name" "${w:-0}" "${h:-0}"
     k=$((k + 1))
   done
 fi
@@ -129,7 +148,7 @@ for mt in $types; do
   fi
   wh=$(dims "$dir/$name")
   w=${wh%% *} h=${wh##* }
-  printf '{"i":%s,"file":"%s","w":%s,"h":%s}\n' "$i" "$name" "${w:-0}" "${h:-0}"
+  printf '{"i":%s,"file":"%s","w":%s,"h":%s}\n' "$((i - skip))" "$name" "${w:-0}" "${h:-0}"
   i=$((i + 1))
 done
 
