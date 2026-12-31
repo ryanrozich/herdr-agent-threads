@@ -37,15 +37,16 @@ async function real(parent, name) {
   } catch { return null; }
 }
 
-export async function part(path, from, length) {
+export async function bytes(path, from, length) {
   let f = null;
   try {
     f = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     const b = Buffer.alloc(length);
     const { bytesRead } = await f.read(b, 0, length, from);
-    return b.toString("utf8", 0, bytesRead);
+    return b.subarray(0, bytesRead);
   } catch { return null; } finally { await f?.close().catch(() => {}); }
 }
+export const part = async (path, from, length) => (await bytes(path, from, length))?.toString("utf8") ?? null;
 
 // What a call was about, in a few words: the first of these its input has.
 const ABOUT = ["description", "command", "file_path", "path", "pattern", "query", "url", "prompt"];

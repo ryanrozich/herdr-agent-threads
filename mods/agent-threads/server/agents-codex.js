@@ -5,7 +5,7 @@
 // A first line is read once, and of an agent's file after that only the end, once it has changed.
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { AT_ONCE, line1, parse, part, stat, statesOf, str } from "./agents.js";
+import { AT_ONCE, bytes, line1, parse, part, stat, statesOf, str } from "./agents.js";
 import nojq from "./nojq.js";
 
 // Of a first line, which holds the whole system prompt too, the part with who started it; the
@@ -13,10 +13,11 @@ import nojq from "./nojq.js";
 const HEAD = 16 * 1024;
 const FIRST_MAX = 16 * 1024 * 1024;
 const TAILS = [64 * 1024, 1024 * 1024];
-// The model is written once a turn, which can be further from the end than that. It is then
-// looked for from the file's beginning, so many bytes at a time and this far at most.
+// The model is written once a turn, which can be much further from the end. It is looked for from
+// the end on back, in parts that grow to CHUNK, and this far at most.
 const CHUNK = 1024 * 1024;
-const MODEL_MAX = 32 * 1024 * 1024;
+const MODEL_MAX = 64 * 1024 * 1024;
+const CONTEXT = '"turn_context"';
 // How many day folders, and how many agents' ends, are kept, the oldest let go of first.
 const DAYS = 1024;
 const KEEP = 16384;
@@ -47,30 +48,44 @@ function about(p) {
 }
 const CALLS = new Set(["function_call", "custom_tool_call", "local_shell_call", "web_search_call"]);
 
-// How an agent stands, from its file's last lines, as tailState of agents.js has it: { at, model,
-// effort, end, last }. end: how its last turn ended, null while one is under way.
+// How an agent stands, from its file's last lines, as tailState of agents.js has it: { at, end,
+// last }. end: how its last turn ended, null while one is under way. last: why, where it failed.
 export function codexTail(lines, from = null) {
   let out = null;
   let ended = false;
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i].includes('"type"') ? parse(lines[i]) : null;
-    if (!l || !isObj(l.payload) || l.type === "session_meta" || (l.type !== "turn_context" && typeof l.payload.type !== "string")) continue;
+    if (!l || !isObj(l.payload) || l.type === "session_meta" || typeof l.payload.type !== "string") continue;
     if (from != null && Number.isInteger(l.ordinal) && l.ordinal < from) break;
     const p = l.payload;
-    if (!out) { const at = Date.parse(l.timestamp ?? ""); out = { at: Number.isFinite(at) ? at : null, model: null, effort: null, end: null, last: null }; }
-    if (l.type === "turn_context") { out.model ??= str(p.model, 80); out.effort ??= str(p.effort, 40); }
-    else if (l.type === "event_msg" && !ended && /^(task|turn)_(started|complete|aborted)$/.test(p.type)) {
+    if (!out) { const at = Date.parse(l.timestamp ?? ""); out = { at: Number.isFinite(at) ? at : null, end: null, last: null }; }
+    if (l.type === "event_msg" && !ended && /^(task|turn)_(started|complete|aborted)$/.test(p.type)) {
       ended = true;
       out.end = p.type.endsWith("_started") ? null : p.error ? "failed" : p.type === "turn_aborted" ? "stopped" : "done";
+      if (out.end === "failed" && line1(p.error.message)) out.last = { kind: "text", name: null, text: line1(p.error.message) };
     } else if (l.type === "response_item" && !out.last) {
       if (p.type === "message" && p.role === "assistant") {
         const t = (Array.isArray(p.content) ? p.content : []).findLast((b) => typeof b?.text === "string" && line1(b.text));
         if (t) out.last = { kind: "text", name: null, text: line1(t.text) };
       } else if (CALLS.has(p.type)) out.last = { kind: "call", name: str(p.name, 80) ?? (p.type === "web_search_call" ? "web_search" : p.type === "local_shell_call" ? "shell" : "tool"), text: about(p) };
     }
-    if (ended && out.last && out.model) break;
+    if (ended && out.last) break;
   }
   return out;
+}
+
+// The model and effort of the last turn that whole lines, as bytes, name: { model, effort }, or null
+// when they name none of the agent's own. Those before its place from are its parent's.
+function lastContext(b, from) {
+  for (let at = b.lastIndexOf(CONTEXT); at >= 0; at = at > 0 ? b.lastIndexOf(CONTEXT, at - 1) : -1) {
+    const end = b.indexOf(10, at);
+    if (end < 0) continue;
+    const l = parse(b.toString("utf8", b.lastIndexOf(10, at) + 1, end));
+    if (l?.type !== "turn_context" || !str(l.payload?.model)) continue;
+    if (from != null && Number.isInteger(l.ordinal) && l.ordinal < from) return { model: null, effort: null };
+    return { model: str(l.payload.model, 80), effort: str(l.payload.effort, 40) };
+  }
+  return null;
 }
 
 // f of each, so many at a time, in their order.
@@ -133,37 +148,43 @@ export function createCodexAgents({ keep = KEEP } = {}) {
       if (text == null) return null;
       const lines = text.split("\n");
       v = codexTail(at > 0 ? lines.slice(1) : lines, from);
-      if (at === 0 || (v?.last && v.model)) break;
+      if (at === 0 || v?.last) break;
     }
-    if (v) Object.assign(v, v.model ? note(path, v) : await modelOf(path, st, from));
+    // An end that is all one long result says nothing else.
+    v = { at: null, end: null, last: null, ...v, ...await modelOf(path, st, from) };
     put(tails, path, { sig, v });
     return v;
   }
   function put(map, key, v) { map.delete(key); map.set(key, v); if (map.size > keep) map.delete(map.keys().next().value); }
-  const note = (path, { model, effort }, at = 0) => { put(models, path, { model, effort, at }); return { model, effort }; };
-  // The model of an agent whose end does not say it: the one read last, or else its first. at: how
-  // far a file that had none was read, to go on from there.
+  // The model an agent works with: the one its file names last. to: up to where the file was looked
+  // through, at a line's beginning, so that the next time only what came since is.
   async function modelOf(path, st, from) {
     const was = models.get(path);
-    if (was?.model) return { model: was.model, effort: was.effort };
-    let at = was?.at ?? 0;
-    while (at < Math.min(st.size, MODEL_MAX)) {
-      const text = await part(path, at, Math.min(CHUNK, st.size - at));
-      if (!text) break;
-      const end = text.lastIndexOf("\n") + 1;
-      for (const t of text.slice(0, end).split("\n")) {
-        const l = t.includes('"turn_context"') ? parse(t) : null;
-        if (l?.type !== "turn_context" || !str(l.payload?.model) || (from != null && Number.isInteger(l.ordinal) && l.ordinal < from)) continue;
-        return note(path, { model: str(l.payload.model, 80), effort: str(l.payload.effort, 40) });
-      }
-      // The last line may not be whole yet. One longer than a part is passed over.
-      if (!end && st.size - at <= CHUNK) break;
-      at += end ? Buffer.byteLength(text.slice(0, end)) : CHUNK;
+    const floor = was && was.to <= st.size ? was.to : 0;
+    let got = null;
+    let to = null;
+    let hi = st.size;
+    // The parts of a line whose beginning is not read yet, the last first.
+    let rest = [];
+    for (let size = CHUNK / 16; hi > floor && !got && st.size - hi < MODEL_MAX; size = Math.min(size * 4, CHUNK)) {
+      const lo = Math.max(floor, hi - size);
+      const b = await bytes(path, lo, hi - lo);
+      if (!b || b.length < hi - lo) return { model: was?.model ?? null, effort: was?.effort ?? null };
+      hi = lo;
+      if (to == null && b.includes(10)) to = lo + b.lastIndexOf(10) + 1;
+      const cut = lo > floor ? b.indexOf(10) + 1 : 0;
+      if (lo > floor && !cut) { rest.push(b); continue; }
+      const text = Buffer.concat([b.subarray(cut), ...rest.reverse()]);
+      rest = [b.subarray(0, cut)];
+      got = lastContext(text, from);
     }
-    return note(path, { model: null, effort: null }, at);
+    // Not all of what came since was looked through: which model it is now is not known.
+    const { model, effort } = got ?? (hi > floor ? { model: null, effort: null } : { model: was?.model ?? null, effort: was?.effort ?? null });
+    put(models, path, { model, effort, to: to ?? floor });
+    return { model, effort };
   }
-  // The day folders from lo to hi, times, under the folder of all sessions, oldest first. A link is
-  // none.
+  // The day folders from lo to hi, times, under the folder of all sessions, oldest first:
+  // [{ dir, t }]. A link is none.
   async function days(top, lo, hi) {
     const inside = async (dir, re) => { try { return (await readdir(dir, { withFileTypes: true })).filter((d) => d.isDirectory() && re.test(d.name)).map((d) => d.name).sort(); } catch { return []; } };
     const out = [];
@@ -171,7 +192,7 @@ export function createCodexAgents({ keep = KEEP } = {}) {
       if (Date.UTC(+y + 1, 0) <= lo || Date.UTC(+y, 0) > hi) continue;
       for (const mo of await inside(join(top, y), /^\d{2}$/)) {
         if (Date.UTC(+y, +mo) <= lo || Date.UTC(+y, mo - 1) > hi) continue;
-        for (const d of await inside(join(top, y, mo), /^\d{2}$/)) { const t = Date.UTC(+y, mo - 1, +d); if (t >= lo && t <= hi) out.push(join(top, y, mo, d)); }
+        for (const d of await inside(join(top, y, mo), /^\d{2}$/)) { const t = Date.UTC(+y, mo - 1, +d); if (t >= lo && t <= hi) out.push({ dir: join(top, y, mo, d), t }); }
       }
     }
     return out;
@@ -183,24 +204,35 @@ export function createCodexAgents({ keep = KEEP } = {}) {
     if (!basename(file).includes(`${thread}_`)) return own.t;
     if (begun.has(file)) return begun.get(file);
     let t = own.t;
-    for (const d of await days(own.top, 0, own.t)) { try { if ((await readdir(d)).some((n) => n.includes(thread))) { t = dayOf(d).t; break; } } catch { /* gone since */ } }
+    for (const d of await days(own.top, 0, own.t)) { try { if ((await readdir(d.dir)).some((n) => n.includes(thread))) { t = d.t; break; } } catch { /* gone since */ } }
     put(begun, file, t);
     return t;
   }
 
-  // The agents a thread started, and those they started, whose files are in these folders.
-  async function under(root, dirs) {
+  // The agents a thread started, and those they started: { ...metaOf, path, st } by id. dirs: the day
+  // folders from the session's first on, each looked in once, up to the day the session (hi), or an
+  // agent of it, was last written in, and one more, for they go by the computer's own time.
+  async function under(root, dirs, hi) {
     const by = new Map();
-    for (const d of dirs) for (const m of await kidsOf(d)) { if (!by.has(m.up)) by.set(m.up, []); by.get(m.up).push(m); }
     const found = new Map();
-    for (const ups = [root]; ups.length;) {
-      for (const m of by.get(ups.pop()) ?? []) {
+    for (const d of dirs) {
+      if (d.t > hi + DAY) break;
+      const look = [];
+      for (const m of await kidsOf(d.dir)) {
+        if (!by.has(m.up)) by.set(m.up, []);
+        by.get(m.up).push(m);
+        if (m.up === root || found.has(m.up)) look.push(m);
+      }
+      while (look.length) {
+        const m = look.pop();
         const st = m.id === root ? null : await stat(m.path);
         if (!st) continue;
+        const was = found.get(m.id);
         // Of a thread's two files the one written last is the thread.
-        if (!found.has(m.id)) ups.push(m.id);
-        else if (found.get(m.id).st.mtimeMs >= st.mtimeMs) continue;
+        if (was && was.st.mtimeMs >= st.mtimeMs) continue;
         found.set(m.id, { ...m, st });
+        hi = Math.max(hi, st.mtimeMs);
+        if (!was) look.push(...by.get(m.id) ?? []);
       }
     }
     return found;
@@ -211,16 +243,9 @@ export function createCodexAgents({ keep = KEEP } = {}) {
     const st = await stat(file);
     const root = st && await who(file, true);
     if (!root) return reply([]);
-    // The day folders an agent can be in: from the session's first to the one it, or an agent of
-    // it, was last written in. A day more at each end, for they go by the computer's own time.
     const own = dayOf(dirname(file));
-    const lo = own && await firstDay(file, root.id, own) - DAY;
-    let found = new Map();
-    for (let hi = st.mtimeMs, past = null; hi !== past;) {
-      past = hi;
-      found = await under(root.id, own ? await days(own.top, lo, hi + DAY) : [dirname(file)]);
-      for (const m of found.values()) hi = Math.max(hi, m.st.mtimeMs);
-    }
+    const dirs = own ? await days(own.top, await firstDay(file, root.id, own) - DAY, Number.POSITIVE_INFINITY) : [{ dir: dirname(file), t: 0 }];
+    const found = await under(root.id, dirs, st.mtimeMs);
     const agents = await inTurn([...found.values()], async (m) => {
       const t = await tail(m.path, m.st, m.from);
       return {

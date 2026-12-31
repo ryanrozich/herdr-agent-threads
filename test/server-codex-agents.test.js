@@ -190,6 +190,15 @@ test("the model is found where the end of the file does not say it, and is not t
   // The one nearer the end, not the first, when both parts read of the end are needed.
   h.put(D1, 3, [first(3, 10, 1), context(10, "first"), context(11, "second"), out(12, 200000), says(13, "Hm.")], 13);
   expect((await h.ask(main)).agents.find((x) => x.id === uuid(3)).model).toBe("second");
+  // A later turn with another model, its end far behind it: not the first, nor one read before.
+  const two = [first(6, 10, 1), context(10, "first"), out(11, 1500000), { ...context(12, "sécond"), pad: "é".repeat(700001) }, out(13, 1500000), says(14, "Mm.")];
+  const d = h.put(D1, 6, two.slice(0, 3), 13);
+  const six = async () => (await h.ask(main)).agents.find((x) => x.id === uuid(6)).model;
+  expect(await six()).toBe("first");
+  appendFileSync(d, two.slice(3).map((l) => `${JSON.stringify(l)}\n`).join(""));
+  expect(await six()).toBe("sécond");
+  h.put(D1, 7, [first(7, 10, 1), ...two.slice(1)], 13);
+  expect((await h.ask(main)).agents.find((x) => x.id === uuid(7)).model).toBe("sécond");
   // None said yet, and then one.
   const b = h.put(D1, 4, [first(4, 10, 1), says(11, "No model yet.")], 11);
   expect((await h.ask(main)).agents.find((x) => x.id === uuid(4)).model).toBe(null);
@@ -220,6 +229,23 @@ test("an agent's own agent that began days after the session was last written is
   h.put("2027/01/05", 3, [first(3, 6 * 86400, 2), says(6 * 86400, "Late.")], 9 * 86400);
   h.put("2027/01/08", 4, [first(4, 9 * 86400, 3), says(9 * 86400, "Later still.")], 9 * 86400);
   expect((await h.ask(main)).agents.map((a) => a.id).sort()).toEqual([uuid(2), uuid(3), uuid(4)]);
+});
+
+test("an agent that writes all the time does not hold the answer, and each day is looked in once", async () => {
+  const h = home();
+  const main = h.put(D1, 1, [first(1, 0)], 10);
+  // Each one started by the one before it, a day later.
+  const N = 40;
+  for (let i = 2; i < N; i++) h.put(new Date(T0 + (i - 1) * 86400e3).toISOString().slice(0, 10).replaceAll("-", "/"), i, [first(i, 10, i - 1), says(11, "Hm.")], (i - 1) * 86400);
+  expect((await h.ask(main)).count).toBe(N - 2);
+  const a = h.at(D1, 90);
+  h.put(D1, 90, [first(90, 10, 1), says(11, "Busy.")], 11);
+  const busy = setInterval(() => { appendFileSync(a, `${JSON.stringify(says(12, "On it."))}\n`); }, 1);
+  try {
+    const t = Date.now();
+    expect((await h.ask(main)).count).toBe(N - 1);
+    expect(Date.now() - t).toBeLessThan(3000);
+  } finally { clearInterval(busy); }
 });
 
 test("a day folder that is a link is left out", async () => {
@@ -307,6 +333,9 @@ test("codexTail: each kind of call by name and in a few words, and the older nam
   expect(last({ type: "function_call", name: "plan", arguments: "" })).toEqual({ kind: "call", name: "plan", text: null });
   const end = (type) => codexTail([JSON.stringify(line(1, "event_msg", { type }))]).end;
   expect(["turn_complete", "turn_aborted", "turn_started", "token_count"].map(end)).toEqual(["done", "stopped", null, null]);
+  // Why it failed is what it said last.
+  expect(codexTail([says(1, "Trying."), ends(2, { error: { message: "You've hit your usage limit.\nTry again later." } })].map((l) => JSON.stringify(l)))).toMatchObject({ end: "failed", last: { kind: "text", name: null, text: "You've hit your usage limit." } });
+  expect(codexTail([says(1, "Trying."), ends(2, { error: { message: 5 } })].map((l) => JSON.stringify(l)))).toMatchObject({ end: "failed", last: { text: "Trying." } });
   expect(codexTail(["", "{", "null"])).toBe(null);
   expect([metaOf(null), metaOf({ type: "session_meta", payload: { id: "../x" } })]).toEqual([null, null]);
 });
