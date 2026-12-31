@@ -8,6 +8,7 @@ import { allHeld, apartOf, firstKey, turnBy } from "./core/held.js";
 import { fileKey } from "./remote.js";
 import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, seatKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 import { stepBack } from "./endwin.js";
+import { landingDue } from "./landdue.js";
 // How long what came in at the end waits for its heights (rowsWait): a few draws.
 const END_WAIT_MS = 150;
 export class HoldMethods {
@@ -36,10 +37,7 @@ export class HoldMethods {
       mine = this.heldBytes();
       // TRIM_TO of what the pane's other sessions leave: of the whole room, less them, it went
       // below zero once they held more than TRIM_TO of it, and the session kept one turn.
-      const k = mine > room ? trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w) : 0;
-      // Every pane on the session moves its keys and rows with the turns, now: none draws a
-      // frame with keys of the old numbering (one VM, one thread).
-      if (k) { this.trimmedAll(s, k); mine = this.heldBytes(); }
+      if (mine > room && this.trimTo(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w)) mine = this.heldBytes();
     }
     this.mem.bytes = mine;
     return false;
@@ -68,8 +66,7 @@ export class HoldMethods {
       if (over <= 0) break;
       if (sharers(o).some((p) => p.current() === o)) continue;
       const w = shareWeight(o, this.paneWeight());
-      const k = trim(o, Math.max(0, sessionBytes(o, w) - over), w);
-      if (k) this.trimmedAll(o, k);
+      this.trimTo(o, Math.max(0, sessionBytes(o, w) - over), w);
     }
   }
   // Past the budget, the Inspector's rows of turns not held go before any turn does.
@@ -79,6 +76,16 @@ export class HoldMethods {
   rowsWent() {
     this.shareDue = true;
     if (this.resting || !this.traj) this.ledgerMemo = this.ledgerShown = this.ledgerJob = null;
+  }
+  // Trims s to bytes (budget.js trim). Every pane on it moves its keys and rows with the turns, now:
+  // none draws a frame with keys of the old numbering (one VM, one thread). Also when the turns
+  // beside the run were all that went and no number moved. Whether any turn went.
+  trimTo(s, bytes, w) {
+    const was = apartOf(s.turns);
+    const k = trim(s, bytes, w);
+    if (!k && apartOf(s.turns) === was) return false;
+    this.trimmedAll(s, k);
+    return true;
   }
   // Every pane that holds s, this one first, after trim() let k of its turns go.
   trimmedAll(s, k) {
@@ -101,8 +108,7 @@ export class HoldMethods {
         const room = BUDGET - windowBytes(this.mem);
         const mine = this.heldBytes();
         const w = shareWeight(s, this.paneWeight());
-        const k = mine > room ? trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w) : 0;
-        if (k) this.trimmedAll(s, k);
+        if (mine > room) this.trimTo(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
       } else this.sideOver(s);
     }
     if (this.mem) this.mem.bytes = this.heldBytes();
@@ -198,7 +204,8 @@ export class HoldMethods {
     this.shiftKeys(si, k);
     if (this.follow || this.toBottom || this.scrollTo) return;
     const key = firstKey(s, si);
-    this.scrollTo = { key: this.topKey ?? key, how: "top", keep: true };
+    // A jump no layout has shown yet goes first: the row at the top is the one it left.
+    this.scrollTo = landingDue(this, true) ?? { key: this.topKey ?? key, how: "top", keep: true };
     if (had && !this.stay) this.stay = { key, y: 0, end: 0, off: this.offNow(), rows: null, slots: null, q: had.q };
   }
   // What the list was laid out for, besides its rows (rowsWait).
@@ -350,8 +357,7 @@ export class HoldMethods {
     const room = BUDGET - windowBytes(this.mem);
     const mine = this.heldBytes();
     if (mine <= room) return;
-    const k = trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
-    if (k) this.trimmedAll(s, k);
+    this.trimTo(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
   }
   trimmedOlder(s, si, k) {
     const its = (key) => typeof key === "string" && key.startsWith(`${si}:`);

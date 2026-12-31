@@ -7,6 +7,8 @@
 // can be, so a notification's row in the same second keeps its id. Plain JavaScript with no
 // Herdr imports.
 
+import { apartOf } from "./held.js";
+
 // The time the session itself has for a turn's prompt, or null. A time that is only when the
 // prompt was first seen (turn.tsSeen, turns.js clockStart) is no part of the turn: another
 // reader has another one, or none.
@@ -33,13 +35,33 @@ function baseOf(turn) {
   return base;
 }
 
+// The id of a turn held beside its session's run (core/held.js), as it was given with it: its count
+// is among turns that are not held.
+const given = new WeakMap();
+export const giveId = (turn, id) => { if (id) given.set(turn, id); };
+export const givenId = (turn) => given.get(turn) ?? null;
+// The counts turnIds and turnId start from in the run: before, and no less than those of the turns
+// beside it, which all come first. (A session opened at its end does not know the counts before.)
+function countsIn(turns, before) {
+  const apart = apartOf(turns);
+  if (!apart) return before;
+  const seen = new Map(before ?? []);
+  for (const t of apart.values()) {
+    const [, b, k] = /^(.*)\|(\d+)$/.exec(givenId(t) ?? "") ?? [];
+    if (b && Number(k) > (seen.get(b) ?? 0)) seen.set(b, Number(k));
+  }
+  return seen;
+}
+// Whether id can be this turn's: the same time and prompt, whatever its count.
+export const idFits = (id, turn) => String(id).startsWith(`${baseOf(turn)}|`);
+
 // Every turn of a session under its fingerprint; with ids, only the turns from the seconds
 // those ids name (the count for repeats only ever counts turns from the same second). before:
 // the counts of turns no longer in turns that came first (carryIds), so a repeat keeps its count
-// in the whole session.
+// in the whole session. A turn beside the run is under the id it was given.
 export function turnIds(turns, ids = null, before = null) {
   const only = ids ? new Set(Array.from(ids, (id) => String(id).split("|")[0])) : null;
-  const seen = new Map(before ?? []);
+  const seen = new Map(countsIn(turns, before) ?? []);
   const out = new Map();
   for (const t of turns) {
     if (only && !only.has(secOf(t))) continue;
@@ -48,13 +70,15 @@ export function turnIds(turns, ids = null, before = null) {
     seen.set(b, k);
     out.set(`${b}|${k}`, t);
   }
+  for (const t of apartOf(turns)?.values() ?? []) { const id = givenId(t); if (id) out.set(id, t); }
   return out;
 }
 
 export function turnId(turns, turn, before = null) {
   const b = baseOf(turn);
+  if (turn.n < 1) return givenId(turn) ?? `${b}|1`;
   const sec = secOf(turn);
-  let k = before?.get(b) ?? 0;
+  let k = countsIn(turns, before)?.get(b) ?? 0;
   for (const t of turns) { if (t !== turn && secOf(t) !== sec) continue; if (baseOf(t) === b) k++; if (t === turn) break; }
   return `${b}|${k}`;
 }
