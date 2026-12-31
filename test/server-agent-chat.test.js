@@ -83,6 +83,14 @@ test("a fork's session starts at its own prompt, with its caller's records copie
   for (const agent of ["af1", "af2"]) expect(list(await S.ask("turns", { agent }))).toEqual([["peer", "main", "Check the tax", "It is right.", true]]);
 });
 
+test("a fork's thinking is its own, not its caller's", async () => {
+  const thinks = (s, t) => line(s, "assistant", [{ type: "thinking", thinking: t, signature: "x" }]);
+  const S = session([user(0, "Get the checkout ready"), thinks(1, "The caller weighs it."), says(2, "I started one.")].map((l) => ({ ...l, isSidechain: false })));
+  S.agent("af1", sub("Copied", { isFork: true }), [...S.main.map((l) => ({ ...l, isSidechain: true })), call(5, "toolu_f", "Agent", { prompt: "Check the tax" }), result(6, "toolu_f", "Fork started", [{ type: "text", text: "Check the tax" }]), thinks(7, "The fork adds it up."), says(8, "It is right.")]);
+  const said = JSON.stringify(await S.ask("thinking", { agent: "af1", n: 1 }));
+  expect([said.includes("The fork adds it up."), said.includes("The caller weighs it.")]).toEqual([true, false]);
+});
+
 test("a subagent a skill started has its first record as its prompt", async () => {
   const S = session();
   S.agent("as1", sub("review"), [user(1, "You review changes.", { isMeta: true }), says(2, "Nothing to say.")]);
