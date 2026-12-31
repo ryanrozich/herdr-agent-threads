@@ -1316,7 +1316,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
     // There, its record, its transcript and that one's copy come in one call.
     if (at) told = sessionLines(await runSh(at, "locate.sh", ["session", P.root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null));
     if (at && !told && !at.lost) at.sign?.();
-    const text = told ? told.text : at?.lost || at?.busy ? null : await (at ? whenFree(() => readTextFile(path, { on: at.on })) : readTextFile(path)).catch((e) => { if (at && !noteBusy(at, e)) { at.lost = true; at.why = errLine(e); } return null; });
+    const text = told ? told.text : at?.lost ? null : await (at ? whenFree(() => readTextFile(path, { on: at.on })) : readTextFile(path)).catch((e) => { if (at && !noteBusy(at, e)) { at.lost = true; at.why = errLine(e); } return null; });
     id = recordSession(text);
     tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
     if (id) via = "record";
@@ -3199,7 +3199,7 @@ export default class Threads extends View {
   lookWatch(cx) {
     sweepAsks();
     askAgain();
-    askFree();
+    askFree(this, cx);
     const { on } = splitAddress(this.terminal ?? "");
     if (!lookLost(this, askKey(on))) return;
     if (on && !this.current()) { this.res = { kind: "remote", on, unreachable: true, why: LOOK_LOST, tries: this.lookStalls }; this.lostSince ??= Date.now(); }

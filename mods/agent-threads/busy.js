@@ -45,7 +45,9 @@ export function whenFree(ask) {
     go();
   });
 }
-// On each pane's 1 s timer.
-export function askFree(now = Date.now()) {
+// On pane v's 1 s timer. Its session's read that ended with the refusal is made again too, since nothing
+// else would: a session nobody has read yet has no follow.
+export function askFree(v, cx, now = Date.now()) {
   for (const w of [...waits()]) if (now - w.at >= BUSY_MS) { waits().delete(w); w.go(); }
+  if (!v.reading && !v.resting && isBusy(v.current()?.error)) v.read(cx);
 }

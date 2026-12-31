@@ -16,6 +16,7 @@ import { TEST_LIMIT_MS } from "./limits.js";
 setup();
 setDefaultTimeout(TEST_LIMIT_MS);
 const SAID = "16 execs are running already";
+const NONE = { current: () => null };
 const open = [];
 afterEach(() => { for (const { v, timer } of open.splice(0)) { clearInterval(timer); v.close(); } cleanup(); });
 
@@ -47,7 +48,7 @@ async function paneOn(full, quick = false) {
   const look = () => { if (!v.sessions) return; if (v.res?.unreachable || v.lost || v.current()?.lost) said.add("lost"); if (v.current() && v.res.unsure) said.add("unsure"); if (v.res?.ended) said.add("ended"); for (const e of [v.res?.error, v.current()?.error]) if (e) said.add(e); };
   cx.notifyHook = look;
   v.init(H.state.props, cx);
-  open.push({ v, timer: setInterval(() => { v.lookWatch(cx); if (quick) askFree(Date.now() + BUSY_MS); look(); }, 100) });
+  open.push({ v, timer: setInterval(() => { v.lookWatch(cx); if (quick) askFree(NONE, null, Date.now() + BUSY_MS); look(); }, 100) });
   return { m, v, cx, file, said, asks: () => H.log.filter((e) => e[0] === "exec-on" && String(e[3]).endsWith("locate.sh")).length };
 }
 const loaded = (v) => () => Boolean(v.current()?.loaded && !v.reading && !v.resolving);
@@ -55,10 +56,10 @@ const loaded = (v) => () => Boolean(v.current()?.loaded && !v.reading && !v.reso
 test("a refused command is made again a moment later, up to its number of tries, and any other fault is said at once", async () => {
   let n = 0;
   const busy = (till) => () => { n++; if (n < till) throw new Error(`\`herdr.exec\`: ${SAID}`); return n; };
-  const later = async (k) => { for (; k > 0; k--) { askFree(Date.now() + BUSY_MS); await sleep(0); } };
+  const later = async (k) => { for (; k > 0; k--) { askFree(NONE, null, Date.now() + BUSY_MS); await sleep(0); } };
   const p = whenFree(busy(4));
   await sleep(0);
-  askFree(Date.now());
+  askFree(NONE, null);
   await sleep(0);
   expect(n).toBe(1);
   await later(3);
@@ -106,7 +107,7 @@ test("a pane with turns keeps them while its machine is full, says its words, an
   expect(await waitFor(() => Boolean(v.current().error), 25000)).toBe(true);
   expect([v.current().turns.length, v.bannerTitles(), [...said]]).toEqual([3, ["Could not read the transcript"], [SAID]]);
   m.full = false;
-  v.read(cx);
+  // By itself.
   expect(await waitFor(() => v.current().turns.length === 4 && !v.reading, 15000)).toBe(true);
   // What the window knows of the machine stayed: it is not asked who it is again.
   expect([v.bannerTitles(), hellos()]).toEqual([[], known]);
@@ -174,4 +175,22 @@ test("a record that has to be read apart waits for room as well", async () => {
     expect(await waitFor(() => !v.resolving, 15000)).toBe(true);
     expect([v.res.kind, v.res.unsure, said.has("lost")]).toEqual(["found", unsure, false]);
   }
+});
+
+test("a pane that knows its session and has not read it says the words, and reads it by itself once there is room", async () => {
+  const { m, v, cx, said } = await paneOn(true, true);
+  // The look finds room, and the read after it does not.
+  const read = v.read;
+  v.read = function (cx) { m.full = this.current()?.loaded ? m.full : (this.tried ??= true); return read.call(this, cx); };
+  m.full = false;
+  expect(await waitFor(() => Boolean(v.current()?.error), 25000)).toBe(true);
+  const cards = [];
+  const { empty } = v;
+  v.empty = function (t, icon, title, body, ...rest) { cards.push([title, body]); return empty.call(this, t, icon, title, body, ...rest); };
+  draw(v, cx);
+  expect([v.current().turns.length, cards]).toEqual([0, [["Couldn't read this session", SAID]]]);
+  v.read = read;
+  m.full = false;
+  expect(await waitFor(loaded(v), 15000)).toBe(true);
+  expect([v.current().turns.length, v.current().error, said.has("lost")]).toEqual([3, null, false]);
 });
