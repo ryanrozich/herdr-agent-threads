@@ -8,14 +8,15 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-// The end of a transcript that is read, first and then, when it has no line that says how the
-// agent stands (a last result can be long), once more.
+// The end of a transcript that is read, first and then, when it lacks what the agent said last or
+// its model (a last result can be long), once more. HEAD: its beginning, for when it started.
 const TAILS = [64 * 1024, 1024 * 1024];
+const HEAD = 64 * 1024;
 const META_MAX = 256 * 1024;
 const RUN_MAX = 16 * 1024 * 1024;
 const AT_ONCE = 16;
 // How many files' parts are kept, the oldest let go of first.
-const KEEP = 4096;
+const KEEP = 16384;
 const WORDS = 200;
 const ID = /^[0-9A-Za-z_-]{1,80}$/;
 
@@ -48,9 +49,16 @@ async function part(path, from, length) {
 const ABOUT = ["description", "command", "file_path", "path", "pattern", "query", "url", "prompt"];
 const about = (input) => { for (const k of ABOUT) { const t = line1(input?.[k]); if (t) return t; } return null; };
 
+// How each way a message can end leaves its agent. A call that waits for its result is not among
+// them, and neither is a message still being written.
+const ENDS = { end_turn: "done", stop_sequence: "done", max_tokens: "done", refusal: "failed" };
+// What Claude Code writes as the person's message when they stop an agent.
+const STOPPED = "[Request interrupted by user";
+const stoppedBy = (content) => (Array.isArray(content) ? content : [{ type: "text", text: content }]).some((b) => b?.type === "text" && typeof b.text === "string" && b.text.startsWith(STOPPED));
+
 // How an agent stands, from its transcript's last lines: { at, model, effort, end, last }.
-// end: "done" when its last message ended its turn, "failed" when that was an error of the API,
-// else null. last: what it said last, or the call it made after that. null when the lines
+// end: "done" when its last message ended its turn, "failed" when that was an error of the API or
+// a refusal, "stopped" when a person stopped it there, else null. last: what it said last, or the call it made after that. null when the lines
 // hold no message of a person's or the model's.
 export function tailState(lines) {
   let out = null;
@@ -60,7 +68,7 @@ export function tailState(lines) {
     if (l?.type !== "user" && l?.type !== "assistant") continue;
     const at = Date.parse(l.timestamp ?? "");
     if (!out) {
-      const end = l.type !== "assistant" ? null : l.isApiErrorMessage === true ? "failed" : l.message?.stop_reason === "end_turn" ? "done" : null;
+      const end = l.type !== "assistant" ? (stoppedBy(l.message?.content) ? "stopped" : null) : l.isApiErrorMessage === true ? "failed" : ENDS[l.message?.stop_reason] ?? null;
       out = { at: Number.isFinite(at) ? at : null, model: null, effort: null, end, last: null };
     }
     if (l.type !== "assistant") continue;
@@ -79,41 +87,64 @@ export function tailState(lines) {
   return out;
 }
 
+// When a transcript starts, from its first lines, or null. A fork's file can begin with copies of
+// its caller's records, whose times are not its own.
+export function startOf(text, fork = false) {
+  if (fork && parse(text.split("\n", 1)[0])?.type !== "fork-context-ref") return null;
+  const at = Date.parse(/"timestamp":"([^"\\]{1,40})"/.exec(text)?.[1] ?? "");
+  return Number.isFinite(at) ? at : null;
+}
+
+const STATES = ["open", "done", "failed", "stopped"];
+const statesOf = (agents) => Object.fromEntries(STATES.map((s) => [s, agents.filter((a) => a.state === s).length]));
+
 // createAgents(): list(file, { run, limit }) answers the op. Its reads are kept between calls.
 export function createAgents() {
   const kept = new Map();
-  // What make gives for a file, again only once the file has changed.
-  async function once(path, st, make) {
-    const sig = `${st.ino}.${st.size}.${st.mtimeMs}`;
-    const was = kept.get(path);
+  // What make gives for a file, again only once the file has changed. A read that failed
+  // (undefined) is not kept: the next request tries again.
+  async function once(key, sig, make) {
+    const was = kept.get(key);
     if (was?.sig === sig) return was.v;
     const v = await make();
-    kept.delete(path);
-    kept.set(path, { sig, v });
+    if (v === undefined) return null;
+    kept.delete(key);
+    kept.set(key, { sig, v });
     if (kept.size > KEEP) kept.delete(kept.keys().next().value);
     return v;
   }
+  const sigOf = (st) => `${st.ino}.${st.size}.${st.mtimeMs}`;
   const whole = async (path, max) => {
     const st = await stat(path);
-    return !st || st.size > max ? null : once(path, st, async () => parse(await part(path, 0, st.size)));
+    return !st || st.size > max ? null : once(path, sigOf(st), async () => { const t = await part(path, 0, st.size); return t == null ? undefined : parse(t); });
   };
-  const tail = (path, st) => once(path, st, async () => {
+  const tail = (path, st) => once(path, sigOf(st), async () => {
+    let got = null;
     for (const size of TAILS) {
       const from = Math.max(0, st.size - size);
-      const lines = ((await part(path, from, st.size - from)) ?? "").split("\n");
-      const got = tailState(from > 0 ? lines.slice(1) : lines);
-      if (got || from === 0) return got;
+      const text = await part(path, from, st.size - from);
+      if (text == null) return undefined;
+      const lines = text.split("\n");
+      got = tailState(from > 0 ? lines.slice(1) : lines);
+      if (from === 0 || (got?.last && got.model)) break;
     }
-    return null;
+    return got;
+  });
+  // A file's beginning stays as it is while the file grows.
+  const started = (path, st, fork) => once(`${path}\n`, `${st.ino}`, async () => {
+    const text = await part(path, 0, Math.min(st.size, HEAD));
+    return text == null ? undefined : startOf(text, fork) ?? undefined;
   });
   // A run's journal: each agent's label, and whether its result is in.
   const journal = async (dir) => {
     const path = join(dir, "journal.jsonl");
     const st = await stat(path);
     if (!st || st.size > RUN_MAX) return new Map();
-    return once(path, st, async () => {
+    const got = await once(path, sigOf(st), async () => {
+      const text = await part(path, 0, st.size);
+      if (text == null) return undefined;
       const out = new Map();
-      for (const t of ((await part(path, 0, st.size)) ?? "").split("\n")) {
+      for (const t of text.split("\n")) {
         const l = t ? parse(t) : null;
         if (typeof l?.agentId !== "string") continue;
         const a = out.get(l.agentId) ?? { label: null, end: null };
@@ -124,6 +155,7 @@ export function createAgents() {
       }
       return out;
     });
+    return got ?? new Map();
   };
   // The transcripts in a folder, newest first.
   async function found(dir) {
@@ -136,7 +168,8 @@ export function createAgents() {
     }
     return out.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs || (a.id < b.id ? -1 : 1));
   }
-  async function agent(dir, { id, st }, log) {
+  // log: the journal of the run it is in. over: that run has ended.
+  async function agent(dir, { id, st }, log, over) {
     const path = join(dir, `agent-${id}.jsonl`);
     const m = (await whole(join(dir, `agent-${id}.meta.json`), META_MAX)) ?? {};
     const t = await tail(path, st);
@@ -144,53 +177,59 @@ export function createAgents() {
     const team = m.taskKind === "in_process_teammate";
     // Claude Code notes the end of a subagent (finished) and of a run's agent (the journal);
     // an error of the API ends one too, and is no answer. A teammate has no such note: it is
-    // done with each turn, until it is written to again.
-    const state = j?.end === "failed" || t?.end === "failed" ? "failed" : j?.end === "done" || m.finished === true || t?.end === "done" ? "done" : "open";
+    // done with each turn, until it is written to again. One a person stopped has not finished,
+    // and neither has one whose run ended before it did.
+    const state = j?.end === "failed" || t?.end === "failed" ? "failed" : j?.end === "done" ? "done" : t?.end === "stopped" ? "stopped" : m.finished === true || t?.end === "done" ? "done" : over ? "stopped" : "open";
     return {
       id, kind: team ? "teammate" : log ? "workflow" : "subagent",
       name: (team ? str(m.name) : null) ?? j?.label ?? str(m.description) ?? str(m.name) ?? str(m.agentType) ?? id,
       type: str(m.agentType, 80), color: str(m.color, 40), model: t?.model ?? str(m.model, 80), effort: t?.effort ?? null,
       up: typeof m.parentAgentId === "string" && ID.test(m.parentAgentId) ? m.parentAgentId : null, call: str(m.toolUseId),
-      state, at: t?.at ?? Math.round(st.mtimeMs), last: t?.last ?? null,
+      state, started: await started(path, st, m.isFork === true), at: t?.at ?? Math.round(st.mtimeMs), last: t?.last ?? null,
     };
   }
-  async function agentsOf(dir, limit, log = null) {
+  // Every agent in a folder, newest first.
+  async function agentsOf(dir, log = null, over = false) {
     const all = await found(dir);
     const out = [];
-    for (let i = 0; i < Math.min(all.length, limit); i += AT_ONCE) out.push(...await Promise.all(all.slice(i, Math.min(i + AT_ONCE, limit)).map((a) => agent(dir, a, log))));
-    return { agents: out, count: all.length };
+    for (let i = 0; i < all.length; i += AT_ONCE) out.push(...await Promise.all(all.slice(i, i + AT_ONCE).map((a) => agent(dir, a, log, over))));
+    return out;
   }
+  // A run and its agents, by one rule: { row, agents }, or null when it has none.
   async function runOf(session, flows, run) {
     const dir = await real(flows, run);
     if (!dir) return null;
-    const all = await found(dir);
-    if (!all.length) return null;
-    const log = await journal(dir);
-    const end = await whole(join(session, "workflows", `${run}.json`), RUN_MAX);
-    let done = 0;
-    let failed = 0;
-    for (const { id } of all) { const e = log.get(id)?.end; if (e === "done") done++; else if (e === "failed") failed++; }
+    const kin = await real(session, "workflows");
+    const end = kin && await whole(join(kin, `${run}.json`), RUN_MAX);
     // A run says how it ended: completed, failed or killed. One with no such file goes on.
     const status = str(end?.status, 40);
-    return { run, name: str(end?.workflowName), state: status == null ? "open" : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed", count: all.length, done, failed, at: Math.round(all[0].st.mtimeMs) };
+    const agents = await agentsOf(dir, await journal(dir), status != null);
+    if (!agents.length) return null;
+    // Until then its name is in its script's: <name>-<run>.js.
+    const scripts = kin && !end && await real(kin, "scripts");
+    const script = scripts ? (await names(scripts)).find((n) => n.endsWith(`-${run}.js`)) : null;
+    const begun = agents.map((a) => a.started).filter((t) => t != null);
+    const row = {
+      run, name: str(end?.workflowName) ?? str(script?.slice(0, -`-${run}.js`.length)), state: status == null ? "open" : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed",
+      count: agents.length, states: statesOf(agents), started: begun.length ? Math.min(...begun) : null, at: Math.max(...agents.map((a) => a.at)),
+    };
+    return { row, agents };
   }
 
   // The session's own agents and its workflow runs, or with run the agents of that one.
-  // limit: how many agents, and how many runs, the newest; count and run_count are of all.
+  // limit: how many agents, and how many runs, the newest; count, states and run_count are of all.
   async function list(file, { run = null, limit }) {
     const session = file.replace(/\.jsonl$/, "");
-    const none = { agents: [], count: 0, runs: [], run_count: 0 };
-    const top = await real(dirname(session), basename(session)).then((s) => s && real(s, "subagents"));
-    if (!top) return none;
+    const reply = (agents, runs = []) => ({ now: Date.now(), agents: agents.slice(0, limit), count: agents.length, states: statesOf(agents), runs: runs.slice(0, limit), run_count: runs.length });
+    const own = await real(dirname(session), basename(session));
+    const top = own && await real(own, "subagents");
+    if (!top) return reply([]);
     const flows = await real(top, "workflows");
-    if (run != null) {
-      const dir = flows && await real(flows, run);
-      return dir ? { ...none, ...await agentsOf(dir, limit, await journal(dir)) } : none;
-    }
+    if (run != null) return reply((flows && await runOf(own, flows, run))?.agents ?? []);
     const runs = [];
-    for (const n of flows ? (await names(flows)).filter((x) => ID.test(x)) : []) { const r = await runOf(session, flows, n); if (r) runs.push(r); }
+    for (const n of flows ? (await names(flows)).filter((x) => ID.test(x)) : []) { const r = await runOf(own, flows, n); if (r) runs.push(r.row); }
     runs.sort((a, b) => b.at - a.at || (a.run < b.run ? -1 : 1));
-    return { ...await agentsOf(top, limit), runs: runs.slice(0, limit), run_count: runs.length };
+    return reply(await agentsOf(top), runs);
   }
   return { list };
 }

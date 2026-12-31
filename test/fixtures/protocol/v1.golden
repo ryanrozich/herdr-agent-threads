@@ -304,11 +304,11 @@
 
 # agents: the session's subagents and teammates, and its workflow runs
 > {"id":"agents-1","v":1,"op":"agents","file":"$FILE","harness":"claude"}
-< {"id":"agents-1","v":1,"ok":{"agents":[{"id":"a0000000000000001","kind":"subagent","name":"Find the auth mock","type":"Explore","color":null,"model":"model-a","effort":null,"up":null,"call":"toolu_000002_Task","state":"done","at":1793523716000,"last":{"kind":"text","name":null,"text":"The range math is sound."}}],"count":1,"runs":[],"run_count":0}}
+< {"id":"agents-1","v":1,"ok":{"now":"$NOW","agents":[{"id":"a0000000000000001","kind":"subagent","name":"Find the auth mock","type":"Explore","color":null,"model":"model-a","effort":null,"up":null,"call":"toolu_000002_Task","state":"done","started":1793523702000,"at":1793523716000,"last":{"kind":"text","name":null,"text":"The range math is sound."}}],"count":1,"states":{"open":0,"done":1,"failed":0,"stopped":0},"runs":[],"run_count":0}}
 
 # agents of a workflow run the session does not have: none
 > {"id":"agents-2","v":1,"op":"agents","file":"$FILE","harness":"claude","run":"wf_none"}
-< {"id":"agents-2","v":1,"ok":{"agents":[],"count":0,"runs":[],"run_count":0}}
+< {"id":"agents-2","v":1,"ok":{"now":"$NOW","agents":[],"count":0,"states":{"open":0,"done":0,"failed":0,"stopped":0},"runs":[],"run_count":0}}
 
 # agents of a session of an agent that keeps none beside it: bad_request
 > {"id":"agents-3","v":1,"op":"agents","file":"$FILE","harness":"codex"}
