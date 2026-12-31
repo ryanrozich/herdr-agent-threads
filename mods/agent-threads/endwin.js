@@ -705,10 +705,11 @@ export function shownNote(s) {
 }
 // Whether the pane can say what all of s adds up to: "whole" (every turn is held, or the ones
 // before are summed: sumsBefore), "coming" (its end is shown while the rest of it is read, by a
-// server that sends the sums with the page that takes the end's place, or by the pane itself) or
+// server that sends the sums with the page that takes the end's place, or by the pane itself, or
+// its file is read by the pane and more of it is still to come: behind, main.js read) or
 // "none" (an older server's, or a read that failed: until one gets there, nothing is on its way).
 export function totalsOf(s, caps) {
-  if (s.endTail) return !s.error && !s.missing && (!s.srv || sumsOk(caps)) ? "coming" : "none";
+  if (s.endTail || s.behind) return !s.error && !s.missing && (!s.srv || sumsOk(caps)) ? "coming" : "none";
   return !droppedOf(s) || sumsBefore(s) ? "whole" : "none";
 }
 
