@@ -6,7 +6,7 @@
 // nothing to the ones that go.
 import { droppedOf, windowState } from "./budget.js";
 import { leaveReach, reachPlace } from "./endwin.js";
-import { TALL_TOP } from "./shared.js";
+import { TALL_TOP, TOP_BAND } from "./shared.js";
 
 // How long a place waits for the copy that takes it. Longer, a Chat opened anew would go there.
 const OVER_FRESH_MS = 10000;
@@ -46,13 +46,17 @@ export function placeOver(terminal, now = Date.now()) {
 export function anchorOf(p) {
   const [rows, pre, [from, to]] = [p.rowsMemo ?? [], p.preArr, p.viewRange ?? [0, 0]];
   if (pre?.length !== rows.length + 1) return null;
+  // A turn whose top is under the header, taller than the pane: the one before it shows only in that strip.
+  let under = null;
   for (let i = from; i < Math.min(to, rows.length); i++) {
     const y = Math.round(pre[i] - (p.listOff ?? 0));
     // An item that comes along with the one before it (main.js landTop) is not landed on by itself.
     const led = (rows[i - 1]?.kind === "wtop" || rows[i - 1]?.kind === "afold") && rows[i - 1].turnKey === rows[i].key;
-    if (y >= TALL_TOP && !led && /(^|:)\d+:\d+(?=:|$)/.test(rows[i].key)) return y < (p.listH || Infinity) ? { key: rows[i].key, y } : null;
+    if (led || y <= 0 || !/(^|:)\d+:\d+(?=:|$)/.test(rows[i].key)) continue;
+    if (y >= TALL_TOP) return y < (p.listH || Infinity) ? { key: rows[i].key, y } : under;
+    under = { key: rows[i].key, y: TOP_BAND };
   }
-  return null;
+  return under;
 }
 // A key's session in pane p and its turn's number in the whole session, as the pane that kept it counted.
 function turnOf(p, k, key) {

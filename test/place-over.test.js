@@ -339,6 +339,18 @@ test("what is kept of the height: the first item clear of the header, and where 
   expect([at(0, { preArr: null }), at(0, { preArr: [0, 10] })]).toEqual([null, null]);
 });
 
+test("a turn taller than the pane whose top is at the header's edge or under it is the place, not the turn before", () => {
+  const rows = [{ key: "0:1" }, { key: "0:2" }, { key: "0:3" }];
+  const at = (y) => anchorOf({ rowsMemo: rows, preArr: [0, 1000, 3000, 5000], viewRange: [0, 2], listOff: 1000 - y, listH: 500 });
+  // As a jump leaves it (main.js landTall).
+  expect(at(TALL_TOP)).toEqual({ key: "0:2", y: TALL_TOP });
+  expect([at(TALL_TOP - 1), at(1)]).toEqual([{ key: "0:2", y: TOP_BAND }, { key: "0:2", y: TOP_BAND }]);
+  // From its top on it is the first item of the list, which is the place then.
+  expect([at(0), at(-300)]).toEqual([null, null]);
+  // With a later item in view, that one: its height is exact.
+  expect(anchorOf({ rowsMemo: rows, preArr: [0, 1000, 1200, 5000], viewRange: [0, 3], listOff: 990, listH: 500 })).toEqual({ key: "0:3", y: 210 });
+});
+
 test("the Chat goes to that item at that height, by its turn's number in the new copy", async () => {
   world(fixture("--extra", "12"));
   const was = await open(await build());
