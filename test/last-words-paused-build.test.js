@@ -1,0 +1,82 @@
+// bun test: the newest turn's last words come while a build of the rows, which has reached the end,
+// waits a draw to size them (mods/agent-threads/main.js buildStep, job.sizing). The build was
+// recorded as one of the session as it is now, so nothing built that row again: it stayed without
+// the words, and as running. Made-up sessions only.
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync } from "node:fs";
+import { draw, fakeMachine, pane, setup } from "./render-harness.js";
+import { claudeOn, cleanup, endServer, idle, paneOn, place, replyLine, session, sleep, waitFor } from "./endwin-harness.js";
+import { droppedOf } from "../mods/agent-threads/budget.js";
+import { reply } from "../mods/agent-threads/core/turns.js";
+
+setup();
+afterEach(cleanup);
+
+const part = (n, id, text, stop) => { const o = JSON.parse(replyLine(n, text)); o.message.id = id; o.message.stop_reason = stop; return `${JSON.stringify(o)}\n`; };
+const look = (v, cx) => { draw(v, cx); v.rows(); };
+
+// A Chat on 120 turns, the newest still open, with a build of every row that waits to size them.
+async function waiting(local) {
+  const src = session(119);
+  const file = local ? src : claudeOn(fakeMachine("m1"), src);
+  if (!local) endServer("m1");
+  const { v, cx } = local ? await pane(file) : await paneOn("m1/t4");
+  const s = v.current();
+  while (droppedOf(s)) { place(v, "0:1", "0:1"); v.olderCheck(cx); await sleep(5); await waitFor(() => idle(v, s)); }
+  const add = async (text) => {
+    const was = s.version;
+    appendFileSync(file, text);
+    v.read(cx);
+    expect(await waitFor(() => s.version !== was && !v.reading)).toBe(true);
+  };
+  await add(part(119, "msg_first", "first words", "tool_use"));
+  for (let i = 0; i < 6; i++) look(v, cx);
+  // A build of every row, stopped at least once on its way: one that never stopped starts over.
+  v.dropKept();
+  v.rowsKey = null;
+  v.rowBuild = null;
+  v.buildMax = () => -1;
+  for (let i = 0; i < 50 && !(v.rowJob?.from?.own && v.rowJob.from.ti >= 10 && !v.rowJob.sizing); i++) { draw(v, cx); cx.flush(0); }
+  expect(v.rowJob?.from?.own).toBe(true);
+  // The last slice reaches the end, and one row's height takes longer than the slice has: the
+  // rest wait for the next draw.
+  const { height } = v;
+  v.buildMax = () => 300;
+  let n = 0;
+  v.height = function (...a) {
+    if (++n === 20) { const t = performance.now(); while (performance.now() - t < 320); }
+    return height.apply(this, a);
+  };
+  draw(v, cx);
+  v.height = height;
+  expect([Boolean(v.rowJob?.sizing), v.rowJob?.sizing?.info.resume ?? null]).toEqual([true, null]);
+  return { v, cx, s, add };
+}
+// What the newest turn's rows say, but for the turn itself, which is compared by its answer.
+const newest = (v, s) => v.rows().filter((r) => r.turn && r.turn.n === s.turns.length).map(({ s: _s, turn, ...r }) => `${JSON.stringify(r)} ${reply(turn)} ${turn.done}`);
+
+for (const local of [false, true]) {
+  test(`the last words of the newest turn show when they come while its row waits to be sized, ${local ? "in a session on this computer" : "through a server"}`, async () => {
+    const { v, cx, s, add } = await waiting(local);
+    await add(part(119, "msg_last", "the last words", "end_turn"));
+    expect(s.turns.at(-1).done).toBe(true);
+    // As Herdr does it: another draw only when the pane asks for one.
+    // The frame asked for when the build paused is the one that ends it.
+    cx.flush(0);
+    let asked = true;
+    const { notify } = cx;
+    cx.notify = (...a) => { asked = true; return notify.apply(cx, a); };
+    let draws = 0;
+    for (; asked && draws < 40; draws++) { asked = false; draw(v, cx); cx.flush(0); }
+    expect(draws).toBeLessThan(40);
+    expect(v.rowJob ?? null).toBe(null);
+    const got = newest(v, s);
+    expect(got.join()).toContain("the last words");
+    v.dropKept();
+    v.rowsKey = null;
+    v.rowBuild = null;
+    v.buildMax = () => 1000;
+    look(v, cx);
+    expect(got).toEqual(newest(v, s));
+  });
+}
