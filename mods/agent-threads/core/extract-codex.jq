@@ -4,15 +4,21 @@
 #   p      a prompt   {o: "human", ts, t}, with pasted images {img: [media types], u: "<turn id>_<ordinal>"}
 #                     a subagent's message  {o: "peer", ts, t, n: its name}
 #   t      assistant text (commentary and the final answer)  {t, ts}, and a: 1 when Codex marks it
-#          as the answer (the message's phase is final_answer)
+#          as the answer (the message's phase is final_answer). A message the agent sends to
+#          the person by a tool while it works on is only an item of its own (delivery)
 #   w      a task Codex starts by itself, with no prompt  {o: "goal", ts}: only a goal's. The
 #          context it writes for it is never read
 #   u      tool call  {n: tool name, id: call id, ts, in: its input in up to 120 characters}
-#   x      a call's output  {id, ts, f: whether it failed}: extract.sh turns each output line
-#          into a short "_x" line before jq, so the output is never parsed here
+#   x      a call's output  {id, ts, f: whether its text says it failed}, and s: 1 when the tool
+#          itself says so at its start: extract.sh turns each output line into a short "_x" line
+#          before jq, so the output is never parsed here
+#   y      a command ended  {f: whether it failed, by its own exit code}, for the call that ran
+#          it (core/ran.js). Commands that end one after another with nothing between are one
 #   m      token use of one model response  {id, u: {i,o,cr,cc}, ts}, and w: the model's context
 #          window, when the count states it (model_context_window)
-#   e      error message  {t}
+#          After a compaction Codex writes the last count's running total again with a last use
+#          of all zeros and the size of the shortened context: {id, c: that size, ts}, no u
+#   e      error message  {t}, and d: 1 when the turn's end states it (task_complete's error)
 #   d      end of a turn  {ms, ts}
 #   i      an interrupted turn  {ts}
 #   c      compaction  {ts}
@@ -77,14 +83,22 @@ def usage:
 
 def event_msg($l; $p):
   if $p.type == "item_completed" and $p.item.type == "UserMessage" then prompt($l; $p)
+  elif $p.type == "item_completed" and $p.item.type == "AgentMessage" and ($p.item.delivery | type) == "string" then
+    ($p.item.content | blocks_text) as $t
+    | if ($t | length) > 0 then {k: "t", t: ($t | cap), ts: $l.timestamp} + (if $p.item.phase == "final_answer" then {a: 1} else {} end) else empty end
   elif $p.type == "token_count" and ($p.info | type) == "object" and ($p.info.last_token_usage | type) == "object" then
     # A rate-limit update repeats the last count: the running total names the response.
-    {k: "m", id: "t\($p.info.total_token_usage.total_tokens // $l.timestamp)", ts: $l.timestamp, u: ($p.info.last_token_usage | usage)}
+    ($p.info.last_token_usage | usage) as $u
+    | {k: "m", id: "t\($p.info.total_token_usage.total_tokens // $l.timestamp)", ts: $l.timestamp}
+    + (if ($p.info.last_token_usage.total_tokens | type) == "number" and $p.info.last_token_usage.total_tokens > 0 and $u == {i: 0, o: 0, cr: 0, cc: 0}
+       then {c: $p.info.last_token_usage.total_tokens} else {u: $u} end)
     # Each count states the window of the model that answered, so a model changed mid-session
     # (or the same model with another window) shows from its first count on.
     + (if ($p.info.model_context_window | type) == "number" and $p.info.model_context_window > 0 then {w: $p.info.model_context_window} else {} end)
   elif $p.type == "task_started" and ($p.turn_attribution.turn_trigger? // null) == "goal" then {k: "w", o: "goal", ts: $l.timestamp}
-  elif $p.type == "task_complete" then {k: "d", ms: ($p.duration_ms // 0), ts: $l.timestamp}
+  elif $p.type == "task_complete" then
+    ($p.error | if type == "object" then .message else . end | if type == "string" and length > 0 then {k: "e", t: cap, d: 1} else empty end),
+    {k: "d", ms: ($p.duration_ms // 0), ts: $l.timestamp}
   elif $p.type == "turn_aborted" then {k: "i", ts: $l.timestamp}
   elif $p.type == "error" then {k: "e", t: (($p.message // "") | tostring | cap)}
   elif $p.type == "thread_name_updated" and ($p.thread_name | type) == "string" then {k: "title", t: $p.thread_name}
@@ -116,7 +130,8 @@ def response_item($l; $p):
 (fromjson? // empty) | select(type == "object")
 | . as $l
 | ($l.payload // {}) as $p
-| if $l.type == "_x" then (if ($p.call_id | type) == "string" then {k: "x", id: $p.call_id, ts: $l.timestamp, f: ($p.f == true)} else empty end)
+| if $l.type == "_x" then (if ($p.call_id | type) == "string" then {k: "x", id: $p.call_id, ts: $l.timestamp, f: ($p.f == true)} + (if $p.s == true then {s: 1} else {} end) else empty end)
+  elif $l.type == "_y" then {k: "y", f: ($p.f == true)}
   elif $l.type == "event_msg" then event_msg($l; $p)
   elif $l.type == "response_item" then response_item($l; $p)
   elif $l.type == "turn_context" then {k: "ctx", m: ($p.model // null), e: ($p.effort // null)}

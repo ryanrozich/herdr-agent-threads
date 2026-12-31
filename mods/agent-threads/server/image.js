@@ -6,7 +6,10 @@
 // Claude Code, Codex and Pi; an OpenCode session's images are not served yet (its tile says so).
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { IMAGE_PAGE_MIN, IMAGE_PAGE_MAX } from "./protocol.js";
+
+const { piTyped } = createRequire(import.meta.url)("./nojq.js");
 
 // The most of one image a reply carries, in bytes before base64 (a multiple of 3, so the pages'
 // base64 texts join into one). A request's max is within protocol.js IMAGE_PAGE_MIN..MAX.
@@ -34,14 +37,17 @@ export function magic(buf) {
 // The first line of file that matches, or "" when none does or the file is not there (grep
 // -m 1, as image.sh finds it). A grep that did not finish (its time ran out, it could not be
 // run, the file could not be read) throws: the line may well be there, so the server answers
-// internal, which a client tries again, not read_failed.
-function grepLine(file, flag, pattern, env) {
+// internal, which a client tries again, not read_failed. live: as runGroup's (index.js).
+function grepLine(file, flag, pattern, env, live) {
   return new Promise((resolve, reject) => {
-    execFile("grep", ["-m", "1", flag, "-e", pattern, "--", file], { encoding: "utf8", maxBuffer: LINE_MAX, env: { ...env, LC_ALL: "C" }, timeout: GREP_MS }, (err, stdout) => {
+    const send = (sig) => child.kill(sig);
+    const child = execFile("grep", ["-m", "1", flag, "-e", pattern, "--", file], { encoding: "utf8", maxBuffer: LINE_MAX, env: { ...env, LC_ALL: "C" }, timeout: GREP_MS }, (err, stdout) => {
+      live?.delete(send);
       if (!err) resolve(String(stdout ?? ""));
       else if (err.code === 1 || !existsSync(file)) resolve("");
       else reject(new Error(`the transcript could not be searched: ${err.killed ? "grep ran out of time" : String(err.code ?? err.message)}`));
     });
+    live?.add(send);
   });
 }
 const parse = (line) => { try { return JSON.parse(line); } catch { return null; } };
@@ -73,10 +79,10 @@ function clip(path) {
 // The images of the prompt whose line is u, in the order the reader numbered them: each
 // { mt, buf }, { gone: true } or { none: true }. null when the line is not found or the
 // harness has none to serve.
-export async function readImages({ file, harness, u, env = process.env }) {
+export async function readImages({ file, harness, u, env = process.env, live = null }) {
   if (harness === "claude") {
     if (!/^[0-9a-f-]+$/.test(u)) return null;
-    const l = parse(await grepLine(file, "-F", `"uuid":"${u}"`, env));
+    const l = parse(await grepLine(file, "-F", `"uuid":"${u}"`, env, live));
     if (!l) return null;
     return [...list(l.message?.content), ...list(l.attachment?.prompt)].filter((b) => b.type === "image")
       .map((b) => block(b.source?.media_type ?? "", b.source?.data));
@@ -86,18 +92,19 @@ export async function readImages({ file, harness, u, env = process.env }) {
     const ord = Number(/_(\d+)$/.exec(u)?.[1] ?? Number.NaN);
     if (!Number.isInteger(ord)) return null;
     for (let back = 1; back <= 3; back++) {
-      const l = parse(await grepLine(file, "-E", `^\\{"timestamp":"[^"]*","ordinal":${ord - back},`, env));
+      const l = parse(await grepLine(file, "-E", `^\\{"timestamp":"[^"]*","ordinal":${ord - back},`, env, live));
       const blocks = list(l?.payload?.content).filter((b) => b.type === "input_image" && String(b.image_url ?? "").startsWith("data:"));
       if (blocks.length) return blocks.map((b) => { const [head, data] = b.image_url.split(";base64,"); return block(head.slice(5), data); });
     }
     return null;
   }
   if (harness === "pi") {
-    const l = parse(await grepLine(file, "-F", `"id":"${u}"`, env));
+    const l = parse(await grepLine(file, "-F", `"id":"${u}"`, env, live));
     if (!l) return null;
     const c = l.message?.content;
     const text = typeof c === "string" ? c : list(c).filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n");
-    return [...[...text.matchAll(PI_CLIP)].map((m) => clip(m[0])),
+    // Numbered as the reader does: a skill's own text is not in the prompt, nor are its paths.
+    return [...[...piTyped(text).matchAll(PI_CLIP)].map((m) => clip(m[0])),
       ...list(c).filter((b) => b.type === "image").map((b) => block(b.mimeType ?? "", b.data))];
   }
   return null;
@@ -109,7 +116,7 @@ export async function readImages({ file, harness, u, env = process.env }) {
 // with no request for it. A timer does that (later(ms, fn), which must not keep the process
 // alive), so the bytes go whether or not another image request comes.
 const unref = (ms, fn) => { const t = setTimeout(fn, ms); t.unref?.(); return t; };
-export function imageStore({ bytes = 64 * 1024 * 1024, keepMs = 120000, now = Date.now, later = unref } = {}) {
+export function imageStore({ bytes = 64 * 1024 * 1024, keepMs = 120000, now = Date.now, later = unref, live = null } = {}) {
   const kept = new Map();
   const sizeOf = (images) => images.reduce((n, im) => n + (im.buf?.length ?? 0), 0);
   let timer = false;
@@ -129,7 +136,7 @@ export function imageStore({ bytes = 64 * 1024 * 1024, keepMs = 120000, now = Da
       for (const [k, e] of kept) if (t - e.at > keepMs) kept.delete(k);
       let e = kept.get(key);
       if (!e) {
-        const images = await readImages({ file: req.file, harness: req.harness, u: req.u, env });
+        const images = await readImages({ file: req.file, harness: req.harness, u: req.u, env, live });
         if (!images) return null;
         e = { images, size: sizeOf(images), at: t };
       }

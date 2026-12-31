@@ -4,10 +4,11 @@
 // loop at the end of main.js copies each method of HoldMethods onto the pane's class, so `this` is
 // the pane, as in a method written there. Nothing here keeps state.
 import { newSession } from "./core/turns.js";
-import { allHeld, apartOf, firstKey, turnBy } from "./core/held.js";
+import { allHeld, apartOf, firstKey, holds, turnBy } from "./core/held.js";
 import { fileKey } from "./remote.js";
 import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, seatKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 import { stepBack } from "./endwin.js";
+import { landingDue } from "./landdue.js";
 // How long what came in at the end waits for its heights (rowsWait): a few draws.
 const END_WAIT_MS = 150;
 export class HoldMethods {
@@ -36,10 +37,7 @@ export class HoldMethods {
       mine = this.heldBytes();
       // TRIM_TO of what the pane's other sessions leave: of the whole room, less them, it went
       // below zero once they held more than TRIM_TO of it, and the session kept one turn.
-      const k = mine > room ? trim(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w) : 0;
-      // Every pane on the session moves its keys and rows with the turns, now: none draws a
-      // frame with keys of the old numbering (one VM, one thread).
-      if (k) { this.trimmedAll(s, k); mine = this.heldBytes(); }
+      if (mine > room && this.trimTo(s, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO), w)) mine = this.heldBytes();
     }
     this.mem.bytes = mine;
     return false;
@@ -68,8 +66,7 @@ export class HoldMethods {
       if (over <= 0) break;
       if (sharers(o).some((p) => p.current() === o)) continue;
       const w = shareWeight(o, this.paneWeight());
-      const k = trim(o, Math.max(0, sessionBytes(o, w) - over), w);
-      if (k) this.trimmedAll(o, k);
+      this.trimTo(o, Math.max(0, sessionBytes(o, w) - over), w);
     }
   }
   // Past the budget, the Inspector's rows of turns not held go before any turn does.
@@ -80,11 +77,25 @@ export class HoldMethods {
     this.shareDue = true;
     if (this.resting || !this.traj) this.ledgerMemo = this.ledgerShown = this.ledgerJob = null;
   }
-  // Every pane that holds s, this one first, after trim() let k of its turns go.
+  // Trims s to bytes (budget.js trim). Every pane on it moves its keys and rows with the turns, now:
+  // none draws a frame with keys of the old numbering (one VM, one thread). Also when the turns
+  // beside the run were all that went and no number moved. Whether any turn went.
+  trimTo(s, bytes, w) {
+    const was = apartOf(s.turns);
+    const k = trim(s, bytes, w);
+    if (!k && apartOf(s.turns) === was) return false;
+    this.trimmedAll(s, k);
+    return true;
+  }
+  // Every pane that holds s, this one first, after trim() let k of its turns go. The keys of all
+  // of them first, then each one's rows, which take long in a long session: Herdr can stop the work
+  // there, and a pane left with old keys named another turn. The Inspector then sent that turn as
+  // its reader's pick, and took the Chat to it, off the way to the first turn (Home).
   trimmedAll(s, k) {
     const all = [this, ...sharers(s).filter((p) => p !== this)];
+    for (const p of all) p.trimmedKeys(s, k);
     for (const p of all) {
-      p.trimmed(s, k);
+      p.trimmedRows(s, k);
       if (p !== this && p.mem) p.mem.bytes = p.heldBytes();
     }
   }
@@ -101,8 +112,7 @@ export class HoldMethods {
         const room = BUDGET - windowBytes(this.mem);
         const mine = this.heldBytes();
         const w = shareWeight(s, this.paneWeight());
-        const k = mine > room ? trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w) : 0;
-        if (k) this.trimmedAll(s, k);
+        if (mine > room) this.trimTo(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
       } else this.sideOver(s);
     }
     if (this.mem) this.mem.bytes = this.heldBytes();
@@ -148,9 +158,12 @@ export class HoldMethods {
     for (const p of sharers(s)) p.readFollowing = true;
     if (this.mem) this.mem.bytes = this.heldBytes();
   }
-  // This pane's part of a trim of s: its current session's (trimmedCurrent) or an older one's
-  // (trimmedOlder), by where s is in its own list.
+  // This pane's part of a trim of s: its keys, then its rows.
   trimmed(s, k) {
+    this.trimmedKeys(s, k);
+    this.trimmedRows(s, k);
+  }
+  trimmedKeys(s, k) {
     const si = this.sessions.indexOf(s);
     if (si < 0) return;
     stepBack(this, si, k);
@@ -161,6 +174,16 @@ export class HoldMethods {
     // The Trajectory's rows of turns that go, where the session's server gives them (fedBy), keep
     // their place under the keys those rows have from there (feedKeys).
     this.feedKeys(s, si, k, true);
+    // Either session: a reader who is not following and has no jump on the way keeps the row at the
+    // top, asked once the keys moved: a jump to a turn that went is gone, and the top row is kept
+    // instead.
+    this.keepRow(s, si, k);
+  }
+  // The rows of its current session (trimmedCurrent) or of an older one (trimmedOlder), by where s is
+  // in its own list.
+  trimmedRows(s, k) {
+    const si = this.sessions.indexOf(s);
+    if (si < 0) return;
     if (s === this.current()) this.trimmedCurrent(s, si, k);
     else this.trimmedOlder(s, si, k);
     this.feedKeys(s, si, k, false);
@@ -169,12 +192,9 @@ export class HoldMethods {
     // Every turn has a new number: every row and place is built again, and the row window
     // starts over (its keys hold turn numbers, as in restart and pick). The selection,
     // the open turns and the reader's place keep their turns (shiftKeys).
-    // A reader who is not following and has no jump on the way keeps the row at the top:
-    // the list's offset in px would now land on later turns. A held place (a re-wrap's
-    // anchor, due or taken) goes with the rows (dropAnchor), so it is no reason not to.
-    // Asked once the keys moved: a jump to a turn that went is gone, and the top row is
-    // kept instead.
-    this.keepRow(s, si, k);
+    // The row at the top is kept (trimmedKeys): the list's offset in px would now land on later
+    // turns. A held place (a re-wrap's anchor, due or taken) goes with the rows (dropAnchor), so it
+    // is no reason not to.
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
@@ -198,7 +218,8 @@ export class HoldMethods {
     this.shiftKeys(si, k);
     if (this.follow || this.toBottom || this.scrollTo) return;
     const key = firstKey(s, si);
-    this.scrollTo = { key: this.topKey ?? key, how: "top", keep: true };
+    // A jump no layout has shown yet goes first: the row at the top is the one it left.
+    this.scrollTo = landingDue(this, true) ?? { key: this.topKey ?? key, how: "top", keep: true };
     if (had && !this.stay) this.stay = { key, y: 0, end: 0, off: this.offNow(), rows: null, slots: null, q: had.q };
   }
   // What the list was laid out for, besides its rows (rowsWait).
@@ -350,15 +371,12 @@ export class HoldMethods {
     const room = BUDGET - windowBytes(this.mem);
     const mine = this.heldBytes();
     if (mine <= room) return;
-    const k = trim(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
-    if (k) this.trimmedAll(s, k);
+    this.trimTo(s, Math.max(0, Math.floor((room - (mine - sessionBytes(s, w))) * TRIM_TO)), w);
   }
   trimmedOlder(s, si, k) {
     const its = (key) => typeof key === "string" && key.startsWith(`${si}:`);
-    // The older session's rows sit above the newer one's, and the list keeps its offset in px:
-    // a reader who is not following keeps the row at the top, in either session, as in guard.
-    // Asked once the keys moved, so a jump to a turn that went leaves the top row kept.
-    this.keepRow(s, si, k);
+    // The older session's rows sit above the newer one's, and the list keeps its offset in px: the
+    // row at the top is kept, in either session, as in guard (trimmedKeys).
     this.shiftRows(s, si, k);
     this.dropBuilt();
     this.keepTop(si);
@@ -395,7 +413,6 @@ export class HoldMethods {
   shiftRows(s, si, k) {
     const rows = this.baseRows;
     if (!rows?.length) return;
-    const kept = new Set(allHeld(s.turns));
     const apart = apartOf(s.turns);
     const out = [];
     const sizes = [];
@@ -403,9 +420,9 @@ export class HoldMethods {
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       const key = shiftKey(r.key, si, k, apart);
-      const turnKey = r.turnKey == null ? r.turnKey : shiftKey(r.turnKey, si, k, apart);
+      const turnKey = r.turnKey == null ? r.turnKey : r.turnKey === r.key ? key : shiftKey(r.turnKey, si, k, apart);
       let turn = r.turn;
-      if (turn && r.si === si && !kept.has(turn)) {
+      if (turn && r.si === si && !holds(s, turn)) {
         turn = turnBy(s.turns, Number(/(?:^|:)\d+:(-?\d+)(?=:|$)/.exec(turnKey ?? key)?.[1]));
         // A turn cut by the tail's start has no prompt there.
         if (!turn || (r.turn.prompt && (turn.ts !== r.turn.ts || turn.prompt !== r.turn.prompt))) continue;
@@ -477,9 +494,13 @@ export class HoldMethods {
     this.pinMemoKey = null;
     this.pinTurns = new Set();
     const pre = `${fileKey(s.on, s.file)}#`;
+    // The walk over every step of the session only with calls of it to look at: in a session of
+    // thousands of turns it took more than half of a draw's time, for each page of older turns.
+    const read = [...this.calls.keys()].filter((k) => k.startsWith(pre));
+    if (!read.length) return;
     const kept = new Set();
     if (!all) for (const t of allHeld(s.turns)) for (const st of t.steps ?? []) for (const id of st.ids ?? []) if (id) kept.add(id);
-    for (const k of [...this.calls.keys()]) if (k.startsWith(pre) && !kept.has(k.slice(pre.length))) this.calls.delete(k);
+    for (const k of read) if (!kept.has(k.slice(pre.length))) this.calls.delete(k);
   }
 
   paneWeight() { return PANE_WEIGHT[this.mem?.kind ?? "chat"]; }

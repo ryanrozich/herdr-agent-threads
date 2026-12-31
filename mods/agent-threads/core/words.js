@@ -176,15 +176,19 @@ export function flattenMd(md, max = Infinity) {
 // ---- agent turns ----
 const KIND_WORDS = {
   hc: "hc report", peer: "agent message", scheduled: "Scheduled", sdk: "SDK",
-  "task-notification": "Background task finished", "auto-continuation": "Auto-continuation", goal: "Goal",
+  "task-notification": "Background task finished", "auto-continuation": "Auto-continuation", goal: "Goal", compacted: "Conversation compacted",
 };
 // A turn a task notification started after the turn before it ended (core/turns.js): it has
 // no message, so one quiet line, "Background task finished", stands where its bubble would
 // be, closed, open, running or searched; the notice's own text is never shown. Work that
-// started by itself (turn.self: "Goal", "Scheduled") is drawn the same way.
+// started by itself (turn.self: "Goal", "Scheduled", "Conversation compacted") is drawn the same way.
 export function noticeTurn(turn) {
   return (turn?.sender?.kind === "task-notification" || turn?.self === true) && !String(turn.prompt ?? "").trim();
 }
+// A turn's message as the pane shows it. A turn that began before the part of a very large file
+// read so far (headless: endwin.js marks it) has none until the rest is read, and says so.
+export const HEADLESS = "Loading the message…";
+export const messageOf = (turn) => (turn?.headless ? HEADLESS : turn?.prompt);
 // A typed prompt a sender rule matched says so ("matched by rule"), whatever kind the rule
 // gave it: the session has no sender for it, only the rule's reading of its text.
 export function kindWords(sender) {

@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, frame, frameTree, ownOf, overlays, pane, scripted, setup, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
+import { MSG_MD, tabMd } from "./thinking-words.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
@@ -69,6 +70,8 @@ async function pagePane(i = 0) {
   v.trajPane = false;
   v.trajDock = "right";
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   cx.pending = [];
   frame(v, cx);
   const calls = () => v.ledgerRows().filter((r) => r.tool);
@@ -83,7 +86,7 @@ function drive(v, cx) {
   const got = [];
   const real = v.pageRead;
   v.pageRead = async function (w, part, key, max) { reads.push([part, key, max]); const r = await real.call(this, w, part, key, max); got.push(r.text); return r; };
-  const pager = () => v.dpage?.[v.dtab ?? "result"]?.pager ?? null;
+  const pager = () => v.dpage?.[v.dtab]?.pager ?? null;
   // The detail's first read alone: a frame, then ticks until the call's texts are there. No
   // tick comes after that, so no page is asked for yet.
   const firstRead = async () => {
@@ -102,13 +105,13 @@ function drive(v, cx) {
   };
   // A Herdr that says where the scroll area is: the view of 400 px at y() of the rows read.
   const scrolled = (y) => {
-    const p = v.dpage[v.dtab ?? "result"];
+    const p = v.dpage[v.dtab];
     Object.assign(p.handle, { offset: () => ({ x: 0, y: y(p.pager) }), viewport_size: () => ({ width: 500, height: 400 }), content_size: () => ({ width: 500, height: p.pager.rows * p.pager.rowH + 80 }) });
   };
   // Ticks, and the frames the pane asks for, until the pager wants nothing where the view is.
   const rest = (n = 1600) => waitFor(() => {
     tick(cx);
-    const d = v.dpage?.[v.dtab ?? "result"];
+    const d = v.dpage?.[v.dtab];
     if (!d || d.pager.busy) return false;
     const pos = scrollPos(d.handle);
     if (d.pager.moved(pos)) frame(v, cx);
@@ -128,6 +131,8 @@ async function handPane(e, texts = {}) {
   v.trajPane = false;
   v.trajDock = "right";
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   frame(v, cx);
   v.tsel = v.ledgerRows().find((r) => r.tool).key;
   frame(v, cx);
@@ -738,6 +743,8 @@ async function serverPane({ rev2 = true } = {}) {
   v.trajPane = false;
   v.trajDock = "right";
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   frame(v, cx);
   v.tsel = v.ledgerRows().find((r) => r.tool).key;
   return { v, cx, file, asked, srv, ...drive(v, cx) };
@@ -842,7 +849,11 @@ async function messagePane() {
   v.tdetail = true;
   frame(v, cx);
   const row = (lk) => v.ledgerRows().find((r) => r.lk === lk);
-  const text = () => frameTree(v, cx)("th-traj-detail-text")?.[0] ?? null;
+  // The model's words are Markdown views (tabview.js modelText), its lines ended by two spaces.
+  const text = () => {
+    const md = tabMd(frame(v, cx), MSG_MD);
+    return md.length ? md.join("\n").replace(/ {2}$/gm, "") : frameTree(v, cx)("th-traj-detail-text")?.[0] ?? null;
+  };
   return { v, cx, s, row, text };
 }
 
@@ -855,7 +866,7 @@ test("a message row's detail shows the whole message: its first part, then all o
     expect(whole.length).toBeGreaterThan(MSG_PAGE);
     expect([lk, whole.startsWith(first), first.length > MSG_PAGE * (2 / 3), first.length <= MSG_PAGE]).toEqual([lk, true, true, true]);
     expect(words(c.slice(idx(c, "th-traj-detail-more")))[0]).toBe(`Showing the first ${first.length.toLocaleString("en-US")} of ${whole.length.toLocaleString("en-US")} characters`);
-    for (let i = 0; i < 5 && has(c, "th-traj-detail-all"); i++) { press(c, "th-traj-detail-all", cx); c = frame(v, cx); }
+    for (let i = 0; i < 5 && has(c, "th-traj-detail-all"); i++) { press(c, "th-traj-detail-all", cx); do c = frame(v, cx); while (v.dthinkN?.job); }
     expect([lk, text() === whole, has(c, "th-traj-detail-more")]).toEqual([lk, true, false]);
   }
   // Another row starts at its own first part, in a scroll area of its own.
@@ -884,6 +895,6 @@ test("a note between calls shows what the reader kept of it, and says so when th
   frame(short.v, short.cx);
   short.v.tsel = short.v.ledgerRows().find((r) => r.lk === "text").key;
   c = frame(short.v, short.cx);
-  expect(frameTree(short.v, short.cx)("th-traj-detail-text")).toEqual(["Looking at the cart."]);
+  expect(tabMd(frame(short.v, short.cx), MSG_MD)).toEqual(["Looking at the cart.  "]);
   expect(words(c)).not.toContain("Threads keeps the first 3,400 characters of a note between calls");
 });

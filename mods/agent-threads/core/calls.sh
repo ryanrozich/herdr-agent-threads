@@ -69,6 +69,9 @@ if [ "$harness" = opencode ]; then
 fi
 case $file in /*) ;; *) file=./$file ;; esac
 [ -f "$file" ] || { echo "no transcript" >&2; exit 3; }
+# A file that cannot be read is a read that failed, not one that found none of the calls: the
+# pipe below ends well either way.
+[ -r "$file" ] || { echo "cannot read the transcript" >&2; exit 5; }
 ids=$(printf '%s ' "$@")
 # lines (lines.sh) gives jq each line as a JSON string, so no character is split. jqp runs the
 # same programs under Node on a machine without jq (server/nojq.js).
@@ -103,7 +106,9 @@ case $harness in
     # for any number of them.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
       pick_ids | lines | jqp calls-claude -c --arg ids "$ids" "$whole$outcap"'
-      def text: if type == "string" then . elif type == "array" then (map(select(type == "object" and .type == "text") | .text) | join("\n")) else "" end;
+      # A result is text, the names of the tools a tool search loaded, or an image, which is only named.
+      def text: if type == "string" then . elif type == "array" then (map(select(type == "object")
+        | if .type == "text" then .text elif .type == "tool_reference" then (.tool_name | strings) elif .type == "image" then "[Image]" else empty end) | join("\n")) else "" end;
       ($ids | split(" ") | map(select(. != ""))) as $want
       | (fromjson? // empty) | select(type == "object" and (.type == "assistant" or .type == "user")) | . as $l
       | ($l.message.content? // empty) | arrays | .[] | select(type == "object")
@@ -124,10 +129,13 @@ case $harness in
     # custom_tool_call's input is text (a patch, or the script its exec tool runs); a
     # local_shell_call has its command as a list. Outputs are text, JSON with an output and
     # an exit code, or a list of input_text parts. A compaction line repeats old calls inside
-    # its history, so only response_item lines count. A call failed when its script failed, it
-    # was aborted, or a command it ran (a chunk line of its exec tool) exited with a code.
+    # its history, so only response_item lines count. A call failed when a command it ran failed
+    # by its own exit code, its script failed or it was aborted: codex-lines.pl says so in a
+    # "_o" line around the output, by the same rule as the list. A call with no command lines
+    # goes by its output: a failed script, an abort, or a chunk line of its exec tool that
+    # exited with a code.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
-      pick_ids | lines | jqp calls-codex -c --arg ids "$ids" "$whole$outcap"'
+      if [ -n "$threads_perl" ]; then IDS=$ids perl "$threads_core/codex-lines.pl" pick; else IDS=$ids prefilter pick-codex; fi | lines | jqp calls-codex -c --arg ids "$ids" "$whole$outcap"'
       def argv: if type == "array" then (if .[2] != null and (.[1] | tostring | test("^-l?c$")) then .[2] else map(tostring) | join(" ") end) else . end;
       def firstline: tostring | split("\n") | map(select(test("\\S"))) | (.[0] // "");
       def input:
@@ -161,7 +169,8 @@ case $harness in
         elif .type == "local_shell_call" then {args: (.action // {})}
         else {args: {input: (.input // "" | tostring)}} end;
       ($ids | split(" ") | map(select(. != ""))) as $want
-      | (fromjson? // empty) | select(type == "object" and .type == "response_item") | . as $l | ($l.payload // {}) as $p
+      | (fromjson? // empty) | select(type == "object") | (if .type == "_o" then .f else null end) as $ran | (if .type == "_o" then .l else . end)
+      | select(type == "object" and .type == "response_item") | . as $l | ($l.payload // {}) as $p
       | select(($p.call_id | type) == "string" and (($p.call_id) as $i | $want | index($i)) != null)
       | if ($p.type == "function_call" or $p.type == "custom_tool_call" or $p.type == "local_shell_call") then
           {id: $p.call_id, k: "in", ts: $l.timestamp, in: ($p | input)},
@@ -170,8 +179,8 @@ case $harness in
         elif ($p.type == "function_call_output" or $p.type == "custom_tool_call_output") then
           ($p.output | if type == "string" then (fromjson? // .) else . end) as $o
           | (if ($o | type) == "object" and ($o | has("output")) then ($o.output | text) else ($o | text) end) as $t
-          | ((($o | type) == "object" and ((($o.metadata.exit_code? // 0) != 0) or $o.success? == false))
-             or ($t | split("\n") | .[0:8] | any(test("^(Script failed|aborted)|tool failed|^Process exited with code [1-9]|^Exit code: [1-9]|^\\{\"chunk_id\".*\"exit_code\":[1-9]")))) as $err
+          | (if $ran != null then $ran else (($o | type) == "object" and ((($o.metadata.exit_code? // 0) != 0) or $o.success? == false))
+             or ($t | split("\n") | .[0:8] | any(test("^(Script failed|aborted)|tool failed|^Process exited with code [1-9]|^Exit code: [1-9]|^\\{\"chunk_id\".*\"exit_code\":[1-9]"))) end) as $err
           | {id: $p.call_id, k: "out", ts: $l.timestamp, err: $err, out: ($t | outcap), lines: ($t | split("\n") | length)} + ($t | outmore)
         else empty end'
     ;;

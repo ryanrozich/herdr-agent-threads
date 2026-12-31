@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { frame, scripted, setup } from "./render-harness.js";
+import { words } from "./thinking-words.js";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { callView } from "../mods/agent-threads/detail.js";
 
@@ -85,7 +86,6 @@ async function pane([, w, trajPane, dock] = PLACES[1], s = plain(FILE)) {
 }
 const idx = (c, id) => c.findIndex((e) => e[0] === "id" && e[1] === id);
 const has = (c, id) => idx(c, id) >= 0;
-const words = (c) => c.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
 const body = (c) => words(c.slice(idx(c, "th-traj-detail-body")));
 const tabs = (c) => (has(c, "th-traj-tabs") ? words(c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"))) : null);
 const press = (c, id, cx) => c.slice(idx(c, id)).find((e) => e[0] === "on_click")[1]({ stop_propagation() {} }, cx);
@@ -111,13 +111,13 @@ test("a text's Thinking tab shows the thinking that came before it, in order, in
   }
 });
 
-test("a call the model made straight after thinking has Input, Output, Timing and Thinking, and under 340 px Output leaves out its count", async () => {
-  // [place, whether the detail is under 340 px]: 300 px on the right, the pane's width under the list.
-  for (const [p, narrow] of [[PLACES[1], true], [PLACES[2], true], [["under", 339, false, "right"], true], [["under", 340, false, "right"], false], [PLACES[3], false]]) {
+test("a call the model made straight after thinking has Summary, Input, Output, Timing and Thinking, and at 300 px Output leaves out its count", async () => {
+  // [place, whether the detail is 300 px wide]: so on the right, the pane's width under the list.
+  for (const [p, narrow] of [[PLACES[1], true], [PLACES[2], true], [["under", 339, false, "right"], false], [["under", 340, false, "right"], false], [PLACES[3], false]]) {
     const { v, cx, rows, read, call } = await pane(p);
     const bash = rows().find((r) => r.tool === "Bash");
     let c = call(bash);
-    expect([p[0], p[1], tabs(c).slice(0, 4)]).toEqual([p[0], p[1], ["Input", narrow ? "Output" : "Output 1", "Timing", "Thinking"]]);
+    expect([p[0], p[1], tabs(c).slice(0, 5)]).toEqual([p[0], p[1], ["Summary", "Input", narrow ? "Output" : "Output 1", "Timing", "Thinking"]]);
     press(c, "th-traj-tab-thinking", cx);
     frame(v, cx);
     c = await read();
@@ -154,10 +154,10 @@ test("a step whose summary is missing in a turn that has others is told apart, a
   let c = await read();
   expect([body(c)[0], has(c, "th-traj-think-empty-fix"), has(c, "th-traj-think-text")]).toEqual(["No summary for this step", false, false]);
   // The Read came straight after its step's text, so what the model thought there is the
-  // text's: the call has no Thinking tab, and a pick of it made on another call shows Output.
+  // text's: the call has no Thinking tab, and a pick of it made on another call shows Summary.
   v.dtab = "thinking";
   c = call(rows().find((x) => x.tool === "Read"));
-  expect([tabs(c), v.twant, v.trajReport().tabs.tab]).toEqual([["Input", "Output 1", "Timing"], null, "result"]);
+  expect([tabs(c), v.twant, v.trajReport().tabs.tab]).toEqual([["Summary", "Input", "Output 1", "Timing"], null, "summary"]);
 });
 
 test("no thinking is read until the tab is picked, one read serves every row of the turn, and another turn is read on its own", async () => {
@@ -330,8 +330,15 @@ test("a long thinking shows its first 24,000 characters, says so, and Show more 
   sel(rows(1).find((r) => r.lk === "reply"));
   let c = await read();
   expect(long.length).toBeGreaterThan(24000);
-  expect(body(c).slice(0, 3)).toEqual([long.slice(0, 24000), `Showing the first 24,000 of ${long.length.toLocaleString("en-US")} characters`, "Show more"]);
+  // The cut is at a line (thinkmd.js thinkCut), and every line before it is there, a few more at each draw.
+  const lines = (c) => body(c)[0].split("\n").filter(Boolean);
+  const [, more] = body(c);
+  const shown = Number(/^Showing the first ([\d,]+) of /.exec(more)[1].replace(",", ""));
+  expect(24000 - shown).toBeLessThan(40);
+  for (let k = 0; k < 100 && v.dthinkN.job; k++) c = frame(v, cx);
+  expect(body(c).slice(1, 3)).toEqual([`Showing the first ${shown.toLocaleString("en-US")} of ${long.length.toLocaleString("en-US")} characters`, "Show more"]);
+  expect(lines(c).join("\n")).toBe(long.slice(0, shown));
   press(c, "th-traj-think-all", cx);
-  c = frame(v, cx);
-  expect([body(c)[0] === long, has(c, "th-traj-think-more")]).toEqual([true, false]);
+  do c = frame(v, cx); while (v.dthinkN.job);
+  expect([lines(c).join("\n") === long, has(c, "th-traj-think-more")]).toEqual([true, false]);
 });

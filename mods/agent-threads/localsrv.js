@@ -10,7 +10,9 @@
 // The answer is let go after that hour, and at once when the switch is turned on by hand (a
 // person who has just installed Node). No timers and no Herdr imports here.
 import { windowPanes, windowState } from "./budget.js";
+import { REMOTE_FILES } from "./remote.js";
 import { WsLink, BACKOFF } from "./wslink.js";
+import { ownTurn } from "./ownpane.js";
 
 export const LOCAL_NO_MS = 60 * 60 * 1000;
 
@@ -59,6 +61,25 @@ export function clearLocalNo() {
 // scripts' folder when no server runs (exit 7). Anything else goes on to hello, which says what
 // is missing: the scripts, or the Node to run them.
 export const WS_FIRST = 'd="$HOME/.cache/agent-threads/core-$2"; if [ "$(cat "$d/.hash" 2> /dev/null)" = "$2" ]; then sh "$d/core/rpc.sh" --ws; c=$?; [ $c = 7 ] && printf "%s\\n" "$d"; case $c in 0 | 7) exit $c ;; esac; fi\n';
+// The call before that one, while this evaluation of the mod has not read its scripts: to read all
+// of them and work out their hash takes a pane about 2 s. sh -c WS_SAME same <mod's folder>
+// <name> ... compares each script with the copy in one of the three newest folders here, by size
+// and checksum. Where all are the same, it says that folder, then ends as above: 0 with the
+// server's line, 7 with none. Anything else (an update, a script gone, no Node) is exit 1, and
+// the scripts are read. It writes nothing.
+const WS_SAME = 'm=$1; shift; a=$(cd "$m" && cksum "$@" 2> /dev/null) || exit 1; c="$HOME/.cache/agent-threads"; for f in $(cd "$c" 2> /dev/null && ls -td core-* 2> /dev/null | head -n 3); do d="$c/$f"; [ "core-$(cat "$d/.hash" 2> /dev/null)" = "$f" ] && [ "$(cd "$d" && cksum "$@" 2> /dev/null)" = "$a" ] || continue; printf "%s\\n" "$d"; sh "$d/core/rpc.sh" --ws; r=$?; case $r in 0 | 7) exit $r ;; esac; exit 1; done; exit 1';
+// The hash that call found, kept for this evaluation: a link opened again asks for the same
+// version (WS_FIRST), also when the mod's folder holds another one by then.
+let sameHash = null;
+export const sameArgs = (folder) => (sameHash ? ["-c", `${WS_FIRST}exit 1`, "same", "again", sameHash] : ["-c", WS_SAME, "same", folder, ...REMOTE_FILES]);
+// What it said: { info } (the server's line), { dir, hash } with no server running, or null.
+export function sameSaid(r) {
+  if (r?.code !== 0 && r?.code !== 7) return null;
+  const at = /^(\/.*\/core-([0-9a-f]+))$/m.exec(String(r.stdout));
+  if (at) sameHash = at[2];
+  const info = parseWsInfo({ ...r, stdout: String(r.stdout).trim().split("\n").pop() });
+  return info ? { info } : at && r.code === 7 ? { dir: at[1], hash: at[2] } : null;
+}
 // The server's host, port and token in what core/rpc.sh --ws gave, with its process and run (pid,
 // gen), which the link holds hello's answer against (wslink.js), or null. A daemon writes all of
 // them, so a line without one is no server's.
@@ -110,12 +131,15 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
     const m = await Promise.resolve().then(mod).catch(() => null);
     return typeof m?.WebSocket?.connect === "function" ? m.WebSocket : null;
   };
+  // info's own steps go on past the link's limit while the window has one: a server that starts slowly is
+  // there for the next link.
+  const step = (ask) => ownTurn(cx, () => w.ws != null, ask);
   const link = new WsLink({
-    info: async () => {
-      if (await ws()) return info();
+    info: () => ownTurn(cx, () => link.state !== "down", async () => {
+      if (await ws()) return info(step);
       setLocalNo("no websocket");
       return null;
-    },
+    }),
     connect: async (url) => (await ws()).connect(url),
     sleep: (ms) => cx.sleep(ms),
     spawn: (fn) => cx.spawn(() => fn()),
@@ -145,21 +169,37 @@ export function leaveLink(owner) {
   const w = windowState();
   const link = w.ws;
   w.ws = null;
+  // It follows nothing for this pane when it connects again before it is let go.
+  link.subs.delete(owner);
   if (windowPanes().some((p) => p !== owner)) (w.wsLeft ??= []).push(link);
   else link.close();
 }
+// The same holds for what a pane begins inside another pane's timer, as a read does that goes on
+// when its request ends in there: it goes with the pane whose timer it was. In Herdr 0.1.21 a link
+// a Chat opened in its Inspector's timer said "up" and read nothing more once the Inspector
+// closed. So after a left link has been ended, each other pane asks for the next one from its own
+// next timer (linkTurn: null when it need not wait, else what again() gives then).
+export function linkTurn(pane, again) {
+  if (!pane.linkHeld) return null;
+  return new Promise((resolve) => { (pane.linkWaits ??= []).push(() => resolve(again())); });
+}
 // How long past its own limit (WsLink.open) a link may still be opening.
 const STUCK_MS = 3000;
-// From each pane's 1 s timer: ends the links left by their panes. A pane that followed its session
+// From each pane's 1 s timer (by): ends the links left by their panes. A pane that followed its session
 // over one reads on its own next tick (linkLost), so that the link it opens then is its own. And a
 // link still opening long after its limit is let go, since the timer for it went with a pane: its
-// waiters go on with their own reader, and the next read, or Retry, opens another.
-export function endLeft() {
+// waiters go on with their own reader, and the next read, or Retry, opens another. The pane that
+// opened the link looks after its timers (WsLink.tend).
+export function endLeft(by) {
   const w = windowState();
+  by.linkHeld = false;
+  for (const go of by.linkWaits?.splice(0) ?? []) go();
   for (const l of w.wsLeft?.splice(0) ?? []) {
+    for (const p of windowPanes()) if (p !== by) p.linkHeld = true;
     for (const p of l.subs.keys()) if (!p.forgotten) { p.wsSubbed = null; p.linkLost = true; }
     l.close();
   }
   const l = w.ws;
   if (l?.state === "opening" && Date.now() - l.openAt > l.openMs + STUCK_MS) { w.ws = null; l.close(); }
+  else if (l && l.owner === by) l.tend();
 }

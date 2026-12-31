@@ -3,6 +3,7 @@
 // that the tab picked stays for the next row of the same kind. Made-up sessions only.
 import { test, expect } from "bun:test";
 import { frame, scripted, setup } from "./render-harness.js";
+import { MSG_MD, tabMd } from "./thinking-words.js";
 import { callView } from "../mods/agent-threads/detail.js";
 import { keySheet } from "../mods/agent-threads/ui.js";
 
@@ -98,7 +99,7 @@ test("a press on a tab shows it, and the tab picked stays for the next heading, 
   // A text the model wrote has its own pick: it opens on Message, with the row's fields and words.
   c = sel(2, "text");
   expect(tabs(c)).toEqual(["Message", "Usage", "Thinking"]);
-  expect(body(c)).toContain("Looking at 2.");
+  expect(tabMd(c, MSG_MD)).toEqual(["Looking at 2.  "]);
   expect(v.trajReport().tabs).toMatchObject({ kind: "model", list: ["message", "usage", "thinking"], tab: "message" });
   press(c, "th-traj-tab-usage", cx);
   c = frame(v, cx);
@@ -111,14 +112,14 @@ test("a press on a tab shows it, and the tab picked stays for the next heading, 
   c = sel(2, "tool");
   v.calls.set(v.dwant.key, { st: "ok", input: "bun test", whole: "bun test", wholeLen: 8, out: "ok", lines: 1, err: false, view: callView({ st: "ok", input: "bun test", whole: "bun test", wholeLen: 8, out: "ok", lines: 1 }, true) });
   c = frame(v, cx);
-  expect(tabs(c)).toEqual(["Input", "Output 1", "Timing"]);
-  expect(v.trajReport().call.tab).toBe("result");
-  expect(v.trajReport().tabs).toMatchObject({ kind: "call", list: ["input", "result", "timing"], tab: "result", sheet: null });
+  expect(tabs(c)).toEqual(["Summary", "Input", "Output 1", "Timing"]);
+  expect(v.trajReport().call.tab).toBe("summary");
+  expect(v.trajReport().tabs).toMatchObject({ kind: "call", list: ["summary", "input", "result", "timing"], tab: "summary" });
   // [ and ] on the call go round its own tabs, and leave the other kinds' picks alone.
-  expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
-  expect([v.dtab, v.dtabs]).toEqual(["input", { turn: "usage", model: "usage" }]);
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
-  expect(v.dtab).toBe("result");
+  expect([v.dtab, v.dtabs]).toEqual(["input", { turn: "usage", model: "usage" }]);
+  expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
+  expect(v.dtab).toBe("summary");
   // And the heading still has its pick.
   c = sel(1, "head");
   expect(body(c)[2]).toBe("200");
@@ -144,7 +145,7 @@ test("a session with no token counts has no Usage tab: a heading opens on Turn b
   c = sel(2, "text");
   expect(tabs(c)).toEqual(["Message", "Thinking"]);
   expect(v.trajReport().tabs).toMatchObject({ kind: "model", list: ["message", "thinking"], tab: "message" });
-  expect(body(c)).toContain("Looking at 2.");
+  expect(tabMd(c, MSG_MD)).toEqual(["Looking at 2.  "]);
 });
 
 test("in a detail 300 px wide the numbers are in a column of their own, at its right, in the pane's monospace font", async () => {

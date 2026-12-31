@@ -38,6 +38,8 @@ async function inspector(w) {
   v.tlHidden = true;
   v.tsel = v.ledgerRows().find((r) => r.tool).key;
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   return { v, cx };
 }
 

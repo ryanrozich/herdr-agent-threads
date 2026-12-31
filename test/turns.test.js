@@ -106,6 +106,7 @@ test("running turn stays open until turn_duration", () => {
 test("formatting", () => {
   expect(fmtTokens(18234)).toBe("18.2k");
   expect(fmtTokens(950)).toBe("950");
+  expect([999949999, 999950000, 2239.8e6].map(fmtTokens)).toEqual(["999.9M", "1B", "2.2B"]);
   expect(fmtDuration(102000)).toBe("1m 42s");
   expect(segments("a\n```\nx\n```").map((s) => s.kind)).toEqual(["md", "code"]);
 });
@@ -235,13 +236,13 @@ test("usage of a message split over block lines counts once", () => {
   expect(new Set(ids).size).toBe(ids.length);
 });
 
-test("the new extractor gives the old event stream, less repeated usage, non-own text, call ids, times, input summaries, results and the newer events", () => {
+test("the new extractor gives the old event stream, less repeated usage, non-own text, call ids, times, input summaries, results, a time's mark and the newer events", () => {
   // The first release's extractor, kept as a fixture to compare against.
   const before = join(root, "test/fixtures/v1-extractor/extract.sh");
   const file = made("--peer", "--notify");
   const norm = (list) => {
     const seen = new Set();
-    return list.filter((e) => e.k !== "s" && e.k !== "b" && e.k !== "an" && e.k !== "x" && (e.k !== "m" || (!seen.has(e.id) && seen.add(e.id)))).map((e) => (e.cmd ? { ...e, u: undefined } : e)).map((e) => (e.k === "u" ? { ...e, id: undefined, ts: undefined, in: undefined } : e)).map((e) => (e.k === "t" ? { ...e, id: undefined } : e)).map((e) => (e.k === "t" ? { ...e, ts: undefined, a: undefined } : e)).map((e) => JSON.stringify({ ...e, t: e.k === "p" && e.o === "task-notification" ? null : e.t }));
+    return list.filter((e) => e.k !== "s" && e.k !== "b" && e.k !== "an" && e.k !== "x" && (e.k !== "m" || (!seen.has(e.id) && seen.add(e.id)))).map((e) => (e.cmd ? { ...e, u: undefined } : e.k === "d" ? { ...e, c: undefined } : e)).map((e) => (e.k === "u" ? { ...e, id: undefined, ts: undefined, in: undefined } : e)).map((e) => (e.k === "t" ? { ...e, id: undefined } : e)).map((e) => (e.k === "t" ? { ...e, ts: undefined, a: undefined } : e)).map((e) => JSON.stringify({ ...e, t: e.k === "p" && e.o === "task-notification" ? null : e.t }));
   };
   expect(norm(events(file))).toEqual(norm(events(file, before)));
 });

@@ -151,6 +151,11 @@ test("the steps under the whole tab: nothing closes before the Chat kept its pla
   out = dockStep(plan, chatSt, { alive: new Set(["p1", "n1"]), self: "n1", now: 1400 + DOCK_RETRY_MS });
   expect(out.cmds).toEqual([["chat", "p1"]]);
   expect(dockStep(plan, out.st, { alive: new Set(["p1", "n1"]), self: "n1", now: 1400 + 3 * DOCK_RETRY_MS }).cmds).toEqual([]);
+  // The mod was loaded again after the ask: the pane begins the move anew, and asks for no second Chat.
+  const again = new Set(["p1", "n1", "n2"]);
+  out = dockStep({ ...plan, phase: "saved" }, null, { alive: again, self: "n1", made: true, now: 1500 });
+  expect(out).toEqual({ st: { stage: "gone", at: 1500 }, cmds: [], done: false });
+  expect(dockStep({ ...plan, asked: true }, out.st, { alive: again, self: "n1", made: true, now: 1550 })).toEqual({ st: { stage: "chat", at: 1550, tries: 1 }, cmds: [], done: false });
   // Registered and open: its width back, then this pane's height and the keyboard.
   out = dockStep(plan, chatSt, { alive: new Set(["p1", "n1", "n2"]), self: "n1", chat: "n2", made: true, now: 1600 });
   expect(out).toEqual({ st: { stage: "size", at: 1600 }, cmds: [["resize", "n2", { px: 702 }]], done: false });
@@ -266,12 +271,13 @@ test("e moves the Inspector under the whole tab: a pane split down from the term
   expect(runs({ from }, "pane.close")).toEqual([{ pane: "p3" }, { pane: "p2" }]);
   expect(w.herdr()).toEqual([]);
   expect(paneIds()).toEqual(["p1", made.id]);
-  // Gone: the Chat again, split right from the terminal, with a Chat's props.
+  // Gone: the Chat again, split right from the terminal, with a Chat's props and the mark that it
+  // stands in for the one that closed (takeover.js).
   w.as(bottom);
   bottom.cx.flush(200);
   const [again] = w.herdr();
   expect({ from: again.from, direction: again.direction }).toEqual({ from: "p1", direction: "right" });
-  expect(again.props).toEqual({ terminal: "t4", transcript: w.base.transcript, debug: true });
+  expect(again.props).toEqual({ terminal: "t4", transcript: w.base.transcript, debug: true, stead: true });
   // It is not over until that Chat is registered.
   w.as(bottom);
   bottom.cx.flush(200);
@@ -337,12 +343,57 @@ test("a side pane does not close itself for its Chat's absence while a move is u
   expect(insp.v.mainSeen).toBe(true);
   H.state.shared[MOVES] = { t4: { id: "m", to: "bottom", mode: "tab", at: Date.now(), before: [] } };
   H.state.shared[CHATS] = {};
+  H.focusNow = { pane: "p1", terminal: "t4" };
   const from = H.log.length;
   insp.v.autoPinned(insp.cx);
   expect(runs({ from }, "pane.close")).toEqual([]);
   H.state.shared[MOVES] = {};
   insp.v.autoPinned(insp.cx);
   expect(runs({ from }, "pane.close")).toEqual([{ pane: "p3" }]);
+});
+
+test("a Threads pane a person opens on another terminal during the move does not cost this terminal its Chat", async () => {
+  const w = await world();
+  const insp = await inspector(w);
+  w.at = H.log.length;
+  w.key(insp, "e");
+  const [made] = w.herdr();
+  const bottom = await w.mount(made.id, made.props);
+  bottom.cx.flush(200);
+  w.turn(w.chat);
+  // In another tab, for another terminal, before the old Chat is gone.
+  H.state.panes.push({ pane: "p8", tab: "B", terminal: "t5", program: { key: "claude", name: "Claude Code" } }, { pane: "p7", tab: "B", terminal: null, mod: MOD });
+  w.as(bottom);
+  bottom.cx.flush(200);
+  w.herdr();
+  const from = H.log.length;
+  w.as(bottom);
+  bottom.cx.flush(200);
+  bottom.cx.flush(200);
+  expect(runs({ from }, "pane.split").length).toBe(1);
+});
+
+test("the mod loaded again after the Chat was asked for asks for no second one", async () => {
+  const w = await world();
+  const insp = await inspector(w);
+  w.at = H.log.length;
+  w.key(insp, "e");
+  const [made] = w.herdr();
+  const bottom = await w.mount(made.id, made.props);
+  bottom.cx.flush(200);
+  w.turn(w.chat);
+  w.as(bottom);
+  bottom.cx.flush(200);
+  w.herdr();
+  w.as(bottom);
+  const from = H.log.length;
+  bottom.cx.flush(200);
+  w.herdr();
+  // Loaded again: this pane begins anew.
+  bottom.v.moveSt = null;
+  w.as(bottom);
+  for (let i = 0; i < 4; i++) bottom.cx.flush(200);
+  expect(runs({ from }, "pane.split").length).toBe(1);
 });
 
 test("the new pane left with no Chat after the old one closed stays open, as an Inspector with no Chat", async () => {
@@ -368,6 +419,7 @@ test("the new pane left with no Chat after the old one closed stays open, as an 
   bottom.cx.flush(200);
   expect([bottom.v.alone, bottom.v.moveDone]).toEqual([true, true]);
   bottom.v.mainSeen = true;
+  H.focusNow = { pane: "p1", terminal: "t4" };
   bottom.v.autoPinned(bottom.cx);
   expect(runs({ from }, "pane.close")).toEqual([]);
 });

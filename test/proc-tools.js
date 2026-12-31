@@ -31,7 +31,7 @@ done
 [ -n "$pid$port" ] || exit 64
 awk -F '\\t' -v pid="$pid" -v port="$port" -v cwd="$cwd" -v terse="$terse" '
   port != "" { if (terse && $1 == "L" && $3 == port) { print $2; n++ } next }
-  $2 == pid && ($1 == "C" || ($1 == "F" && !cwd)) { if (!n++) print "p" pid; print "n" $3 }
+  index("," pid ",", "," $2 ",") && ($1 == "C" || ($1 == "F" && !cwd)) { if ($2 != of) print "p" $2; of = $2; n++; print "n" $3 }
   END { exit !n }' "$t"`;
 
 // The PATH to give the scripts, and add(process, { parent, name, cwd, files, port }), which tells

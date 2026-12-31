@@ -8,6 +8,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, frame, pane, scripted, setup } from "./render-harness.js";
+import { MSG_MD, tabMd } from "./thinking-words.js";
 import { callView } from "../mods/agent-threads/detail.js";
 
 setup();
@@ -30,6 +31,8 @@ function inspect(v, cx) {
   v.trajPane = false;
   v.trajDock = "right";
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   frame(v, cx);
 }
 
@@ -91,7 +94,7 @@ test("a reply's row shows the reply past its first line in the detail", async ()
   inspect(v, cx);
   v.tsel = v.ledgerRows().find((r) => r.lk === "reply").key;
   const c = frame(v, cx);
-  const said = words(c.slice(idx(c, "th-traj-detail-body"))).join("\n");
+  const said = tabMd(c, MSG_MD).join("\n");
   expect(said).toContain("Reply line 2:");
   expect(said).toContain("Reply line 40: the cart total now rounds each line before it adds them up.");
 });
