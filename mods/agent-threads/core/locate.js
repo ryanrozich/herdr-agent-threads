@@ -645,6 +645,8 @@ async function findPi(io, f) {
   const root = (await locate(io, "pi-dir")) ?? `${io.home}/.pi/agent/sessions`;
   const named = piArgv(argv);
   const age = pid ? etimeMs(await locate(io, "etime", String(pid))) : null;
+  // When it started, worked out once: the calls after this one can take seconds.
+  const began = age == null ? null : Date.now() - age;
   const folder = async (dirs) => {
     let dir = null;
     let files = [];
@@ -664,14 +666,14 @@ async function findPi(io, f) {
   // (pi-calls), so a result that came since the list was made is a reason to stay. With another Pi
   // there, or where that can't be told, a new one could be the other's, and it stays where it is.
   const made = async (list, path, written) => {
-    if (age == null) return null;
-    const since = list.filter((x) => x.path !== path && x.created >= Date.now() - age);
+    if (began == null) return null;
+    const since = list.filter((x) => x.path !== path && x.created >= began);
     const cur = since.find((x) => x.id === current && x.updated >= written) ?? null;
     const on = cur ?? { path, updated: written };
     const last = since.filter((x) => x.path !== on.path && x.updated > on.updated && (cur || written <= x.created + 2000))
       .reduce((x, y) => (x && x.updated >= y.updated ? x : y), null);
     // A call left there by a Pi that was killed is no reason: this one has not written that file yet.
-    const its = on.updated >= Date.now() - age - 2000;
+    const its = on.updated >= began - 2000;
     const goes = last && (await locate(io, "pi-peers", String(pid), cwd ?? "", "sure")) === "0" && (!its || (await locate(io, "pi-calls", on.path)) === "no")
       && (await listMtimes(io, [on.path])).get(on.path) === on.updated;
     const next = goes ? last : cur;
@@ -683,7 +685,10 @@ async function findPi(io, f) {
     const file = named.path.startsWith("/") || !cwd ? named.path : `${cwd}/${named.path}`;
     const id = idOfFile(file);
     const at = file.startsWith("/") && (strict || age != null) ? (await listMtimes(io, [file])).get(file) ?? null : null;
-    const now = at == null || age == null ? null : await made((await folder([dirname(file) || "/"])).list, file, at);
+    // Pi makes the next session beside this one or, from 1.12, in the folder's own place.
+    const lists = at == null || age == null ? [] : await Promise.all([[dirname(file) || "/"], cwds.map((c) => piFolder(root, c))].map(folder));
+    const all = new Map(lists.flatMap((x) => x.list).reverse().map((x) => [x.id, x]));
+    const now = lists.length ? await made([...all.values()], file, at) : null;
     if (now) return now;
     if (!strict) return { kind: "found", id: named.id, file, via: "argv", guess: false, tried: [] };
     const tried = [{ what: "Session file the command line names", detail: at != null ? id.slice(0, 8) : "not written yet", ok: at != null }];
@@ -695,7 +700,7 @@ async function findPi(io, f) {
   const now = byId && (await made(list, byId.path, byId.updated));
   if (now) return now;
   const peers = await others();
-  const pick = pickSession(f, list, age, peers, { id: byId?.id ?? null, cont: named.cont }, null);
+  const pick = pickSession(f, list, began == null ? null : Date.now() - began, peers, { id: byId?.id ?? null, cont: named.cont }, null);
   const step = {
     what: "Sessions in this folder since the process started",
     detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Pi terminal")} here` : ""}`,

@@ -286,9 +286,10 @@ pi-peers)
   printf '%s\n' "$n" ;;
 pi-calls)
   # Its last line is an answer that ended with a call. Pi writes the results once all are there, a
-  # /new writes them as aborted first, and the end of the line says why the answer ended.
+  # /new writes them as aborted first, and the end of the line says why the answer ended: only
+  # plain fields come after it. Deeper in a line it can be another session's, in a call's result.
   [ -r "$1" ] || exit 1
-  if tail -c 4096 "$1" | tail -n 1 | LC_ALL=C grep -q '"stopReason":"toolUse"'; then echo yes; else echo no; fi ;;
+  if tail -c 4096 "$1" | tail -n 1 | LC_ALL=C grep -q '"stopReason":"toolUse"[^{}]*}}$'; then echo yes; else echo no; fi ;;
 pi-label)
   # /name writes a session_info line; the last one wins. Else the first prompt, 100 characters, a
   # skill command as it was typed (core/extract-pi.jq as_typed, which says why; \u003e is

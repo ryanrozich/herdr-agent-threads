@@ -365,6 +365,9 @@ test("a session made by a Pi that a tool of this one ran is not a /new: the name
   // An older answer's call is over.
   put(file, `${answer("toolUse")}${answer("aborted")}`, at(1));
   expect(await ask()).toMatchObject({ id: ID(2), file: child, via: "folder" });
+  // Its last line is a call's result, which holds another session's answer.
+  put(file, `{"type":"message","message":{"role":"toolResult","content":[],"details":{"last":{"role":"assistant","stopReason":"toolUse"}},"isError":false}}\n`, at(1));
+  expect(await ask()).toMatchObject({ id: ID(2), via: "folder" });
   // The same from a session /new made, which the pane is on: named by nothing, but it is the one that waits.
   const next = join(home, `2026-11-12T09-02-30-000Z_${ID(3)}.jsonl`);
   put(next, answer("toolUse"), at(3));
@@ -397,6 +400,41 @@ test("a Pi whose call's result comes while the lookup runs keeps its session", a
   })[op] ?? null }, { harness: "pi", pid: 7, cwd: "/w", cwds: ["/w"], argv: ["pi", "--session", ID(1)], current: ID(1) });
   expect(await look(90)).toMatchObject({ id: ID(1) });
   expect(await look(50)).toMatchObject({ id: ID(2) });
+});
+
+test("a Pi started with a session file from another place goes on, after /new, in the folder's own place", async () => {
+  const home = newHome();
+  const s = serve(home, pathWith(home, [], { pgrep: "exit 1", ps: OLD }));
+  const p = await holding([], "agent");
+  const file = join(home, `2026-11-12T09-01-00-000Z_${ID(1)}.jsonl`);
+  writeFileSync(file, "{}\n");
+  utimesSync(file, new Date(at(1)), new Date(at(1)));
+  const ask = () => find(s, { harness: "pi", pid: p.pid, folders: [CWD], argv: ["pi", "--session", file] });
+  expect(await ask()).toMatchObject({ id: ID(1), file, via: "argv" });
+  const made = pi(home, 2);
+  expect(await ask()).toMatchObject({ id: ID(2), file: made, via: "folder", guess: false });
+});
+
+test("a Pi's own session is found also when the folder's list takes seconds", async () => {
+  const { findSession } = await import("../mods/agent-threads/core/locate.js");
+  const real = Date.now;
+  const t0 = real();
+  const dir = "/w/sessions";
+  const name = (n, ms) => `${dir}/${new Date(ms).toISOString().replace(/[:.]/g, "-")}_${ID(n)}.jsonl`;
+  // It started 60 s ago: its first session is from a second after that, and /new made the other one.
+  const [old, own] = [name(1, t0 - 90000), name(2, t0 - 59000)];
+  const sec = (ms) => Math.floor(ms / 1000);
+  let late = 0;
+  const look = (argv) => findSession({ home: "/w", claudeHome: null, key: (x) => x, script: async (_, [op]) => {
+    if (op === "list") late += 4000;
+    return { etime: "01:00", "pi-dir": dir, list: `${sec(t0 - 80000)} 9 ${old}\n${sec(t0 - 50000)} 9 ${own}\n`, "pi-peers": "0", "pi-calls": "no", mtimes: `${sec(t0 - 80000)} ${old}\n` }[op] ?? null;
+  } }, { harness: "pi", pid: 7, cwd: "/w", cwds: ["/w"], argv, current: null });
+  try {
+    Date.now = () => t0 + late;
+    expect(await look(["pi"])).toMatchObject({ kind: "found", id: ID(2) });
+    late = 0;
+    expect(await look(["pi", "--session", ID(1)])).toMatchObject({ kind: "found", id: ID(2), via: "folder" });
+  } finally { Date.now = real; }
 });
 
 // A PATH with the programs the lookup's scripts run, but for those named, and with stand-ins
