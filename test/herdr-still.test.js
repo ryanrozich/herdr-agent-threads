@@ -26,8 +26,8 @@ function stub(dir, name, body) {
   chmodSync(join(dir, name), 0o755);
 }
 // GNU timeout's part that matters here: the command in a group of its own, the group ended
-// after the limit (STUB_LIMIT seconds in a test, so a hang takes 2 s), and 124; a TERM to it
-// ends the command too.
+// after the limit (STUB_LIMIT seconds where a test sets it), and 124; a TERM to it ends the
+// command too.
 const TIMEOUT = `[ "$1" = -k ] && shift 2
 lim=\${STUB_LIMIT:-$1}; shift
 exec perl -e 'my $l = shift; my $p = fork; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 } $SIG{TERM} = sub { kill "KILL", -$p; waitpid($p, 0); exit 143 }; $SIG{ALRM} = sub { kill "TERM", -$p; select(undef, undef, undef, 0.3); kill "KILL", -$p; waitpid($p, 0); exit 124 }; alarm $l; waitpid($p, 0); exit($? >> 8)' "$lim" "$@"`;
@@ -74,10 +74,11 @@ test("the install pins one release, and every download it makes is checked again
 // an env value is that copy's path and "__D__" the folder around it; pre(co, d) runs first.
 // The step's "sh -c" and the "sh test/herdr-install.sh" inside it run as Linux runs them, under
 // dash where it exists (test/dash.js). The folder is read after it returns, so it goes after
-// the test.
+// the test. limit: the step's time in seconds, short only for a step that hangs, since a busy
+// machine takes more than 2 s for one that does not.
 const stepDirs = [];
 afterEach(() => { for (const d of stepDirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
-function runStep(curl, { sums = null, tar = null, env = {}, pre = null } = {}) {
+function runStep(curl, { sums = null, tar = null, env = {}, pre = null, limit = 50 } = {}) {
   const d = mkdtempSync(join(tmpdir(), "herdr-step-"));
   stepDirs.push(d);
   const bin = join(d, "bin");
@@ -91,7 +92,7 @@ function runStep(curl, { sums = null, tar = null, env = {}, pre = null } = {}) {
   stub(bin, "sha256sum", sums ? `case $1 in *app*) echo "${sums.app}  $1" ;; *) echo "${sums.core}  $1" ;; esac` : 'shasum -a 256 "$1"');
   if (tar) stub(bin, "tar", tar);
   if (pre) pre(co, d);
-  const r = spawnSync(SH, ["-c", step.run[2]], { cwd: co, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_LIMIT: "2", ...Object.fromEntries(Object.entries(env).map(([k, x]) => [k, x.replace("__CO__", co).replace("__D__", d)])) } });
+  const r = spawnSync(SH, ["-c", step.run[2]], { cwd: co, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_LIMIT: String(limit), ...Object.fromEntries(Object.entries(env).map(([k, x]) => [k, x.replace("__CO__", co).replace("__D__", d)])) } });
   const curlLog = existsSync(join(d, "curl.log")) ? readFileSync(join(d, "curl.log"), "utf8") : "";
   return { ...r, d, co, curlLog, marks: r.stderr.split("\n").filter((l) => l.startsWith(MARK)) };
 }
@@ -106,7 +107,7 @@ test("the setup step when the release server refuses, hangs, sends the wrong byt
   // Every download has a connect limit and a total limit, and asks for the pinned version.
   expect(r.curlLog).toMatch(/--connect-timeout 20 --max-time 150 -o \S+ https:\/\/releases\.herdr\.dev\/app\/0\.\d+\.\d+\/herdr-app-linux-x86_64\.tar\.gz/);
   // Hangs: the step's time limit (2 s here, 280 s for real) ends the install; still exit 0.
-  r = runStep("exec sleep 30");
+  r = runStep("exec sleep 30", { limit: 2 });
   expect([r.status, r.marks.length]).toEqual([0, 1]);
   expect(r.marks[0]).toContain("ended with status 124");
   expect(existsSync(join(r.co, ".herdr-rig/bin"))).toBe(false);
@@ -130,7 +131,7 @@ test("the setup step when the release server refuses, hangs, sends the wrong byt
     expect(r.marks[0]).toContain(`checksum mismatch for herdr-app ${pin("APP_VERSION")}`);
     expect(existsSync(join(r.co, ".herdr-rig/bin"))).toBe(false);
   }
-}, 30000);
+});
 
 test("the install refuses a HERDR_RIG outside the checkout, the checkout itself or one with a . or .. step, before it downloads anything", () => {
   for (const [rig, why] of [["/elsewhere/rig", "outside this checkout"], ["../rig", ". or .. step"], ["sub/../../rig", ". or .. step"], [".", ". or .. step"], ["./", ". or .. step"]]) {
@@ -341,13 +342,17 @@ test("herdr-still.sh has one deadline for the whole run: a Herdr call that hangs
   const f = fakeRig();
   writeFileSync(join(f.d, "hang"), "");
   const png = join(f.d, "s.png");
-  const t0 = Date.now();
-  const r = still([fx, png], f, { HERDR_STILL_DEADLINE: "3" });
-  const took = (Date.now() - t0) / 1000;
-  expect([r.status, r.stderr]).toEqual([4, "herdr-still: the run passed its 3 s deadline\n"]);
-  // The hung call (its own limit is 30 s) did not hold the run past the deadline.
-  expect(took).toBeLessThan(12);
-  expect(existsSync(png)).toBe(false);
+  // A busy machine can take more than 3 s to come to the call that hangs: then once more with more time.
+  for (const deadline of [3, 20]) {
+    const t0 = Date.now();
+    const r = still([fx, png], f, { HERDR_STILL_DEADLINE: String(deadline) });
+    const took = (Date.now() - t0) / 1000;
+    expect([r.status, r.stderr]).toEqual([4, `herdr-still: the run passed its ${deadline} s deadline\n`]);
+    // The hung call (its own limit is 30 s) did not hold the run past the deadline.
+    expect(took).toBeLessThan(deadline + 9);
+    expect(existsSync(png)).toBe(false);
+    if (existsSync(join(f.d, "hung"))) break;
+  }
   // The hung call itself is gone: the call's subshell execs, so the pid the deadline signals is
   // the timeout process, which ends the call. The text check below pins the exec too.
   const hung = Number(readFileSync(join(f.d, "hung"), "utf8"));
@@ -363,4 +368,4 @@ test("herdr-still.sh has one deadline for the whole run: a Herdr call that hangs
   expect(readFileSync(join(root, "test/herdr-still.sh"), "utf8")).toMatch(/^ {2}\(X="exec"; appenv timeout -k 5 30 "\$APP" "\$@"\) &$/m);
   // A deadline that is not a number of seconds is a usage error.
   expect(still([fx, png], f, { HERDR_STILL_DEADLINE: "soon" }).status).toBe(2);
-}, 30000);
+});

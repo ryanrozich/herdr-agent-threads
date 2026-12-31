@@ -137,7 +137,7 @@ import {
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
-import { maybe, paintKit, ICON, TOP_BAND, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
+import { maybe, paintKit, ICON, TOP_BAND, TALL_TOP, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
 import { inOrder, placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
@@ -201,8 +201,10 @@ import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
+import { askLocate } from "./locateask.js";
 import { askFree, busyError, noRoom, noteBusy, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
+import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
@@ -1275,10 +1277,15 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
     .flatMap((c) => [c, c.replace(/^\/private(?=\/(tmp|var|etc)\/)/, "")]))];
   const harness = harnessOf(fg, pane);
   const other = harness && harness !== "claude";
-  const r = await findSession(lookupOn(at, claudeHome), {
+  const q = {
     harness: other ? harness : live ? "claude" : null,
     argv, pid, cwd, cwds, current, shown, left, title: info.title ?? pane?.title ?? term.title,
-  });
+  };
+  // A test pane's claudeHome is not the home this computer's server reads.
+  const on = at?.on ?? null;
+  const rev = claudeHome && !on ? 0 : serverRev(on, "locate");
+  const send = (f, timeout) => (on ? whenFree(() => exec("sh", [`${at.dir}/core/rpc.sh`, JSON.stringify(rpcReq("locate", f))], { on, timeout })) : rpcOn(null, "locate", f));
+  const r = (await askLocate(at, rev, q, send)) ?? (await findSession(lookupOn(at, claudeHome), q));
   const what = other ? cmd : claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?";
   const first = { what: "Program in pane", detail: `${what}${pid ? ` · pid ${pid}` : ""}`, ok: Boolean(other || claude) };
   // A step that ends in a time is worded here, in this computer's clock.
@@ -3426,6 +3433,7 @@ export default class Threads extends View {
               this.readWaiting = false;
               beat();
               if (r.code !== 0) throw new Error(`The extractor stopped (exit ${r.code}): ${clean(r.stderr) || "no message"}`);
+              if (sameRead(rd, r.stdout)) { if (this.mem) dropRead(this.mem, gen); break; }
               c = newChunk();
               if (!(await sliced(r.stdout.split("\n"), (line) => parseLine(c, line), cx))) return;
             } catch (e) {
@@ -3487,6 +3495,7 @@ export default class Threads extends View {
             rd.partial = false;
             // The chunk is applied: its output and events go now, before anything waits.
             const { cut, used } = c;
+            keepRead(rd, r.stdout, c.rewind && !used);
             c = null;
             r = null;
             // The chunk's turns measured in slices, then the window's guard (budget.js), still
@@ -5795,7 +5804,10 @@ export default class Threads extends View {
     tc.set(key, e);
     this.cacheNew.push(e);
   }
-  closedSig(key, turn, si, cg) { return `${cg}|${si}|${turn.v}|${this.keptFor().meas.get(key) ?? 0}|${turn.agent ? (this.foldState({ key, turn, si }) ?? "") : ""}`; }
+  // The turn with its answer counts too: the row can show that one's reply (borrowedFrom), and
+  // it can come after the row was made.
+  closedSig(key, turn, si, cg) { return `${cg}|${si}|${turn.v}|${this.answerTurn(turn, si)?.v ?? ""}|${this.keptFor().meas.get(key) ?? 0}|${turn.agent ? (this.foldState({ key, turn, si }) ?? "") : ""}`; }
+  answerTurn(turn, si) { const n = turn.answeredBy ?? turn.answeredIn; return n ? turnBy(this.sessions[si]?.turns, n) : null; }
   // Closed turns' kept rows (closedCached) and how often the probe has changed a measure of
   // each turn's parts since (closedSig), per layout of the parts (sigBase: the width, zoom,
   // font and text size), for the last WIDTHS_KEPT of them, the last used last. A drag back to
@@ -8415,7 +8427,7 @@ export default class Threads extends View {
   // 1 px. Row 0, as high as that top, keeps 1 px (anchorPlan): with none to spare the lift would
   // be one of hundreds of px, and the frame it lasts shows another turn.
   landTall(slots, top, cx) {
-    const want = this.slotPre(slots)[top] - (this.floating() ? TOP_BAND - 1 : 0);
+    const want = this.slotPre(slots)[top] - (this.floating() ? TALL_TOP : 0);
     this.landAt(slots, want > 1 ? want : 0, cx);
   }
   // Whether rows top to i, a turn and what comes along with it (landTop), are taller than the list

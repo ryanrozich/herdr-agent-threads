@@ -45,14 +45,14 @@ import { CHOICES_MAX } from "../core/locate.js";
 import { PIN_LIMIT } from "../core/pinfile.js";
 
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "pins", "locate"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "pins", "locate", "agents"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
 export const RETRY = { bad_json: "no", bad_request: "no", bad_version: "no", unknown_op: "no", bad_cursor: "restart", read_failed: "later", internal: "later", bad_token: "no", cancelled: "no", timeout: "later" };
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The kinds of push a subscription sends (server/index.js subscribe).
-export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended", "matches"];
+export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended", "matches", "failed"];
 // The bounds of the fields that take a number.
 export const MAX_IDS = 20;
 export const WAIT_MAX = 25000;
@@ -104,13 +104,34 @@ export const LEDGER_LISTS = 4;
 export const IMAGE_PAGE_MIN = 3072;
 export const IMAGE_PAGE_MAX = 720000;
 
+// agents: how many agents, and how many workflow runs, one reply lists (the newest) when no limit
+// is given, and at most.
+export const AGENTS_DEFAULT = 200;
+export const AGENTS_MAX = 500;
+// Whose sessions it can list the agents of.
+export const AGENTS_OF = ["claude", "codex", "opencode"];
+// The ops that read one of those agents' own transcript as a session, when a request names the
+// session as always and, beside it, the agent (and the run it belongs to). Over the WebSocket
+// subscribe does too.
+export const AGENT_READS = ["open", "turns", "turn", "calls", "detail", "follow", "search", "ledger", "image", "thinking"];
+// The message of the read_failed such a request gets when that transcript is not there.
+export const NO_AGENT = "the agent's transcript is not there";
+const AGENT_ID = /^[0-9A-Za-z_-]{1,80}$/;
+function agentName(req) {
+  if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
+  if (req.agent == null) return req.run != null ? bad("run needs agent") : null;
+  if (!keepsSteps(req.harness)) return bad("this agent's subagents have no transcript to read");
+  if (!isStr(req.agent) || !AGENT_ID.test(req.agent)) return bad("agent must name the subagent");
+  return subFile(req.file, req.harness, req.agent) ? null : bad("file must be a session's .jsonl");
+}
+
 // The version of the trajectory form an export is in (core/atif.js ATIF_VERSION, which a client
 // has no use for beside it; test/server-export.test.js compares the two).
 export const ATIF = "ATIF-v1.7";
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
-export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "from", "back", "clockSeen", "id", "file", "on", "senders", "reason", "partial"];
+export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "from", "back", "clockSeen", "whole", "ran", "id", "file", "on", "senders", "reason", "partial"];
 // What the client keeps of its own and never takes from a header.
 export const MOD_KEYS = ["id", "file", "on", "senders", "reason", "partial", "loaded", "error", "missing"];
 
@@ -173,7 +194,7 @@ function sendersShape(list) {
 // What locate is told of an agent process, which any client can send: each goes to a script as
 // one argument, or is compared with what one prints. So no text has a control character, and a
 // path is absolute (none can be taken for an option).
-const isText = (x) => isStr(x) && x.length <= TEXT_MAX && !/\p{Cc}/u.test(x);
+export const isText = (x) => isStr(x) && x.length <= TEXT_MAX && !/\p{Cc}/u.test(x);
 const isPath = (x) => isText(x) && x.startsWith("/");
 function agentProcess(req) {
   const text = `of at most ${TEXT_MAX} characters, with no control character`;
@@ -220,13 +241,14 @@ export const FIELDS = {
   export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
   pins: [...ADDR, "on"],
   locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left", "labels"],
+  agents: [...ADDR, "run", "limit"],
   subscribe: [...ADDR, "cursor", "credits", "search"],
   unsubscribe: ["sub"],
   ack: ["upto"],
 };
 const COMMON = ["id", "v", "op", "deadline_ms"];
 function unknownField(req) {
-  for (const k of Object.keys(req)) if (!COMMON.includes(k) && !FIELDS[req.op].includes(k)) return bad(`unknown field ${JSON.stringify(k).slice(0, 80)}`);
+  for (const k of Object.keys(req)) if (!COMMON.includes(k) && !FIELDS[req.op].includes(k) && !((k === "agent" || k === "run") && (AGENT_READS.includes(req.op) || req.op === "subscribe"))) return bad(`unknown field ${JSON.stringify(k).slice(0, 80)}`);
   return null;
 }
 function deadline(req) {
@@ -279,7 +301,7 @@ export function check(req) {
   }
   if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
   if (req.op === "locate") return agentProcess(req);
-  const a = address(req);
+  const a = address(req) ?? (AGENT_READS.includes(req.op) ? agentName(req) : null);
   if (a) return a;
   switch (req.op) {
     case "open": return ("senders" in req && req.senders != null ? sendersShape(req.senders) : null) ?? waitMs(req);
@@ -377,6 +399,12 @@ export function check(req) {
       return null;
     case "pins":
       return onName(req);
+    case "agents":
+      if (!AGENTS_OF.includes(req.harness)) return bad("this agent's subagents have no transcript to read");
+      if (req.harness !== "opencode" && !req.file.endsWith(".jsonl")) return bad("file must be a session's .jsonl");
+      if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
+      if (req.run != null && !keepsSteps(req.harness)) return bad("this agent has no workflow runs");
+      return req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= AGENTS_MAX) ? bad(`limit must be an integer 1..${AGENTS_MAX}`) : null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       if (req.page != null && !(isInt(req.page) && req.page >= MAX_MIN && req.page <= CAP - PAGE_ROOM)) return bad(`page must be an integer ${MAX_MIN}..${CAP - PAGE_ROOM}`);
@@ -465,7 +493,9 @@ export function capabilities(ws = false) {
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     pins: { rev: 1, limit: PIN_LIMIT },
     locate: { rev: 1, folders_max: FOLDERS_MAX, args_max: ARGS_MAX, text_max: TEXT_MAX, choices_max: CHOICES_MAX },
+    agents: { rev: 3, harnesses: AGENTS_OF, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS },
   };
+  if (ws) caps.agents.reads = [...AGENT_READS, "subscribe"];
   if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;
 }
@@ -499,7 +529,7 @@ export function checkWs(req) {
   if (req.op === "ack") return isInt(req.upto) && req.upto >= 0 ? null : bad("upto must be an integer >= 0");
   if (!isStr(req.id) && !(typeof req.id === "number" && Number.isFinite(req.id))) return bad("id must be a string or a number");
   if (req.op === "unsubscribe") return isInt(req.sub) ? null : bad("sub must be an integer");
-  const a = address(req);
+  const a = address(req) ?? agentName(req);
   if (a) return a;
   if (req.cursor != null && !isCursor(req.cursor)) return bad("cursor must be a cursor or null");
   if ("credits" in req && req.credits != null && !(isInt(req.credits) && req.credits >= 1 && req.credits <= CREDITS_MAX)) return bad(`credits must be an integer 1..${CREDITS_MAX}`);
