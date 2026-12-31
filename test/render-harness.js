@@ -492,6 +492,7 @@ export function herdrRest() { return {
     // machine that is there comes before its disk.
     const m = machines[on];
     if (!m) throw new Error(`readTextFile: machine ${on} is not connected`);
+    if (m.full) throw new Error("`herdr.readTextFile`: 16 execs are running already");
     if (remoteFiles[on] && Object.hasOwn(remoteFiles[on], p)) return remoteFiles[on][p];
     if (!String(p).startsWith(`${m.root}/`)) return null;
     try { return readFileSync(p, "utf8"); } catch { return null; }
@@ -670,6 +671,8 @@ export function setup() {
         // The time a call asked Herdr for, when it asked for one, with the script it ran.
         if (opts?.timeout != null) log.push(["exec-time", on, opts.timeout, String(args?.[0] ?? "").split("/").pop(), args?.[1] ?? null]);
         if (!m) throw new Error(`hc exec: machine ${on} is not connected`);
+        // A machine whose core runs all the programs it lets run at once (Herdr 0.1.23's words).
+        if (m.full) throw new Error("`herdr.exec`: 16 execs are running already");
       }
       // A link the pane opens is logged, never opened.
       if (cmd === "open") { log.push(["open", ...args]); return { code: 0, stdout: "", stderr: "" }; }
