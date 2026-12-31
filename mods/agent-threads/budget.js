@@ -7,8 +7,8 @@
 // old one), and past BUDGET a session keeps only its newest turns (trim) or a side pane reads
 // nothing. The same registry lets one read run at a time (takeRead) and lets a new copy of the
 // mod release what the copies it replaces still hold (releaseOlder).
-import { carryIds } from "./core/ids.js";
-import { allHeld, apartOf, setApart } from "./core/held.js";
+import { carryIds, givenId, giveId, idFits, turnId } from "./core/ids.js";
+import { allHeld, apartOf, setApart, turnBy } from "./core/held.js";
 import { lessSums, turnSums } from "./core/turns.js";
 import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
@@ -291,8 +291,9 @@ export function cutHead(s, k, keep = null) {
     text -= b[0];
     fixed -= b[1] + (calls.get(t) ?? 0) * PER_INFO;
   }
+  const stay = keep ? s.turns.slice(0, k).filter((t) => keep.has(t)) : [];
+  for (const t of stay) giveId(t, turnId(s.turns, t, m.ids));
   const went = s.turns.splice(0, k);
-  const stay = keep ? went.filter((t) => keep.has(t)) : [];
   // The first timed turn to go is where the session started, whatever goes later.
   m.start ??= firstTime(went);
   const dropped = new Set(went);
@@ -334,16 +335,29 @@ function letTurns(s, went) {
 // Turn t of the session, numbered as in the whole of it, is held beside the run: a pin's, from
 // before the turns held. In place of one of that number. false when the run has its number, or no
 // session does.
-export function putApart(s, t) {
+// id: its stable id (core/ids.js), which the run cannot tell.
+export function putApart(s, t, id = null) {
   const cut = droppedOf(s);
   if (!(t.n >= 1 && t.n <= cut)) return false;
   outApart(s, (x) => x.n === t.n - cut);
   s.version++;
   moveOne(t, -cut, s.version);
+  giveId(t, id);
   setApart(s.turns, [...(apartOf(s.turns)?.values() ?? []), t]);
   const [x, f] = turnBytes(t);
   SIZES.set(t, [x, f, t.v]);
   weighed(s, x, f);
+  return true;
+}
+// Turn t of the session as it is now, numbered as in the whole of it, in place of the one of that
+// number beside the run. One with another time or prompt is another turn (an agent wrote the
+// session again): the one held goes. Whether one was held.
+export function takeApart(s, t) {
+  const old = turnBy(s.turns, t.n - droppedOf(s));
+  if (!old || old.n > 0) return false;
+  const id = givenId(old);
+  if (id && !idFits(id, t)) dropApart(s, (x) => x === old);
+  else putApart(s, t, id);
   return true;
 }
 // Lets go of the turns beside the run that which says. Returns how many went.
