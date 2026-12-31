@@ -56,6 +56,8 @@ const WATCH_KEEP_MS = 30000;
 export const READ_GAP_MS = 250;
 // How long a search's subscription waits after a fault before it looks again (searchpush.js).
 const SEARCH_RETRY_MS = 1000;
+// The same for a fork whose caller's transcript could not be read (ownFrom).
+const FORK_RETRY_MS = 2000;
 // How long after its deadline a search that has not answered is given up.
 const SEARCH_LATE_MS = 1000;
 // The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
@@ -222,7 +224,9 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
 // none and waits for no other: it is what a client sees first, and small. Neither has the read
 // of what a session gained since it was read to its end.
 async function extract(e, chunk) {
-  if (e.ownFrom && e.s.offset === 0) e.s.offset = await e.ownFrom();
+  // A fork's own start is looked for again as long as nothing after it was read: its caller's
+  // records can still be on their way into the file.
+  if (e.ownFrom && (e.s.offset === 0 || e.s.offset === e.ownAt)) e.s.offset = e.ownAt = await e.ownFrom();
   const out = e.script ? null : await extractChunk({ file: e.file, offset: e.s.offset, max: chunk, harness: e.harness, env: e.env, ms: e.runMs });
   if (out !== null) return out;
   const read = () => (e.run ?? runGroup)(readArgs(e, e.s.offset, chunk), e.env, e.runMs);
@@ -454,7 +458,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const s = freshSession(req.file, req.harness, senders.get(key)?.rules ?? null);
       s.version = retired.has(key) ? retired.get(key) + 1 : 0;
       if (req.side) s.agentRead = req.agent;
-      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, ...sideOf(req.side ?? null), nextSide: null, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
+      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, ...sideOf(req.side ?? null), nextSide: null, of: req.of ?? null, ownAt: null, retry: null, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
       sessions.set(key, e);
     }
     // Its other file can be written after its transcript, and say then what it is.
@@ -493,6 +497,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function forget(e) {
     if (e.watch) { e.watch(); e.watch = null; }
     cancel(e.keep);
+    cancel(e.retry);
     e.tail = null;
     index.forget(e);
     sessions.delete(e.key);
@@ -501,10 +506,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // Where a forked subagent's own records start, after the ones it copied from its caller
   // (extract.sh forkstart), or 0 when it has only a reference to them (Claude Code 2.1.358). With no
-  // answer nothing is read: from the top it would be the caller's chat.
+  // answer, or no caller to compare a copy with, nothing is read: from the top it would be the caller's chat.
   async function ownFrom(file, caller) {
     const r = await run([script("extract.sh"), file, "0", "0", "claude", "forkstart", caller], env, runMs);
-    if (r.code !== 0 || !/"k":"(fork|missing)"/.test(r.stdout)) throw new ReadFailed(r.code, r.stderr);
+    if (r.code !== 0 || !/"k":"(fork|missing)"/.test(r.stdout) || r.stdout.includes('"caller":false')) throw new ReadFailed(r.code, r.stderr);
     return forkOffset(r.stdout);
   }
   // How an entry reads one of a session's agents (server/agents.js find), or a session itself.
@@ -522,6 +527,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         do {
           e.again = false;
           t = now();
+          // With no request to say so (entryOf), a subscription looks itself whether the agent's other
+          // file is another now.
+          if (e.of && e.follows.size) {
+            const side = await agentLists.find(e.of.file, e.of).catch(() => null);
+            if (side && JSON.stringify(side) !== JSON.stringify(e.side)) e.nextSide = side;
+          }
           if (e.nextSide) { Object.assign(e, sideOf(e.nextSide)); e.nextSide = null; if (e.s.head != null || e.s.offset) restartSession(e); }
           await readTo(e, { now, restart: restartSession, onChunk: () => { e.failed = false; wake(e); } });
           // From nothing: this file was not read to its end before (done: the base it then had).
@@ -545,6 +556,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       } catch (err) {
         // Kept until a read gets somewhere again, for a request the tail would answer (newest).
         e.failed = true;
+        // Nothing written to a fork's file tells that its caller's can be read again.
+        if (e.ownFrom && e.follows.size && !e.retry && !closed) e.retry = later(FORK_RETRY_MS, () => { e.retry = null; if (e.follows.size) pull(e); });
         if (e.done !== e.base) { fresh.failed++; e.spent += now() - t; }
         throw err;
       } finally {
@@ -1529,7 +1542,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // from there on it is a session like any other. null when the transcript is not there.
   async function sided(req) {
     const side = await agentLists.find(req.file, { agent: req.agent, run: req.run ?? null });
-    return side && { ...req, file: side.path, side };
+    return side && { ...req, file: side.path, side, of: { file: req.file, agent: req.agent, run: req.run ?? null } };
   }
 
   // A subscription, for a WebSocket connection (server/ws.js): the session's watchers stay on
@@ -1556,6 +1569,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       e.used = now();
       if (matches) return matches();
       const s = e.s;
+      // A fork whose start is not known has no turns to tell of yet, and is not empty.
+      if (e.ownFrom && e.failed && !s.loaded) return null;
       if (sub.fresh.length) {
         const fresh = sub.fresh.splice(0);
         return { kind: "new", since: sub.since, ok: JSON.stringify({ fresh, cursor: cursorOf(s, GEN) }) };

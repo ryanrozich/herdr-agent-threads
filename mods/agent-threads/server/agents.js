@@ -270,6 +270,7 @@ export function createAgents() {
 // by a person, and what an agent sends one is in a tag of its own. What Claude Code puts around a
 // message for the model goes: who sent it is its sender.
 const SENT = /^The coordinator sent a message while you were working:\n/;
+const DUE = /\s*Address this before completing your current task\.\s*$/;
 const FRAME = /^(\[Workflow harness — [a-z ]{1,40}\])[^\n]*\n/;
 const ASKED = "[Workflow harness — user request]";
 export function agentEvent({ team, from }) {
@@ -277,7 +278,7 @@ export function agentEvent({ team, from }) {
   let asked = null;
   return (e) => {
     if (e.k === "p" && !e.cmd && typeof e.t === "string") {
-      if (e.o === "peer" && !e.n && SENT.test(e.t)) e = { ...e, n: from, t: e.t.replace(SENT, "") };
+      if (e.o === "peer" && !e.n && SENT.test(e.t)) e = { ...e, n: from, t: e.t.replace(SENT, "").replace(DUE, "") };
       else if ((e.o ?? "human") === "human" && !(team && !/^\s*<(teammate|agent)-message\b/.test(e.t))) e = { ...e, o: "peer", n: from, t: e.t.replace(FRAME, "$1\n") };
       if (e.o === "peer" && e.t.startsWith(ASKED)) { asked = e; return null; }
     }
