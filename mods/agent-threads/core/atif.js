@@ -52,9 +52,10 @@
 //   { kind: "task-notification" }, then its agent steps. Harbor would keep the notice's
 //   text as the message (test/atif-harbor/differences.js).
 // - Work that started by itself after a turn has finished (a Codex goal's task, a Claude Code
-//   loop tick or scheduled line with no prompt) is a turn of its own the same way, its sender
-//   { kind: "goal" } or { kind: "scheduled" }. So is the work at the start of a Claude Code file
-//   that follows a compaction, with no prompt before it: { kind: "compacted" }.
+//   loop tick or scheduled line with no prompt, a Pi extension's message) is a turn of its own
+//   the same way, its sender { kind: "goal" }, { kind: "scheduled" } or { kind: "extension" }.
+//   So is the work at the start of a Claude Code file that follows a compaction, with no prompt
+//   before it: { kind: "compacted" }.
 // - An answer the harness marked is an agent step with its whole message, in its place, also
 //   when more calls came after it.
 // Times are ISO 8601 where the transcript gives one, else left out, never made up.

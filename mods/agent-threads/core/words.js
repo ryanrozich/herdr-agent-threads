@@ -177,11 +177,12 @@ export function flattenMd(md, max = Infinity) {
 const KIND_WORDS = {
   hc: "hc report", peer: "agent message", scheduled: "Scheduled", sdk: "SDK",
   "task-notification": "Background task finished", "auto-continuation": "Auto-continuation", goal: "Goal", compacted: "Conversation compacted",
+  extension: "Extension",
 };
 // A turn a task notification started after the turn before it ended (core/turns.js): it has
 // no message, so one quiet line, "Background task finished", stands where its bubble would
 // be, closed, open, running or searched; the notice's own text is never shown. Work that
-// started by itself (turn.self: "Goal", "Scheduled", "Conversation compacted") is drawn the same way.
+// started by itself (turn.self: "Goal", "Scheduled", "Extension", "Conversation compacted") is drawn the same way.
 export function noticeTurn(turn) {
   return (turn?.sender?.kind === "task-notification" || turn?.self === true) && !String(turn.prompt ?? "").trim();
 }
