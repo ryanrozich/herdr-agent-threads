@@ -155,7 +155,7 @@ import {
   BAR_W, BAR_H, BAR_SLANT, trajLayout, rowsLeft, ledgerItems, ledgerJoin, readingTurn, agentWritesEnds, startCol, stopSign, lastSeen, STOP_QUIET_MS, rowNear,
 } from "./ledger.js";
 import { scriptPage, serverPage, msgRows, outWhole } from "./pages.js";
-import { tabOf, pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
+import { pageTick, pageNow, pageBusy, pageWindow, pageReport, dropPages, copyWhole, copyNow, msgOf } from "./pagepane.js";
 import { cdNamed, cdRow, cdTip, rowWords, rowCols, callView, tabLabels, TAB_NAMES, BUTTONS_W, sheetTab, tabsExtra, detailButtons, dollarRows, dollarText, bodyState, callHead, callRead, callState, titleCut, DETAIL_FIGS_MIN } from "./detail.js";
 import { seekArgs, thinkArgs, thinkingFromWire, PROMPT_HEAD } from "./core/thinking.js";
 import { stepsFromWire } from "./core/steps.js";
@@ -2090,7 +2090,7 @@ export default class Threads extends View {
     const c = this.calls.get(w.key);
     if (!c || c.st === "wait") return true;
     // Its pages too (pagepane.js).
-    return !detailSettled(c, w, s.version) || !c.view || this.jsonBusy() || (!this.jsonNow(tabOf(this)) && pageBusy(this));
+    return !detailSettled(c, w, s.version) || !c.view || pageBusy(this);
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
@@ -2399,7 +2399,7 @@ export default class Threads extends View {
         if (this.swant) link?.cancel(this.swant);
       }
     } catch { /* no link */ }
-    try { this.dropKept(); this.dropCode(); this.endSelect(); dropPages(this); this.jsonDrop(); } catch { /* half-made pane */ }
+    try { this.dropKept(); this.dropCode(); this.endSelect(); dropPages(this); } catch { /* half-made pane */ }
     for (const k of Object.keys(this)) delete this[k];
     this.forgotten = true;
   }
@@ -6377,8 +6377,8 @@ export default class Threads extends View {
   detailTick(cx) {
     const w = this.dwant;
     // The pages read of another call, or of one whose detail is gone, are let go.
-    if (this.dpage && (!this.traj || this.dpage.key !== w?.key)) dropPages(this);
-    if (this.djson && (!this.traj || this.djson.key !== w?.key)) this.jsonDrop();
+    const d = this.dpage ?? this.djson;
+    if (d && (!this.traj || d.key !== w?.key)) dropPages(this);
     // Back in the Chat (leaveTraj), the want stays, so pruneCalls keeps its entry for the way
     // back, but nothing is read for a detail no one sees.
     if (!this.traj || !w || now() - w.at < DETAIL_SETTLE_MS) return;
@@ -6390,9 +6390,7 @@ export default class Threads extends View {
       const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
       if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
       if (this.dheld) { this.dheld = null; cx.notify(); }
-      const handle = () => gpuiBase.ScrollHandle?.new?.() ?? null;
-      // A text that is JSON has rows of its own (jsonview.js) and needs no pages.
-      if (!this.jsonTick(cx, w, seen, handle)) pageTick(this, cx, w, seen, handle);
+      pageTick(this, cx, w, seen, () => gpuiBase.ScrollHandle?.new?.() ?? null);
       return;
     }
     // What the Chat read of the call shows while its own read waits or runs.
@@ -15954,7 +15952,7 @@ export default class Threads extends View {
     // tab: the one shown, which is Output where the pick is a tab this call does not have.
     return { id: w.id, st: c?.st ?? null, tabs: this.detailTabs(), tab: (r ? this.rowTabs(r, true).tab : null) ?? this.dtab ?? "result", labels: tabLabels(v),
       input: v?.input ? { shown: v.input.shown, total: v.input.total, cut: v.input.cut, summary: v.summary, of: v.inputOf } : null,
-      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this), json: this.jsonReport() };
+      result: v?.result ? { shown: v.result.shown, total: v.result.total, cut: v.result.cut } : null, page: pageReport(this) };
   }
   // y or the Trajectory button in the Chat: the Trajectory pane beside it, split off to the
   // right from TRAJ_SPLIT_MIN px wide, or focused when it is open already. Narrower, the
