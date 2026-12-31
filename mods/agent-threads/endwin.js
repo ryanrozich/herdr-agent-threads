@@ -592,6 +592,28 @@ export function reach(s, n, land = null, by = null) {
   Object.assign(winOf(s), { floor: n, land, by, at: by ? movesOf(by) : 0, fails: 0, wait: 0, others: 0 });
   return true;
 }
+// The place kept for pane p over an update (place.js) needs turn n of s: asked for beside the places of other
+// panes and after a reader's own reach, and again when that took its place. false when it does not come.
+const PLACE_TRIES = 3;
+export function reachPlace(p, s, n) {
+  const w = winOf(s);
+  if (!canPage(s, p.endOpts(s).caps)) return false;
+  const on = Boolean(w.floor) && stands(s, w);
+  const others = on ? w.land?.places : [];
+  if (!others || others.some((x) => x.p === p)) return true;
+  p.keepAsked = (p.keepAsked ?? 0) + 1;
+  if (p.keepAsked > PLACE_TRIES) return false;
+  return reach(s, on ? Math.min(n, w.floor) : n, { places: [...others, { p, sel: n, top: 0, moves: p.readerMoves ?? 0 }] });
+}
+// Pane p waits for no place any more.
+export function leaveReach(p) {
+  for (const s of p.sessions) {
+    const w = WIN.get(s), rest = w?.land?.places?.filter((x) => x.p !== p);
+    if (!rest || rest.length === w.land.places.length) continue;
+    if (rest.length) w.land = { places: rest };
+    else unreach(s);
+  }
+}
 // The reach ends: nothing is reached for, but the places of other panes that waited for it
 // (kept, renewIn), which are nobody's reach from here on (also when their turns are held by now:
 // landed gives them back).
@@ -1102,6 +1124,8 @@ function paneLand(p, s, land, cx) {
     for (const x of land.places) {
       const si = x.p.sessions.indexOf(s);
       if (x.p.forgotten || si < 0 || (x.p.readerMoves ?? 0) !== x.moves) continue;
+      // Kept over an update: it goes there as after a dock move, now that its turns are held.
+      if (x.p.keepBack) { x.p.keepLand(); continue; }
       if (x.sel > cut) x.p.sel = `${si}:${x.sel - cut}`;
       if (x.top > cut && !x.p.follow) Object.assign(x.p, { toBottom: false, scrollTo: { key: `${si}:${x.top - cut}`, how: "top" } });
     }
