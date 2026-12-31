@@ -14,10 +14,10 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    # 21 whole runs on 29 Dec 2026 took 16 to 24.5 minutes, half of them 20 or more, and one was
-    # cut off at 25; 35 leaves room for a slow runner without letting a hung test run long.
+    # Whole runs on 31 Dec 2026 took 26 to 35 minutes, and one was cut off at 35; 55 leaves room
+    # for a slow runner without letting a hung test run long.
     # Mergify's checks_timeout (.mergify.yml) must stay above this.
-    timeout-minutes: 35
+    timeout-minutes: 55
     # The upload step below trades the job's ID token for a short-lived Mergify token, so no
     # secret is stored. A job's own block replaces the workflow's, so contents is listed again.
     permissions:
