@@ -159,7 +159,7 @@ test("a start one link has asked for goes on for the link that joined it, after 
   // The window's questions under way (onceask.js): this computer's start is looked up to be joined.
   const { by } = windowState().asks;
   let joined = 0;
-  by.get = (key) => { if (key === "start ") joined++; return Map.prototype.get.call(by, key); };
+  by.get = (key) => { if (key.startsWith("start ")) joined++; return Map.prototype.get.call(by, key); };
   const first = hellos();
   v.action("serverLocal", cx);
   expect(await waitFor(() => hellos() === first + 1)).toBe(true);

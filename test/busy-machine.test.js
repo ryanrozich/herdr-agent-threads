@@ -136,12 +136,13 @@ test("a look at a full machine changes nothing in a pane with a session: not end
   m.full = false;
   expect(await looked()).toBe(true);
   expect([v.res.kind, [...said]]).toEqual(["found", []]);
-  // For longer: it ends with the first command that found no room.
+  // For longer: it ends with the first command that found no room, and asks for no file either.
   m.full = true;
+  m.refused = 0;
   const n = asks();
   v.resolve(cx);
   expect(await looked()).toBe(true);
-  expect([v.res.kind, v.res.unsure, v.current().turns.length, asks() - n]).toEqual(["found", true, 3, BUSY_TRIES]);
+  expect([v.res.kind, v.res.unsure, v.current().turns.length, asks() - n, m.refused]).toEqual(["found", true, 3, BUSY_TRIES, 0]);
   m.full = false;
   v.resolve(cx);
   expect(await looked()).toBe(true);
