@@ -790,13 +790,15 @@ export function fileBytes(file, w) {
 // and its view, but a copy's objects come back only once nothing reaches them, and whatever sits
 // in a cycle waits for a collection that may not come before the VM is full (see BUDGET).
 // Emptied in place now, their sessions come back at once whatever still reaches them.
-export function releaseOlder() {
+// leaving: called with each pane before it is emptied.
+export function releaseOlder(leaving = null) {
   const w = windowState();
   let n = 0;
   for (const e of [...w.panes]) {
     if (e.gen === GEN) continue;
     w.panes.delete(e);
     n++;
+    try { leaving?.(deref(e)); } catch (err) { failed(err); }
     try { deref(e)?.forget?.(); } catch (err) { failed(err); }
   }
   if (w.lock && w.lock.e.gen !== GEN) w.lock = null;
