@@ -96,19 +96,19 @@ export class AgentViewMethods {
   // another process runs, where the session is a guess, or where that is not known: then none is
   // called cut off. Asked for again at times, since an older program can end before this one. One
   // that comes to the session later cuts off nothing: its agents write after that.
-  async agentsAge(s, a) {
+  // look: whether it may be asked for now. Without it only what is known already is given.
+  async agentsAge(s, a, look = true) {
     const res = this.agentsRes();
     const harness = harnessOfFile(s.file);
-    const of = { claude: res?.via === "record" && [res.root, res.id], codex: res?.via === "open file" && [s.file], opencode: !res?.attached && !res?.guess && [res?.cwd] }[harness];
-    if (!of?.[0] || !res?.pid || res.file !== s.file || !(io.capsOn(s.on)?.agents?.rev >= 4)) return null;
-    // From before the question: a slow link makes no program younger.
+    const of = { claude: res?.via === "record" && [res.root, res.id], codex: res?.via === "open file" && [s.file], opencode: !res?.attached && !res?.guess && [] }[harness];
+    if (!of || !res?.pid || res.file !== s.file || !(io.capsOn(s.on)?.agents?.rev >= 4)) return null;
+    // One that fails later leaves what is known. From before the question: a slow link makes no program younger.
     const at = Date.now();
-    if (a.pid !== res.pid || at - a.aged >= AGE_MS) {
-      Object.assign(a, { pid: res.pid, aged: at, began: null });
-      const age = await io.ageOf(s.on, harness, `${res.pid}`, ...of);
-      if (age != null) a.began = at - age;
+    if (look && (a.pid !== res.pid || at - a.aged >= AGE_MS)) {
+      const age = await io.ageOf(s.on, harness, `${res.pid}`, ...of).catch(() => null);
+      Object.assign(a, { pid: res.pid, aged: at, began: age != null ? at - age : a.pid === res.pid ? a.began : null });
     }
-    return a.began == null ? null : Math.max(0, Date.now() - a.began);
+    return a.pid !== res.pid || a.began == null ? null : Math.max(0, Date.now() - a.began);
   }
   agentsAsk(s) { return this.agentsCan(s) && listOk(this.agentsIo(s).caps, harnessOfFile(s.file)); }
   // Whether an agent with no end on disk is at work: as long as the session's agent runs in its
@@ -177,9 +177,17 @@ export class AgentViewMethods {
       let lost = false;
       try {
         const { ask } = this.agentsIo(s);
-        const age = await this.agentsAge(s, a).catch(() => null);
-        const old = age == null ? {} : { age };
-        const all = await ask(old);
+        let age = await this.agentsAge(s, a, false);
+        let old = age == null ? {} : { age };
+        let all = await ask(old);
+        // Only one that seems to be at work can have been cut off. The lookup can take seconds, so
+        // a list that shows nothing yet shows this reply first.
+        if (mine() && (all.states?.open || all.runs?.some((r) => r.state === "open"))) {
+          if (!a.all) { a.all = all; a.got = Date.now(); cx.notify(); }
+          const was = age;
+          age = await this.agentsAge(s, a);
+          if (age != null && (was == null || Math.abs(age - was) > 5000) && mine()) { old = { age }; all = await ask(old); }
+        }
         const one = flow && mine() ? await ask({ run: flow, ...old }) : null;
         if (!mine()) return;
         Object.assign(a, { all, got: Date.now(), one: one && { run: flow, reply: one }, err: null });

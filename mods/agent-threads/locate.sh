@@ -41,13 +41,13 @@
 #   locate.sh agy-dir                                the folder Antigravity's CLI keeps its data in
 #   locate.sh agy-open <pid>                         the conversation folder an agy process has open
 #   locate.sh etime <pid>                            how long a process has run (ps -o etime)
-#   locate.sh age <harness> <pid> <where> [id]      how long the oldest program that works on a session
+#   locate.sh age <harness> <pid> [<where> [id]]    how long the oldest program that works on a session
 #                                                    has run, as etime prints it: pid's own, or that of
 #                                                    another one on the same session. claude: its home
 #                                                    and the session's id. codex: the session's file.
-#                                                    opencode: the folder, and nothing when another
-#                                                    opencode runs there, since none says on which
-#                                                    session it is
+#                                                    opencode: neither, and nothing when another
+#                                                    opencode runs, since none says on which session
+#                                                    it is
 # Exits 1 when nothing is found. Reads only; writes nothing. On a machine without jq the few
 # lookups that read JSON run their jq programs under Node (jqp and nojq, core/lines.sh).
 set -u
@@ -359,9 +359,7 @@ age)
     pids=$(lsof -p "${all%,}" -Fn 2>/dev/null | FILE=$3 awk '/^p/ { p = substr($0, 2) } $0 == "n" ENVIRON["FILE"] { printf "%s%s", c, p; c = "," }') ;;
   opencode)
     for p in $(pgrep -x opencode 2>/dev/null || true); do
-      [ "$p" = "$2" ] && continue
-      [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$2" ] && continue
-      [ "$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)" = "$3" ] && exit 1
+      [ "$p" = "$2" ] || [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$2" ] || exit 1
     done ;;
   *) exit 1 ;;
   esac

@@ -3,7 +3,7 @@
 // an earlier program ended. The session is on another machine, whose server is test/server-route.js's.
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { etimeMs } from "../mods/agent-threads/harness.js";
@@ -20,7 +20,7 @@ const ID = "00000000-0000-4000-8000-000000000624";
 const CWD = "/w/shop";
 // A program that is there, so that its age can be asked for: this one.
 const PID = process.pid;
-const list = { count: 1, now: 1000, more: 0, runs: [], agents: [{ id: "a1", name: "Map the checkout", kind: "subagent", state: "done", at: 900, last: "Mapped." }] };
+const reply = (state) => ({ count: 1, now: Date.now(), more: 0, runs: [], states: { open: 0, done: 0, failed: 0, stopped: 0, [state]: 1 }, agents: [{ id: "a1", name: "Map the checkout", kind: "subagent", state, at: 900, last: { kind: "text", name: null, text: "Mapped." } }] });
 
 let made = [];
 // Where opencode.sh looks before the home.
@@ -36,10 +36,11 @@ async function waitFor(f, n = 400) {
 }
 // A pane on a session of machine m1. caps: what m1's server can do about agents.
 // argv: of the program in the terminal. files(root): what else is in that machine's home.
-async function pane(caps = {}, argv = ["claude"], files = () => {}) {
+// path: that machine's PATH. on.reply: what its server says.
+async function pane(caps = {}, argv = ["claude"], files = () => {}, path = undefined) {
   // Not the machine as the test before left it.
   newWindow();
-  const m = fakeMachine("m1");
+  const m = fakeMachine("m1", { path });
   const dir = join(m.root, ".claude/projects", slug(CWD));
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(m.root, ".claude/sessions"), { recursive: true });
@@ -49,12 +50,13 @@ async function pane(caps = {}, argv = ["claude"], files = () => {}) {
   const fake = fakeServers();
   const hook = fake.hook("m1");
   const asked = [];
+  const on = { reply: () => reply("open") };
   H.rpcHook = async (at, req) => {
     // What the server can do, as the real one says it.
     if (req?.op === "hello") { const r = await hook(at, req); if (r?.ok) { const all = capabilities(); r.ok.capabilities = { ...all, agents: { ...all.agents, ...caps } }; } return r; }
     if (req?.op !== "agents") return hook(at, req);
     asked.push(req);
-    return { id: req.id, v: req.v, ok: { ...list, now: Date.now() } };
+    return { id: req.id, v: req.v, ok: on.reply(req) };
   };
   const address = "m1/t4";
   H.state = {
@@ -72,7 +74,7 @@ async function pane(caps = {}, argv = ["claude"], files = () => {}) {
   expect([v.current()?.srv, v.agentsIo(v.current()).caps?.agents?.rev > 0]).toEqual([true, true]);
   // Asks now, and gives the question.
   const next = async () => { const n = asked.length; if (v.agv) v.agv.at = 0; v.agentsTick(cx); expect(await waitFor(() => asked.length > n && !v.agv.busy)).toBe(true); return asked.at(-1); };
-  return { v, cx, asked, next, ps: () => H.log.filter((x) => x[0] === "exec-on" && x.includes("age") && x.some((y) => String(y).endsWith("/locate.sh"))).length };
+  return { v, cx, on, asked, next, ps: () => H.log.filter((x) => x[0] === "exec-on" && x.includes("age") && x.some((y) => String(y).endsWith("/locate.sh"))).length };
 }
 
 test("the question says how long the terminal's program has run, which is not asked for each time", async () => {
@@ -106,7 +108,36 @@ test("another program in the terminal is a reason to ask at once, and only once"
   expect(await waitFor(() => asked.length > n && !v.agv.busy)).toBe(true);
   v.agentsTick(cx);
   await new Promise((r) => setTimeout(r, 200));
-  expect(asked.length).toBe(n + 1);
+  // Once as it was known before, and once with the new program's age.
+  expect(asked.slice(n).map((x) => "age" in x)).toEqual([false, true]);
+});
+
+test("the age is looked up only when an agent or a run seems to be at work", async () => {
+  const { on, next, ps } = await pane();
+  const n = ps();
+  on.reply = () => reply("done");
+  expect("age" in await next()).toBe(false);
+  expect(ps() - n).toBe(0);
+  on.reply = (req) => ({ ...reply("done"), runs: [{ run: "wf_1", name: "Review", state: "open", count: 1, states: { open: 0, done: 1, failed: 0, stopped: 0 }, started: 1, at: 2 }], ...(req.age == null ? {} : { count: 2 }) });
+  expect((await next()).age).toBeGreaterThan(0);
+  expect(ps() - n).toBe(1);
+});
+
+test("a slow lookup does not hold back the list", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "threads-age-"));
+  const gate = join(bin, "go");
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\nn=0; while [ ! -e '${gate}' ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done\nexec '${Bun.which("ps")}' "$@"\n`, { mode: 0o755 });
+  const { v, cx, on, asked } = await pane({}, ["claude"], () => { writeFileSync(gate, ""); }, `${bin}:${process.env.PATH}`);
+  unlinkSync(gate);
+  on.reply = (req) => reply(req.age == null ? "open" : "stopped");
+  v.agv = null;
+  const n = asked.length;
+  v.agentsTick(cx);
+  expect(await waitFor(() => v.agv?.all)).toBe(true);
+  expect([v.agv.all.agents[0].state, Boolean(v.agv.busy)]).toEqual(["open", true]);
+  writeFileSync(gate, "");
+  expect(await waitFor(() => !v.agv.busy)).toBe(true);
+  expect([v.agv.all.agents[0].state, asked.length - n]).toEqual(["stopped", 2]);
 });
 
 test("while one agent is open the age is that of its session's program", async () => {
@@ -159,31 +190,47 @@ test("a slow answer makes the program no younger, and one that fails leaves the 
   const m = H.machines.m1;
   const n = H.log.length;
   delete H.machines.m1;
-  try { expect(await v.agentsAge(s, {}).catch(() => "threw")).toBe("threw"); } finally { H.machines.m1 = m; }
+  try { expect(await v.agentsAge(s, {})).toBe(null); } finally { H.machines.m1 = m; }
   expect(await v.agentsAge(s, {})).toBeGreaterThan(0);
   expect(H.log.slice(n).filter((x) => x[0] === "exec-on" && x.includes("hello"))).toEqual([]);
+  // What was known stays known when a later one fails.
+  const a = {};
+  await v.agentsAge(s, a);
+  a.aged -= 300000;
+  delete H.machines.m1;
+  try { expect(await v.agentsAge(s, a)).toBeGreaterThan(0); } finally { H.machines.m1 = m; }
 });
 
 const spawned = [];
 afterEach(() => { for (const p of spawned.splice(0)) p.kill(); });
 const etime = async (...args) => { const p = Bun.spawn(["sh", LOCATE, "age", ...args.map(String)], { stdout: "pipe", stderr: "ignore" }); const out = await new Response(p.stdout).text(); return (await p.exited) === 0 ? etimeMs(out) : null; };
 
-test("of the other agents: Codex by who has the session's file open, OpenCode unless another runs in the folder", async () => {
+test("of the other agents: Codex by who has the session's file open, OpenCode unless another runs", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "threads-age-")));
   const file = join(dir, `rollout-2026-12-31T10-00-00-${ID}.jsonl`);
   writeFileSync(file, "");
   expect(await etime("codex", PID, file)).toBe(null);
   const fd = openSync(file, "a");
   try { expect(Math.abs(await etime("codex", PID, file) - process.uptime() * 1000)).toBeLessThan(5000); } finally { closeSync(fd); }
-  expect(await etime("opencode", PID, dir)).toBeGreaterThan(0);
+  // An older program has it open too, and then only that one.
+  symlinkSync(Bun.which("sleep"), join(dir, "codex"));
+  const older = Bun.spawn(["sh", "-c", 'exec 3>>"$1"; exec "$2" 60', "sh", file, join(dir, "codex")]);
+  spawned.push(older);
+  await new Promise((r) => setTimeout(r, 3000));
+  const own = Bun.spawn(["sh", "-c", 'exec 3>>"$1"; exec sleep 60', "sh", file]);
+  spawned.push(own);
+  await waitFor(() => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(own.pid)]).stdout.toString().includes("sleep"));
+  expect(await etime("codex", own.pid, file)).toBeGreaterThan(2000);
   symlinkSync(Bun.which("sleep"), join(dir, "opencode"));
   const other = Bun.spawn([join(dir, "opencode"), "60"], { cwd: dir });
   spawned.push(other);
   await waitFor(() => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(other.pid)]).stdout.toString().includes("opencode"));
   // It is a child of this process, so it is asked for one that is not its parent.
-  expect(await etime("opencode", 1, dir)).toBe(null);
-  expect(await etime("opencode", PID, dir)).toBeGreaterThan(0);
-  expect(await etime("opencode", 1, "/w/elsewhere")).toBeGreaterThan(0);
+  expect(await etime("opencode", 1)).toBe(null);
+  // Its own process and its child are no other one.
+  writeFileSync(join(dir, "pgrep"), `#!/bin/sh\nprintf '%s\\n' ${PID} ${other.pid}\n`, { mode: 0o755 });
+  const alone = (pid) => Bun.spawnSync(["sh", LOCATE, "age", "opencode", `${pid}`], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } }).exitCode;
+  expect([alone(PID), alone(other.pid)]).toEqual([0, 1]);
   for (const bad of [["claude", PID, dir, ""], ["claude", PID, dir, "a.*"], ["claude", "1 2", dir, ID], ["pi", PID, dir]]) expect(await etime(...bad)).toBe(null);
 });
 
@@ -214,7 +261,7 @@ test("the pane asks for each by what it is on, and not where it only shows what 
   expect(await asked(codex, { via: "daemon" })).toBe(null);
   expect(await asked(codex, { via: "argv" })).toBe(null);
   const open = "/w/opencode.db#ses_1";
-  expect(await asked(open, { via: "folder" })).toEqual(["opencode", `${PID}`, CWD]);
+  expect(await asked(open, { via: "folder" })).toEqual(["opencode", `${PID}`]);
   expect(await asked(open, { via: "folder", attached: true })).toBe(null);
   expect(await asked(open, { via: "folder", guess: true })).toBe(null);
 });
@@ -236,9 +283,13 @@ const opencode = (root) => {
 };
 
 test("a terminal with opencode in it has an age, one with opencode attach has none", async () => {
-  const own = await pane({}, ["opencode"], opencode);
+  // As if no other opencode ran on this computer.
+  const bin = mkdtempSync(join(tmpdir(), "threads-age-"));
+  writeFileSync(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const path = `${bin}:${process.env.PATH}`;
+  const own = await pane({}, ["opencode"], opencode, path);
   expect((await own.next()).age).toBeGreaterThan(0);
-  const attached = await pane({}, ["opencode", "attach", "http://127.0.0.1:4096", "--dir", CWD], opencode);
+  const attached = await pane({}, ["opencode", "attach", "http://127.0.0.1:4096", "--dir", CWD], opencode, path);
   expect("age" in await attached.next()).toBe(false);
 });
 
