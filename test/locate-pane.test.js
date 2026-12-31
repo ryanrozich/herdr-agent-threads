@@ -4,6 +4,7 @@
 // homes (test/locate-homes.js) and pids no process has.
 import { afterAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeMachine, H, makeCx, setup, Threads, unsliced, until } from "./render-harness.js";
 import { dayLabel } from "../mods/agent-threads/ui.js";
@@ -115,9 +116,22 @@ test("Pi: the folder's newest session, and the choices when it was started befor
     kind: "found", id: ID(2), file: files[0], via: "folder", guess: false, choices: [], harness: "pi", claude: false, live: true, pid: null, cwd: CWD, on: "m1",
     tried: [{ what: "Program in pane", detail: "pi", ok: true }, { what: "Sessions in this folder since the process started", detail: "00000000", ok: true }],
   });
+  // A path on the command line is one from the folder it runs in.
+  expect(await look({ name: "pi", argv: ["pi", "--session", "old/a.jsonl"] })).toMatchObject({ kind: "found", file: join(CWD, "old/a.jsonl"), via: "argv" });
   const r = await look({ name: "pi", argv: ["pi"], pid: late.pid });
   expect(r).toMatchObject({ kind: "pending", id: null, via: null, watch: join(m.root, ".pi/agent/sessions/--w-acme-web--") });
   expect(r.choices).toEqual([2, 1].map((n, i) => ({ mtime: at(n), size: null, path: files[i], label: `Prompt of session ${n}` })));
+});
+
+test("Pi: a pane beside pi --session goes to the session /new makes, and stays on the named one until then", async () => {
+  const m = fakeMachine("m1");
+  const first = pi(m.root, 1);
+  pi(m.root, 2);
+  const fg = { name: "pi", argv: ["pi", "--session", ID(1)], pid: late.pid };
+  expect(await look(fg)).toMatchObject({ kind: "found", id: ID(1), file: first, via: "argv", guess: false });
+  const next = join(first, "..", `${new Date().toISOString().replace(/[:.]/g, "-")}_${ID(3)}.jsonl`);
+  writeFileSync(next, readFileSync(first));
+  expect(await look(fg)).toMatchObject({ kind: "found", id: ID(3), file: next, via: "folder", guess: false, choices: [] });
 });
 
 test("Cursor: the chat its command line resumes, and the choices when it was started before any", async () => {

@@ -4,7 +4,7 @@
 // no process has. What a pane's own lookup gives, by the same code, is in locate-pane.test.js.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
@@ -348,6 +348,110 @@ test("a Pi session file the command line names is found once it is there, and wa
   for (const name of [file, file.slice(home.length + 1)]) expect(await find(s, q(name)), name).toMatchObject({ kind: "found", id: ID(1), file, via: "argv", guess: false });
 });
 
+test("a session made by a Pi that a tool of this one ran is not a /new: the named one waits for the call, or was written after it was made", async () => {
+  const home = newHome();
+  const env = pathWith(home, [], { pgrep: "exit 1", ps: OLD });
+  const s = serve(home, env);
+  const p = await holding([], "agent");
+  // A folder of its own, as a file named by its path can be in.
+  const file = join(home, `2026-11-12T09-01-00-000Z_${ID(1)}.jsonl`);
+  const child = join(home, `2026-11-12T09-02-00-000Z_${ID(2)}.jsonl`);
+  const put = (name, text, time) => { writeFileSync(name, text); utimesSync(name, new Date(time), new Date(time)); };
+  const ask = () => find(s, { harness: "pi", pid: p.pid, folders: [CWD], argv: ["pi", "--session", file] });
+  const answer = (stopReason) => `{"type":"message","message":{"role":"assistant","content":[],"stopReason":"${stopReason}","durationMs":20}}\n`;
+  put(file, `{}\n${answer("toolUse")}`, at(1));
+  put(child, "{}\n", at(3));
+  expect(await ask()).toMatchObject({ id: ID(1), via: "argv" });
+  // Pi can write more than plain fields after the reason.
+  put(file, answer("toolUse").replace('"durationMs":20', '"diagnostics":[{"type":"note","details":{"n":1}}]'), at(1));
+  expect(await ask()).toMatchObject({ id: ID(1), via: "argv" });
+  // An older answer's call is over.
+  put(file, `${answer("toolUse")}${answer("aborted")}`, at(1));
+  expect(await ask()).toMatchObject({ id: ID(2), file: child, via: "folder" });
+  // Its last line is a call's result, which holds another session's answer.
+  put(file, `{"type":"message","message":{"role":"toolResult","content":[],"details":{"last":{"role":"assistant","stopReason":"toolUse"}},"isError":false}}\n`, at(1));
+  expect(await ask()).toMatchObject({ id: ID(2), via: "folder" });
+  // The same from a session /new made, which the pane is on: named by nothing, but it is the one that waits.
+  const next = join(home, `2026-11-12T09-02-30-000Z_${ID(3)}.jsonl`);
+  put(next, answer("toolUse"), at(3));
+  put(child, "{}\n", at(4));
+  const ask3 = () => find(s, { harness: "pi", pid: p.pid, folders: [CWD], argv: ["pi", "--session", file], current: ID(3) });
+  expect(await ask3()).toMatchObject({ id: ID(3), via: "folder" });
+  // Answered, a session written after it can be one the person went back to; and written on, it is the one again.
+  put(next, answer("stop"), at(3));
+  expect(await ask3()).toMatchObject({ id: ID(2), via: "folder" });
+  put(next, answer("stop"), at(4) + 5000);
+  expect(await ask3()).toMatchObject({ id: ID(3), via: "folder" });
+  // Another /new, made after that one was last written.
+  const third = join(home, `2026-11-12T09-03-30-000Z_${ID(4)}.jsonl`);
+  put(third, "{}\n", at(5));
+  expect(await ask3()).toMatchObject({ id: ID(4), file: third });
+  for (const f of [next, third]) rmSync(f);
+  put(child, "{}\n", at(3));
+  // The child is written on, in the background, after the named one was.
+  put(file, answer("stop"), at(2) + 10000);
+  expect(await ask()).toMatchObject({ id: ID(1), via: "argv" });
+});
+
+test("a Pi whose call's result comes while the lookup runs keeps its session", async () => {
+  const { findSession } = await import("../mods/agent-threads/core/locate.js");
+  const dir = "/w/sessions";
+  const [own, child] = [1, 2].map((n) => `${dir}/2026-11-12T09-0${n}-00-000Z_${ID(n)}.jsonl`);
+  // own waits when the folder is listed, and has its result (written at second 90) when its last line is read.
+  const look = (written) => findSession({ home: "/w", claudeHome: null, key: (x) => x, script: async (_, [op]) => ({
+    etime: "900-00:00:00", "pi-dir": dir, list: `50 9 ${own}\n70 9 ${child}\n`, "pi-peers": "0", "pi-calls": "no", mtimes: `${written} ${own}\n`,
+  })[op] ?? null }, { harness: "pi", pid: 7, cwd: "/w", cwds: ["/w"], argv: ["pi", "--session", ID(1)], current: ID(1) });
+  expect(await look(90)).toMatchObject({ id: ID(1) });
+  expect(await look(50)).toMatchObject({ id: ID(2) });
+});
+
+test("a Pi started with a session file from another place goes on, after /new, in the folder's own place", async () => {
+  const home = newHome();
+  const s = serve(home, pathWith(home, [], { pgrep: "exit 1", ps: OLD }));
+  const p = await holding([], "agent");
+  const file = join(home, `2026-11-12T09-01-00-000Z_${ID(1)}.jsonl`);
+  writeFileSync(file, "{}\n");
+  utimesSync(file, new Date(at(1)), new Date(at(1)));
+  const ask = () => find(s, { harness: "pi", pid: p.pid, folders: [CWD], argv: ["pi", "--session", file] });
+  expect(await ask()).toMatchObject({ id: ID(1), file, via: "argv" });
+  const made = pi(home, 2);
+  expect(await ask()).toMatchObject({ id: ID(2), file: made, via: "folder", guess: false });
+});
+
+test("a Pi's own session is found also when the folder's list takes seconds", async () => {
+  const { findSession } = await import("../mods/agent-threads/core/locate.js");
+  const real = Date.now;
+  const t0 = real();
+  const dir = "/w/sessions";
+  const name = (n, ms) => `${dir}/${new Date(ms).toISOString().replace(/[:.]/g, "-")}_${ID(n)}.jsonl`;
+  // It started 60 s ago: its first session is from a second after that, and /new made the other one.
+  const [old, own] = [name(1, t0 - 90000), name(2, t0 - 59000)];
+  const sec = (ms) => Math.floor(ms / 1000);
+  let late = 0;
+  const look = (argv) => findSession({ home: "/w", claudeHome: null, key: (x) => x, script: async (_, [op]) => {
+    if (op === "list") late += 4000;
+    return { etime: "01:00", "pi-dir": dir, list: `${sec(t0 - 80000)} 9 ${old}\n${sec(t0 - 50000)} 9 ${own}\n`, "pi-peers": "0", "pi-calls": "no", mtimes: `${sec(t0 - 80000)} ${old}\n` }[op] ?? null;
+  } }, { harness: "pi", pid: 7, cwd: "/w", cwds: ["/w"], argv, current: null });
+  try {
+    Date.now = () => t0 + late;
+    expect(await look(["pi"])).toMatchObject({ kind: "found", id: ID(2) });
+    late = 0;
+    expect(await look(["pi", "--session", ID(1)])).toMatchObject({ kind: "found", id: ID(2), via: "folder" });
+  } finally { Date.now = real; }
+});
+
+test("of two sessions /new made that were last written in the same second, the one made later is the Pi's", async () => {
+  const { findSession } = await import("../mods/agent-threads/core/locate.js");
+  const dir = "/w/sessions";
+  const [own, two, three] = [1, 2, 3].map((n) => `${dir}/2026-11-12T09-0${n}-00-000Z_${ID(n)}.jsonl`);
+  for (const pair of [[two, three], [three, two]]) for (const name of [ID(1), own]) {
+    const r = await findSession({ home: "/w", claudeHome: null, key: (x) => x, script: async (_, [op]) => ({
+      etime: "900-00:00:00", "pi-dir": dir, list: `${pair.map((f) => `70 9 ${f}\n`).join("")}50 9 ${own}\n`, "pi-peers": "0", "pi-calls": "no", mtimes: `50 ${own}\n`,
+    })[op] ?? null }, { harness: "pi", pid: 7, cwd: "/w", cwds: ["/w"], argv: ["pi", "--session", name], current: null });
+    expect(r).toMatchObject({ id: ID(3), via: "folder" });
+  }
+});
+
 // A PATH with the programs the lookup's scripts run, but for those named, and with stand-ins
 // ({ name: its script }) in their place.
 const TOOLS = ["sh", "bash", "env", "cat", "head", "tail", "grep", "awk", "sed", "sort", "tr", "cut", "wc", "date", "ls", "ps", "pgrep", "lsof", "jq", "perl", "sqlite3", "readlink", "dirname", "basename", "find", "od", "sleep"];
@@ -376,6 +480,49 @@ test("on a machine without ps the age of a process is unknown: its session is a 
     expect(r, harness).toMatchObject({ kind: "found", id: id(3), guess: true, unsure: true });
     expect(r.choices.map((c) => c.id), harness).toEqual([3, 2, 1].map(id));
   }
+});
+
+test("a Pi started with --session is on the session it made since (/new), as long as that is the one written last and no other Pi runs there", async () => {
+  const p = await holding([], "agent");
+  const other = await holding([], "agent");
+  // A machine whose Pi began half a minute after session k was made, of the sessions 1 to 3.
+  const after = (k, standIns = {}) => {
+    const home = newHome();
+    const files = [1, 2, 3].map((x) => pi(home, x));
+    const s = Math.floor((Date.now() - at(k)) / 1000) - 30;
+    const two = (x) => String(x).padStart(2, "0");
+    const etime = `${Math.floor(s / 86400)}-${two(Math.floor(s / 3600) % 24)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+    const server = serve(home, pathWith(home, [], { ps: `case "$*" in *etime=*) echo ${etime} ;; *) exec /bin/ps "$@" ;; esac`, pgrep: "exit 1", ...standIns }));
+    const ask = (name, current) => find(server, { harness: "pi", pid: p.pid, folders: [CWD], argv: ["pi", "--session", name], current });
+    return { files, both: async (current = null) => { const r = await ask(ID(1), current); const byPath = await ask(files[0], current); expect([byPath.id, byPath.via]).toEqual([r.id, r.via]); return r; } };
+  };
+  const one = after(1);
+  expect(await one.both()).toMatchObject({ kind: "found", id: ID(3), file: one.files[2], via: "folder", guess: false, unsure: false, choices: [] });
+  // A Pi that was killed left a call without its result in it; the same once this Pi has written there.
+  const left = after(1);
+  const waits = (time) => { writeFileSync(left.files[0], '{"type":"message","message":{"role":"assistant","content":[],"stopReason":"toolUse","durationMs":20}}\n'); utimesSync(left.files[0], new Date(time), new Date(time)); };
+  waits(at(1));
+  expect(await left.both()).toMatchObject({ id: ID(3), via: "folder", guess: false });
+  waits(at(1) + 45000);
+  expect(await left.both()).toMatchObject({ id: ID(1), via: "argv" });
+  // Back on the one it was started with, which it writes again.
+  utimesSync(one.files[0], new Date(at(9)), new Date(at(9)));
+  expect(await one.both()).toMatchObject({ kind: "found", id: ID(1), file: one.files[0], via: "argv", guess: false });
+  // Named by --session-id, it is one made since itself.
+  const own = after(0);
+  utimesSync(own.files[0], new Date(at(9)), new Date(at(9)));
+  expect(await own.both()).toMatchObject({ id: ID(1), via: "argv" });
+  // The others are older than the process: another terminal's, also when that one writes on.
+  expect(await after(3).both()).toMatchObject({ id: ID(1), via: "argv" });
+  // Another Pi in the folder could have made them, or one that could not be counted.
+  const found = `[ "$1" = -P ] && exit 1; echo ${other.pid}`;
+  expect(await after(1, { pgrep: found, lsof: `printf 'n${CWD}\\n'` }).both()).toMatchObject({ id: ID(1), via: "argv", guess: false });
+  expect(await after(1, { pgrep: "exit 3" }).both()).toMatchObject({ id: ID(1), via: "argv" });
+  // One the pane went to before stands when another Pi starts, until the named one is written again.
+  const two = after(1, { pgrep: found, lsof: `printf 'n${CWD}\\n'` });
+  for (const k of [2, 3]) expect(await two.both(ID(k))).toMatchObject({ id: ID(k), via: "folder", guess: false });
+  utimesSync(two.files[0], new Date(at(9)), new Date(at(9)));
+  expect(await two.both(ID(3))).toMatchObject({ id: ID(1), via: "argv" });
 });
 
 test("a ps that hangs answers read_failed, as any script that ran too long", async () => {

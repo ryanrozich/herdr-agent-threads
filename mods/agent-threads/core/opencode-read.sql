@@ -2,8 +2,13 @@
 -- Bound by the caller: :sid the session, :off the settled prompts to skip, :win how many prompts
 -- to read, :think 1 to keep the model's reasoning. Prints the "chunk" line, the title, then each
 -- prompt's events in order. Selects named fields only: tool input and output and image data never
--- leave the database, and reasoning only with :think.
-with users as (
+-- leave the database, and reasoning only with :think. A subagent's session has a parent, whose agent
+-- writes its first prompt (who). A later one can be a person's, who opened that session.
+with who as (
+  select case when s.parent_id is null then '{}'
+    else json_object('o','peer','n', case when u.parent_id is null then 'main' end) end w
+  from session s left join session u on u.id = s.parent_id where s.id=:sid),
+users as (
   select id, time_created t, row_number() over (order by time_created, id) - 1 n
   from message where session_id=:sid and json_extract(data,'$.role')='user'),
 win as (select * from users where n >= :off and n < :off + :win),
@@ -73,13 +78,14 @@ ev as (
   -- The prompt: its typed text and the image types. Image data stays in the database. A command that
   -- runs as a subagent (/review) has its name alone, and a shell command its line.
   select m.un, m.ut, m.uid, 0 ord, m.mt, m.id mid, '' pid,
-    json_object('k','p','o','human','ts', strftime('%Y-%m-%dT%H:%M:%fZ', m.mt / 1000.0, 'unixepoch'),
+    json_patch(json_object('k','p','o','human','ts', strftime('%Y-%m-%dT%H:%M:%fZ', m.mt / 1000.0, 'unixepoch'),
       't', substr(coalesce((select group_concat(json_extract(x.data,'$.text'), char(10)) from parts x
         where x.message_id = m.id and x.ty = 'text'
         and coalesce(json_extract(x.data,'$.synthetic'),0) = 0
         and coalesce(json_extract(x.data,'$.ignored'),0) = 0),
         (select '/' || json_extract(x.data,'$.command') from parts x where x.message_id = m.id and x.ty = 'subtask'),
-        (select '!' || cmd from shells where un = m.un), ''), 1, 200000))
+        (select '!' || cmd from shells where un = m.un), ''), 1, 200000)),
+      coalesce(case when m.un = 0 then (select w from who) end, '{}'))
     || '' line,
     (select json_group_array(json_extract(x.data,'$.mime')) from parts x
       where x.message_id = m.id and x.ty = 'file' and json_extract(x.data,'$.mime') like 'image/%') imgs,

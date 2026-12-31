@@ -317,6 +317,32 @@ test("the read of a session's record is a step of a slow lookup too", async () =
   expect([reads, p.v.lookNo, p.v.res.kind]).toEqual([1, no, "found"]);
 });
 
+test("the one request of a lookup to the machine's session server is a step of a slow lookup too", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // Herdr's answer about the terminal takes 25 s, and then the server's takes as long.
+  // The first lookup may have had no use of it, and it is then left alone for a minute.
+  windowState().locateOff?.clear();
+  let give;
+  H.hcWait = new Promise((r) => { give = r; });
+  const serve = H.rpcHook;
+  let asked = 0;
+  H.rpcHook = (on, req) => {
+    // The tick has it asked a second time beside this one (early.js).
+    if (req?.op === "locate" && ++asked === 1) { later(25000); p.tick(); }
+    return serve(on, req);
+  };
+  p.v.resolve(p.cx);
+  const no = p.v.lookNo;
+  later(25000);
+  p.tick();
+  H.hcWait = null;
+  give();
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([asked, p.v.lookNo, p.v.res.kind]).toEqual([2, no, "found"]);
+});
+
 test("a lookup whose commands all run out of time says so after 45 s, not after the last of them", async () => {
   machine(() => false);
   const p = open();
@@ -463,7 +489,7 @@ test("turns that came in after m1 could not be reached are shown while m1 names 
   let give;
   const gate = new Promise((r) => { give = r; });
   H.rpcHook = async (on, req) => {
-    if (req?.op === "hello") return serve(on, req);
+    if (req?.op === "hello" || req?.op === "locate") return serve(on, req);
     asked = true;
     await gate;
     return serve(on, req);

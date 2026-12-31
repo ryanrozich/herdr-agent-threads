@@ -239,13 +239,13 @@ test("a turn is found among turns that share its time, by its prompt and its num
   expect(out(await readThinking({ read: reader(g).read, ts: sg.turns[0].ts, prompt: "again", n: 1 }))).toEqual(["first"]);
 });
 
-test("the pager reads the text the detail shows: Output for a pick the call does not have, and nothing under Timing or Thinking", () => {
+test("the pager reads the text the detail shows, Input or Output, and nothing under Summary, Timing or Thinking", () => {
   const pages = { key: "k", input: { id: "in" }, result: { id: "out" } };
   // tab: the tab the frame found the detail shows (main.js trajFrame); dtab: the one picked.
   const of = (dtab, tab) => pageNow({ dtab, dpage: pages, dwant: { key: "k", ...(tab ? { tab, tabFor: dtab } : {}) } })?.id ?? null;
-  expect([of(undefined), of("result", "result"), of("input", "input")]).toEqual(["out", "out", "in"]);
-  // Thinking picked on a call that has none: the detail shows Output, and it has its pages.
-  expect(of("thinking", "result")).toBe("out");
+  expect([of("result", "result"), of("input", "input")]).toEqual(["out", "in"]);
+  // No pick, before a frame and after it, and Thinking picked on a call that has none: the detail shows Summary.
+  expect([of(undefined), of(undefined, "summary"), of("thinking", "summary")]).toEqual([null, null, null]);
   // A tab of figures, or Thinking, is shown: no text of the call is, so none is paged.
   expect([of("timing", "timing"), of("thinking", "thinking")]).toEqual([null, null]);
   // A pick made since the frame: the tab noted was for the pick before, so the new pick is read by.
@@ -267,9 +267,9 @@ test("thinking is read for Claude Code, Codex, OpenCode and Pi, and every agent 
   expect(["claude", "codex", "pi", "opencode", "antigravity", "cursor"].map(keepsThinking)).toEqual([true, true, true, true, false, false]);
   expect(["claude", "codex", "pi", "opencode", "antigravity", "cursor"].every(showsThinking)).toBe(true);
   expect(rowTabs("model", { usage: true, thinking: true })).toEqual(["message", "usage", "thinking"]);
-  expect(rowTabs("call", { thinking: true })).toEqual(["input", "result", "timing", "thinking"]);
+  expect(rowTabs("call", { thinking: true })).toEqual(["summary", "input", "result", "timing", "thinking"]);
   expect(rowTabs("turn", { usage: true, thinking: true })).toEqual(["turn", "usage", "timing"]);
-  expect([rowTabs("model", {}), rowTabs("call", {})]).toEqual([["message"], ["input", "result", "timing"]]);
+  expect([rowTabs("model", {}), rowTabs("call", {})]).toEqual([["message"], ["summary", "input", "result", "timing"]]);
   expect(turnThinking(null)).toEqual(new Map());
 });
 

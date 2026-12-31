@@ -83,7 +83,7 @@ export function frameTree(v, cx) {
   nodes = [];
   const all = nodes;
   try { v.render(cx); } finally { nodes = null; }
-  const text = (x) => (typeof x === "string" ? [x] : x?.[NODE] ? x[NODE].kids.flatMap(text) : []);
+  const text = (x) => (typeof x === "string" ? [x] : Array.isArray(x?.[NODE]?.kids) ? x[NODE].kids.flatMap(text) : []);
   return (prefix) => {
     const hit = all.filter((p) => String(p[NODE].id ?? "").startsWith(prefix));
     return hit.length === 1 ? text(hit[0]) : null;
@@ -701,6 +701,8 @@ export function setup() {
         try { req = JSON.parse(args[1]); } catch { /* sent as it is */ }
         const r = rpcHook ? await rpcHook(on, req) : null;
         if (r) return "code" in r && !("v" in r) ? r : { code: 0, stdout: `${JSON.stringify(r)}\n`, stderr: "" };
+        // m.patient: a request's deadline does not pass while the computer is busy.
+        if (m.patient && req?.deadline_ms) args = [args[0], JSON.stringify({ ...req, deadline_ms: 60000 }), ...args.slice(2)];
         if (!m.server) return { code: 5, stdout: "", stderr: "no node\n" };
       }
       // The session server asked along with the machine's hello (core/remote.sh hello <hash>

@@ -84,18 +84,26 @@ fi
 # answers {"k":"fork","offset":N}, the byte where a subagent's own records start. A forked
 # subagent's file begins with copies of its caller's records, under the same uuids (the ATIF
 # export skips them the same way, core/atif.js copiedPrefix): N is the end of the last line,
-# from the top, whose uuid the caller has too, and 0 for a subagent that copied none, or with
-# no caller to compare. The Steps tab starts its read there (core/steps.js). One pass of each
+# from the top, whose uuid the caller has too, and 0 for a subagent that copied none. A last line
+# still being written is not counted. With no caller to compare N is 0 too, with "caller":false
+# unless the file only names its caller's records and holds no copy.
+# The Steps tab starts its read there (core/steps.js). One pass of each
 # file with grep and awk, with no jq: about half a second for a caller of 300 MB.
 if [ "${5:-}" = forkstart ]; then
   caller=${6:-}
   case $caller in /*) ;; *) caller=./$caller ;; esac
-  if [ ! -f "$caller" ] || [ -L "$caller" ]; then echo '{"k":"fork","offset":0}'; exit 0; fi
-  at=$(LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller" | LC_ALL=C awk '
-    NR == FNR { has[$0] = 1; next }
-    { if (!match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
-    END { print n + 0 }' - "$file") || at=0
-  case $at in "" | *[!0-9]*) at=0 ;; esac
+  if [ ! -f "$caller" ] || [ -L "$caller" ]; then
+    case $(head -n 1 "$file" | head -c 4096) in *'"type":"fork-context-ref"'*) echo '{"k":"fork","offset":0}' ;; *) echo '{"k":"fork","offset":0,"caller":false}' ;; esac
+    exit 0
+  fi
+  [ -r "$caller" ] || { echo "the caller's transcript could not be read" >&2; exit 1; }
+  # One stream: the caller's uuids, an empty line, the file and a byte 1. A line that ends in that
+  # byte has no line break yet.
+  at=$({ LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller"; echo; cat "$file"; printf '\001'; } 2>/dev/null | LC_ALL=C awk '
+    !own { if ($0 == "") own = 1; else has[$0] = 1; next }
+    { if (substr($0, length($0)) == "\001" || !match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
+    END { print n + 0 }') || exit 1
+  case $at in "" | *[!0-9]*) exit 1 ;; esac
   echo "{\"k\":\"fork\",\"offset\":$at}"
   exit 0
 fi
@@ -196,23 +204,27 @@ while :; do
       # a string is escaped, so these patterns only match a line's own type. extract-codex.jq
       # ignores the same lines if one gets through. A call's output line becomes a short "_x"
       # line: its time, its call id, and whether the start or end of the output says it failed
-      # (an exit code other than 0, success false, the failure lines calls.sh reads).
-      # A subagent's rollout starts with a copy of its parent's history. The ATIF export reads
-      # one from its own first line on (THREADS_FROM_ORDINAL, session_meta's
-      # subagent_history_start_ordinal), as Harbor does; the panel never sets it.
-      # A subagent's thread names it in session_meta, near the start of the first line.
-      nick=$(head -c 4096 "$file" | LC_ALL=C grep -m 1 -o '"agent_nickname":"[^"\\]*"' | head -n 1 | cut -d '"' -f 4) || nick=""
+      # (an exit code other than 0, success false, the failure lines calls.sh reads). A finished
+      # command's line becomes a short "_y" line, whether it failed by its own exit code, and the
+      # call it belongs to goes by that instead (codex-lines.pl, core/ran.js).
+      # A subagent's rollout can start with a copy of its parent's history. It is read from its
+      # own first line on, which session_meta, the file's first line, names
+      # (subagent_history_start_ordinal), unless the caller names one (THREADS_FROM_ORDINAL, the
+      # ATIF export). The agent's name is on that line too.
+      # A quote inside a string is escaped, so the patterns only match a key.
+      own=$(head -c 16777216 "$file" | head -n 1 | LC_ALL=C grep -o -E '"agent_nickname":"[^"\\]*"|"subagent_history_start_ordinal":[0-9]+') || own=""
+      nick=""
+      case $own in *'"agent_nickname":"'*) nick=${own#*'"agent_nickname":"'}; nick=${nick%%'"'*} ;; esac
+      if [ -z "${THREADS_FROM_ORDINAL+set}" ]; then
+        case $own in *'"subagent_history_start_ordinal":'*)
+          THREADS_FROM_ORDINAL=${own#*'"subagent_history_start_ordinal":'}
+          THREADS_FROM_ORDINAL=${THREADS_FROM_ORDINAL%%[!0-9]*}
+          export THREADS_FROM_ORDINAL ;;
+        esac
+      fi
       { [ -z "$nick" ] || jqp an -cn --arg t "$nick" '{k: "an", t: $t[0:80]}'
       head -c "$used" "$tmp" \
-        | if [ -z "$threads_perl" ]; then prefilter pre-codex "$reasoning"; else LC_ALL=C perl -ne 'BEGIN { $keep = shift @ARGV; $from = $ENV{THREADS_FROM_ORDINAL}; $from = undef unless defined $from && $from =~ /^\d+$/ }
-            next if defined $from && (!/^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/ || $1 < $from);
-            if (/"type":"(?:function_call_output|custom_tool_call_output)"/) {
-              my ($id) = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/; next unless defined $id;
-              my ($ts) = /^\{"timestamp":"([^"\\]{1,40})"/;
-              my $w = substr($_, 0, 4096) . substr($_, -1024);
-              my $f = $w =~ /\\"exit_code\\":-?[1-9]|"exit_code":-?[1-9]|\\"success\\":false|(?:^|\\n|")(?:Script failed|aborted|Process exited with code [1-9]|Exit code: [1-9])|tool failed/ ? "true" : "false";
-              printf qq({"type":"_x","timestamp":%s,"payload":{"call_id":"%s","f":%s}}\n), defined $ts ? qq("$ts") : "null", $id, $f; next }
-            print unless /"type":"(?:session_meta|world_state|token_usage_record|Reasoning|CommandExecution|FileChange|McpToolCall|DynamicToolCall|Extension|SubAgentActivity|CollabAgentToolCall|ImageView|WebSearch|FunctionCallOutput|ContextCompaction)"/ || (!$keep && /"type":"reasoning"/)' "$reasoning"; fi \
+        | if [ -z "$threads_perl" ]; then prefilter pre-codex "$reasoning"; else LC_ALL=C perl "$here/codex-lines.pl" pre "$reasoning"; fi \
         | lines | jqp extract-codex -c --arg reasoning "$reasoning" -f "$here/extract-codex.jq"; } > "$out"
     else
       # Bookkeeping lines start with {"type":"<name>" and are most of the bytes; drop every
