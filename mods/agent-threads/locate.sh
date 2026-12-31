@@ -33,6 +33,7 @@
 #   locate.sh claude-bg <sessions dir> <id|name>     the session id of a claude --bg session
 #   locate.sh pi-dir                                 the folder Pi keeps its sessions in
 #   locate.sh pi-peers <pid> <folder> [sure]         how many other pi processes run there
+#   locate.sh pi-calls <file>                        whether a Pi session waits for a call's result: yes or no
 #   locate.sh pi-label <file>                        a Pi session's name, else its first prompt
 #   locate.sh cursor-dir                             the folder Cursor keeps its data in
 #   locate.sh cursor-open <pid>                      the chat store a Cursor process has open
@@ -283,6 +284,11 @@ pi-peers)
   done
   [ -n "${3:-}" ] && [ "$n" = 0 ] && [ -n "$blind" ] && n=unknown
   printf '%s\n' "$n" ;;
+pi-calls)
+  # Its last line is an answer that ended with a call. Pi writes the results once all are there, a
+  # /new writes them as aborted first, and the end of the line says why the answer ended.
+  [ -r "$1" ] || exit 1
+  if tail -c 4096 "$1" | tail -n 1 | LC_ALL=C grep -q '"stopReason":"toolUse"'; then echo yes; else echo no; fi ;;
 pi-label)
   # /name writes a session_info line; the last one wins. Else the first prompt, 100 characters.
   name=$(LC_ALL=C grep -F '"type":"session_info"' "$1" 2>/dev/null | tail -n 1 | jqp pi-name -r '.name // empty' 2>/dev/null)
@@ -362,6 +368,6 @@ agy-open)
 etime)
   ps -o etime= -p "$1" 2>/dev/null ;;
 *)
-  echo "usage: locate.sh find|folder|list|names|held|codex-dir|codex-open|codex-find|codex-daemons|codex-held|codex-meta|mtimes|codex-peers|claude-bg|pi-dir|pi-peers|pi-label|cursor-dir|cursor-open|cursor-find|cursor-list|cursor-peers|cursor-label|agy-dir|agy-open|etime ..." >&2
+  echo "usage: locate.sh find|folder|list|names|held|codex-dir|codex-open|codex-find|codex-daemons|codex-held|codex-meta|mtimes|codex-peers|claude-bg|pi-dir|pi-peers|pi-calls|pi-label|cursor-dir|cursor-open|cursor-find|cursor-list|cursor-peers|cursor-label|agy-dir|agy-open|etime ..." >&2
   exit 2 ;;
 esac
