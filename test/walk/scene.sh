@@ -148,9 +148,12 @@ scene_run() {
   done < "$WALK_STEPS"
   h status > "$R/status.json" 2> /dev/null || fail "Herdr did not answer at the end"
   note end "\"overlays\":$(jq -c '.overlays // []' "$R/status.json"),\"errors\":$(jq -c '.errors // []' "$R/status.json")"
-  # The marks of the copies, and what Herdr stopped for taking too long.
-  grep -o 'WALK {.*' "$R/app.log"
-  grep -iE 'interrupted|could not be re-rendered' "$R/app.log" | while IFS= read -r line; do
-    printf 'WALK {"stopped":%s,"after":%s}\n' "$(printf '%s' "$line" | sed 's/\x1b\[[0-9;]*m//g' | cut -c 1-400 | jq -Rs .)" "$(grep -F -B 40 -- "$line" "$R/app.log" | grep -o 'WALK {.*' | tail -1 | cut -c 6- | jq -cRs 'fromjson? // null')"
+  # Without its colours, which stand between the words.
+  sed 's/\x1b\[[0-9;]*m//g' "$R/app.log" > "$OUT/app.log"
+  # The marks of the copies, and what went wrong in their code: work that Herdr stopped for taking too long, and
+  # errors that its status does not name (one in a list's row). A draw it stops is in no log: marks.js says that.
+  grep -o 'WALK {.*' "$OUT/app.log"
+  grep -iE 'interrupted|could not be re-rendered|ERROR herdr_shell::engine' "$OUT/app.log" | head -40 | while IFS= read -r line; do
+    printf 'WALK {"stopped":%s,"after":%s}\n' "$(printf '%s' "$line" | cut -c 1-400 | jq -Rs .)" "$(grep -F -B 40 -- "$line" "$OUT/app.log" | grep -o 'WALK {.*' | tail -1 | cut -c 6- | jq -cRs 'fromjson? // null')"
   done
 }

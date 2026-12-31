@@ -132,6 +132,27 @@ test("work that stopped between two copies hides no fault that is clear", () => 
   expect(update([...run.filter((m) => !(m.mod === "new1" && m.view === "chat" && m.mark === "turns")), stop])).toMatchObject({ ok: false, say: "after the update to new1 the chat never showed its session" });
 });
 
+test("a draw that Herdr stopped is a fault of its own copy when its red bar stays, and is said when it does not", () => {
+  const run = updateRun({ new1: 10, old2: 10 });
+  const cut = (mod, ms = LIMITS.bar + 500) => [...run, { at: 30000, mark: "cut", view: "chat", mod, ms }];
+  expect(update(cut("new1")).say).toBe("Herdr stopped a draw of the chat and showed a red bar for 1.5 s");
+  expect([update(cut("old2")).ok, update(cut("old2"), "old").ok]).toEqual([true, false]);
+  expect(update(cut("new1", LIMITS.bar))).toMatchObject({ ok: true, seen: 1, say: expect.stringContaining("; Herdr stopped a draw, a red bar for 1.0 s at the most") });
+  expect(update(cut("old2", 100)).say).toBe(update(run).say);
+  // The longest one counts, wherever it stands.
+  expect(far([...farRun(900), chat(50000, "cut", { ms: 80 }), chat(51000, "cut", { ms: 300 })]).say).toContain("2 draws, a red bar for 0.3 s");
+  expect(far([...farRun(900), chat(50000, "cut", { ms: 80 }), chat(51000, "cut", { ms: 3000 })]).ok).toBe(false);
+});
+
+test("an error in the log is the copy's that ran at its time", () => {
+  const run = updateRun({ new1: 10, old2: 10 });
+  const line = (at) => ({ stopped: `${new Date(at).toISOString().replace("Z", "123Z")} ERROR herdr_shell::engine::quickjs: error in virtual list item renderer: no key\n`, after: { mod: "old2", at: 41000 } });
+  // The time in the line goes before the mark that stood over it.
+  expect(update([...run, line(21000)])).toMatchObject({ ok: null, say: expect.stringContaining("between new1 and old2") });
+  expect(update([...run, line(20300)])).toMatchObject({ ok: false, say: expect.stringMatching(/^an error in a pane's code: .*no key$/) });
+  expect([update([...run, line(41000)]).ok, update([...run, line(41000)], "old").ok]).toEqual([true, false]);
+});
+
 test("a number is read as the pane writes it", () => {
   expect(lines({ at: 2, mark: "turns", n: "3,001" }, { at: 1, mark: "turns", n: null }, { at: 3, mark: "turns", n: "…" }).map((m) => m.n)).toEqual([null, 3001, Number.NaN]);
 });
@@ -159,7 +180,7 @@ test("beside the last release: a window that broke off alone is a fault, and pla
 
 test("the marks go into main.js as it is now, and a place that is gone is named", () => {
   const main = readFileSync(join(modDir, "main.js"), "utf8");
-  expect(marked(main, "new1").match(/walk\(\{ mark: /g)).toHaveLength(3);
+  expect(marked(main, "new1").match(/walk\(\{ mark: /g)).toHaveLength(4);
   expect(() => marked(main.replace("\nreleaseOlder(", "\nnoOlder("), "new1")).toThrow("releaseOlder(");
 });
 

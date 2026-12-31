@@ -12,10 +12,19 @@ const VIEW = 'this.pinnedPane ? "pinned" : this.trajPane ? "inspector" : "chat"'
 // turns: said after a pane's draw when it changes: the number of the newest turn in its rows (n, null while it
 // has no session), the calls of that turn, whether it has ended, and whether the draw had "Reading session…" or
 // older rows in place of its own (cover), which can be long after the turns are there.
+// cut: said by the draw after one that did not come to its end, with the time since that one began (ms). Herdr shows
+// a red bar until then and logs nothing.
 const EDITS = (name) => [
   [TOP, `\nconst WALK_ID = Math.random().toString(36).slice(2, 6);\nconst walk = (o) => console.log("WALK " + JSON.stringify({ at: Date.now(), mod: "${name}", id: WALK_ID, ...o }));\nwalk({ mark: "loaded" });${TOP}`],
   [INIT, `${INIT}    walk({ mark: "init", view: p.view === "trajectory" ? "inspector" : p.view ?? "chat" });\n`],
-  [RENDER, `\n  render(cx) { const out = this.walkDraw(cx); this.walkSay(); return out; }
+  [RENDER, `\n  render(cx) {
+    if (this.walkIn) walk({ mark: "cut", view: ${VIEW}, ms: Date.now() - this.walkIn });
+    this.walkIn = Date.now();
+    const out = this.walkDraw(cx);
+    this.walkSay();
+    this.walkIn = 0;
+    return out;
+  }
   walkSay() {
     if (this.forgotten) return;
     // The rows this draw had: a build that still goes on leaves the ones before it in place. The Pinned column has pins, not turns.

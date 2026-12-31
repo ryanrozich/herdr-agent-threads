@@ -9,6 +9,7 @@
 export const LIMITS = {
   empty: 1000, // a Chat that takes another one's place has no turns (0.1 s; 2 s and more when it reads them again)
   away: 1000, // a pane that has shown its session does not show it
+  bar: 1000, // Herdr's red bar is in a pane's place, for a draw it stopped. On a busy machine it stops one now and then
   lost: 2000, // the lost answer is the one to the key (0.6 s)
   far: 8000, // and they are on the screen, on a slow link
   inspector: 15000, // and the Inspector beside it
@@ -60,6 +61,9 @@ export function away(marks, view, from) {
   return most;
 }
 
+// The draws that Herdr stopped, the longest red bar first.
+const bars = (marks, to) => marks.filter((m) => m.mark === "cut" && (!to || m.mod.startsWith(to))).sort((a, b) => b.ms - a.ms);
+
 // What is wrong with any run, whatever it is for, as a verdict, or null. to: the copies that are judged, when the
 // run has others too (update).
 function broken(marks, to = null) {
@@ -67,14 +71,19 @@ function broken(marks, to = null) {
   if (!end) return no("the run did not come to its end");
   if (end.errors?.length) return no(`Herdr reports errors: ${JSON.stringify(end.errors).slice(0, 300)}`);
   if (end.overlays?.length) return no(`something covers the window: ${JSON.stringify(end.overlays).slice(0, 200)}`);
-  // A stop has no time and no name of its own. It is the copy's that said something before it and after it:
-  // when those are two copies, it is unclear whose it was.
+  const cut = bars(marks, to)[0];
+  if (cut?.ms > LIMITS.bar) return no(`Herdr stopped a draw of the ${cut.view} and showed a red bar for ${sec(cut.ms)}`);
+  // A line of the log names no copy. It is the copy's that said something before it and after it: when those are
+  // two copies, it is unclear whose it was. By the time in the line, or by the mark before it.
   let unclear = null;
   for (const m of marks.filter((x) => x.stopped)) {
-    const was = m.after?.mod ?? null, then = marks.find((x) => x.mark && x.at > (m.after?.at ?? Infinity))?.mod ?? was;
+    const at = Date.parse(/^\S+Z(?= )/.exec(m.stopped)?.[0]) || null;
+    const last = at ? marks.findLast((x) => x.mark && x.at <= at) : m.after;
+    const was = last?.mod ?? null, then = marks.find((x) => x.mark && x.at > (last?.at ?? Infinity))?.mod ?? was;
+    const what = /interrupted|could not be re-rendered/i.test(m.stopped) ? "Herdr stopped a pane's work for taking too long" : "an error in a pane's code";
     const mine = [was, then].filter((mod) => !to || !mod || mod.startsWith(to)).length;
-    if (mine === 2) return no(`Herdr stopped a pane's work for taking too long: ${m.stopped.slice(0, 200)}`);
-    if (mine) unclear ??= nothing(`Herdr stopped a pane's work between ${was} and ${then}: ${m.stopped.slice(0, 200)}`);
+    if (mine === 2) return no(`${what}: ${m.stopped.trim().slice(0, 240)}`);
+    if (mine) unclear ??= nothing(`${what}, between ${was} and ${then}: ${m.stopped.trim().slice(0, 240)}`);
   }
   return unclear;
 }
@@ -84,7 +93,10 @@ const judged = (judge) => (marks, to = null, o) => {
   const bad = broken(marks, to);
   if (bad?.ok === false) return bad;
   const v = judge(marks, to ?? undefined, o);
-  return bad && v.ok !== false ? bad : v;
+  if (bad && v.ok !== false) return bad;
+  // A short one is no fault, and is said: more of them than in the last release would be worth a look.
+  const cut = bars(marks, to);
+  return cut.length ? { ...v, say: `${v.say}; Herdr stopped ${cut.length === 1 ? "a draw" : `${cut.length} draws`}, a red bar for ${sec(cut[0].ms)} at the most` } : v;
 };
 
 // The Inspector's key with the Inspector along the bottom, on a slow link, and the first answer lost.
