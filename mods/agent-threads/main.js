@@ -142,6 +142,7 @@ import { RailMethods } from "./rail.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
+import { bubbleBold, boldLines, boldRows, boldMd, BOLD_WIDE } from "./peerbold.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { leaveBack, takeBack, viewerTakes } from "./viewer-back.js";
 import { edgeStrip, edgeMove, edgeUp, edgeDebug } from "./detail-edge.js";
@@ -8095,13 +8096,15 @@ export default class Threads extends View {
       preview = by?.agent && !this.prefs.agentTurns ? `Answered together with agent message #${this.no(turn, turn.answeredBy)}` : `Answered together with #${this.no(turn, turn.answeredBy)}`;
       tone = "note";
     } else { preview = "No reply"; tone = "note"; }
+    const bold = bubbleBold(turn);
     const sh = rowShape({
-      prompt: src(messageOf(turn)), reply: preview || " ", width: this.width, agent: turn.agent,
+      prompt: src(bold?.text ?? messageOf(turn)), reply: preview || " ", width: this.width, agent: turn.agent,
       cmd: cmd && { name: cmd.name, args: src(cmd.args) },
       promptLines, replyLines: tone === "reply" ? replyLines : 1,
       // While filtering, the row shows the text around the first match, as one run.
-      quotes: !q, size: P.textSize, chars: this.chars(),
+      quotes: !q, wide: bold ? BOLD_WIDE : 1, size: P.textSize, chars: this.chars(),
     });
+    if (bold && !q) sh.bold = boldLines(sh.prompt, bold);
     // A running turn draws its live line where a finished one has its line, then a 16 px
     // stats line where the reply and the strip under it go.
     if (live) sh.height += ROW.STATS - sh.r * this.rt().line - ROW.GAP - ROW.ACTS;
@@ -13661,15 +13664,16 @@ export default class Threads extends View {
       .child(TextView.html(chunks.length > 1 ? `${id}-${i}` : id, c.html).selectable(true).w_full().mt(-0.5));
     return v_flex().flex_1().min_w(0).text_size(size).line_height(`${lh}px`).text_color(color).children(chunks.map(block));
   }
-  lines(t, under, lines, color, size, lh) {
+  lines(t, under, lines, color, size, lh, bold = null) {
     const q = this.filterText();
-    return v_flex().flex_1().min_w(0).text_size(size).children(lines.map((l) => {
+    return v_flex().flex_1().min_w(0).text_size(size).children(lines.map((l, n) => {
       const row = h_flex().h(lh).min_w(0).items_center().overflow_hidden();
-      if (!q || !l.toLowerCase().includes(q.toLowerCase())) return row.child(div().flex_1().min_w(0).truncate().text_color(color).child(l));
-      const parts = spans(l, q);
+      const hit = q && l.toLowerCase().includes(q.toLowerCase());
+      if (!hit && !bold?.[n]) return row.child(div().flex_1().min_w(0).truncate().text_color(color).child(l));
+      const parts = hit ? spans(l, q) : bold[n];
       return row.children(parts.map((p, i) => p.hit
         ? div().flex_none().rounded(3).bg(this.hlFill(t, under)).text_color(t.foreground).child(p.t)
-        : (i === parts.length - 1 ? div().flex_1().min_w(0).truncate() : div().flex_none()).text_color(color).child(p.t.replace(/^ | $/g, "\u00a0"))));
+        : (i === parts.length - 1 ? div().flex_1().min_w(0).truncate() : div().flex_none()).when(Boolean(p.b), (el) => el.font_semibold()).text_color(color).child(p.t.replace(/^ | $/g, "\u00a0"))));
     }));
   }
 
@@ -13730,10 +13734,10 @@ export default class Threads extends View {
   hlBlock(t, under, text, color, rows = null) {
     const q = this.filterText();
     if (!rows && (!q || !text.toLowerCase().includes(q.toLowerCase()))) return div().text_color(color).child(text);
-    return v_flex().children((rows ?? text.split("\n").map((line) => spans(line, q))).map((row) => h_flex().flex_wrap().min_h(LINE).children(
+    return v_flex().children((rows ?? text.split("\n").map((line) => spans(line, q))).map((row) => typeof row === "string" ? div().text_color(color).child(row) : h_flex().flex_wrap().min_h(LINE).children(
       row.flatMap((p) => p.hit
         ? [div().rounded(3).bg(this.hlFill(t, under)).text_color(t.foreground).child(p.t)]
-        : p.t.split(WORD_END).filter(Boolean).map((w) => div().text_color(color).child(w.replace(/\s$/, " ")))))));
+        : p.t.split(WORD_END).filter(Boolean).map((w) => div().when(Boolean(p.b), (el) => el.font_semibold()).text_color(color).child(w.replace(/\s$/, " ")))))));
   }
 
   // ---- heights ----
@@ -13927,8 +13931,8 @@ export default class Threads extends View {
 
   // The YOU block's text: the whole prompt with Show all, else each quote run cut to 2
   // lines and the comment to PROMPT_LINES wrapped lines (ui.js clipYou).
-  youClip(turn, full = false) {
-    const src = this.youSource(turn);
+  youClip(turn, full = false, as = "text") {
+    const src = bubbleBold(turn)?.[as] ?? this.youSource(turn);
     return full ? { text: src.replace(/\s+$/, ""), more: 0 } : clipYou(src, { quoteLines: 2, commentLines: PROMPT_LINES, per: this.perLine(), maxChars: PROMPT_CHARS });
   }
   youText(r) { return this.youClip(r.turn, r.full); }
@@ -13949,7 +13953,8 @@ export default class Threads extends View {
   // everything else escaped, link rules applied), or, when the filter matches the prompt,
   // its runs for the highlighting path. Kept on the turn until an input changes.
   youMd(r) {
-    const src = this.youSource(r.turn);
+    const bold = bubbleBold(r.turn);
+    const src = bold?.text ?? this.youSource(r.turn);
     const q = this.filterText();
     const hl = Boolean(q) && src.toLowerCase().includes(q.toLowerCase());
     // TextView draws Markdown in the theme's text colour, whatever its parent sets, which
@@ -13980,8 +13985,10 @@ export default class Threads extends View {
       if (p.paste) return { ...p, draw: t, rows: null };
       return { ...p, draw: hyphenBreaks(t, brk), rows: hl && t.toLowerCase().includes(q.toLowerCase()) ? p.lines.map((l) => breakSpans(l, q, brk)) : null };
     }) : null;
+    if (bold && plain && !hl) boldRows(parts, bold, brk, (s) => hyphenBreaks(s, brk));
     const m = plain ? { md: "", quotes: parts.filter((x) => x.quote).length, code: 0, links: 0, cut: Math.max(0, c.text.length - max * 8) }
-      : promptMd(c.text, { links: this.links, ...this.linkCtx(), max });
+      : promptMd(bold ? this.youClip(r.turn, r.full, "md").text : c.text, { links: this.links, ...this.linkCtx(), max });
+    if (bold) m.md = boldMd(m.md);
     const extra = 6 * m.quotes + 16 * m.code;
     // The bubble: as wide as the widest line, at most bubbleMax.
     const widest = c.text.split("\n").slice(0, 400).reduce((w, l) => Math.max(w, l.length), 0);
@@ -14900,7 +14907,7 @@ export default class Threads extends View {
   // A command's chip, then its arguments wrapping to its right.
   // t is the bubble's theme and under what its text is drawn on (bubbleLook).
   promptBlock(t, under, turn, sh, sel = false, key = null) {
-    const sl = (id, ls, c, sz, hard = null) => (key ? this.selLines(t, under, `th-sp-${id}-${key}`, ls, c, sz, lh, hard) : this.lines(t, under, ls, c, sz, lh));
+    const sl = (id, ls, c, sz, hard = null, bold = sh.bold) => (key && !bold ? this.selLines(t, under, `th-sp-${id}-${key}`, ls, c, sz, lh, hard) : this.lines(t, under, ls, c, sz, lh, bold));
     const agent = turn.agent;
     const color = agent ? t.muted : t.foreground;
     const rt = this.rt();
@@ -14918,15 +14925,15 @@ export default class Threads extends View {
     if (sh.kinds) {
       return v_flex().min_w(0).children(sh.prompt.map((l, i) => {
         const k = sh.kinds[i];
-        if (k === "c") return h_flex().min_w(0).when(!agent, (el) => el.font_medium()).child(sl(i, [l], color, size));
+        if (k === "c") return h_flex().min_w(0).when(!agent, (el) => el.font_medium()).child(sl(i, [l], color, size, null, sh.bold && [sh.bold[i]]));
         if (k === "p") return h_flex().h(lh).min_w(0).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_family(this.mono()).text_color(color).child(l || " "));
-        if (k === "pl") return h_flex().h(lh).min_w(0).items_center().child(sl(i, [l], t.muted, 12.5));
+        if (k === "pl") return h_flex().h(lh).min_w(0).items_center().child(sl(i, [l], t.muted, 12.5, null, null));
         return h_flex().h(lh).min_w(0).gap(QUOTE_INSET - 2).items_center()
           .child(this.quoteBar(t, agent))
           .child(k === "qonly"
-            ? h_flex().flex_1().min_w(0).when(!agent, (el) => el.font_medium()).child(sl(i, [l], color, size))
-            : sl(i, [l], t.muted, rt.small));
+            ? h_flex().flex_1().min_w(0).when(!agent, (el) => el.font_medium()).child(sl(i, [l], color, size, null, null))
+            : sl(i, [l], t.muted, rt.small, null, null));
       }));
     }
     return h_flex().min_w(0).when(!agent, (el) => el.font_medium()).child(sl("p", sh.prompt, color, size, sh.pHard));
