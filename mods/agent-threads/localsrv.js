@@ -148,18 +148,32 @@ export function leaveLink(owner) {
   if (windowPanes().some((p) => p !== owner)) (w.wsLeft ??= []).push(link);
   else link.close();
 }
+// The same holds for what a pane begins inside another pane's timer, as a read does that goes on
+// when its request ends in there: it goes with the pane whose timer it was. In Herdr 0.1.21 a link
+// a Chat opened in its Inspector's timer said "up" and read nothing more once the Inspector
+// closed. So after a left link has been ended, each other pane asks for the next one from its own
+// next timer (linkTurn: null when it need not wait, else what again() gives then).
+export function linkTurn(pane, again) {
+  if (!pane.linkHeld) return null;
+  return new Promise((resolve) => { (pane.linkWaits ??= []).push(() => resolve(again())); });
+}
 // How long past its own limit (WsLink.open) a link may still be opening.
 const STUCK_MS = 3000;
-// From each pane's 1 s timer: ends the links left by their panes. A pane that followed its session
+// From each pane's 1 s timer (by): ends the links left by their panes. A pane that followed its session
 // over one reads on its own next tick (linkLost), so that the link it opens then is its own. And a
 // link still opening long after its limit is let go, since the timer for it went with a pane: its
-// waiters go on with their own reader, and the next read, or Retry, opens another.
-export function endLeft() {
+// waiters go on with their own reader, and the next read, or Retry, opens another. The pane that
+// opened the link looks after its timers (WsLink.tend).
+export function endLeft(by) {
   const w = windowState();
+  by.linkHeld = false;
+  for (const go of by.linkWaits?.splice(0) ?? []) go();
   for (const l of w.wsLeft?.splice(0) ?? []) {
+    for (const p of windowPanes()) if (p !== by) p.linkHeld = true;
     for (const p of l.subs.keys()) if (!p.forgotten) { p.wsSubbed = null; p.linkLost = true; }
     l.close();
   }
   const l = w.ws;
   if (l?.state === "opening" && Date.now() - l.openAt > l.openMs + STUCK_MS) { w.ws = null; l.close(); }
+  else if (l && l.owner === by) l.tend();
 }
