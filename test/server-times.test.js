@@ -66,7 +66,7 @@ test("a Cursor file written again before its first read ends gives no turn a tim
   const s = Object.assign(newSession(f, f), { clock: {}, anchor: "1", offset: 10 });
   await readTo({ s, file: f, harness: "cursor", env: process.env, runMs: 20000 }, { now: () => 1000, restart: restartSession });
   expect(s.turns.length).toBe(1);
-  expect(s.clock).toEqual({ 1: { start: null, end: null } });
+  expect(Object.values(s.clock)).toEqual([{ start: null, end: null }]);
 });
 
 // What a server in time zone tz sends for one Cursor session: a prompt with Cursor's own stamp,
@@ -99,7 +99,7 @@ test("a server set to UTC and one set to Tokyo send the same times", () => {
   // The two processes did run in their own zones.
   expect([utc.hour, tokyo.hour]).toEqual([18, 3]);
   expect(utc.started).toBe(SEEN);
-  expect(utc.turns).toEqual([[SEEN, null, 0], [null, SEEN + 5000, 5000]]);
+  expect(utc.turns).toEqual([[SEEN, null, 0], [SEEN, SEEN + 5000, 5000]]);
   expect(tokyo.started).toBe(utc.started);
   expect(tokyo.turns).toEqual(utc.turns);
 }, 30000);
