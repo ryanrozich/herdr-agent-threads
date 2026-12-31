@@ -8,6 +8,7 @@ import { allHeld, apartOf, firstKey, turnBy } from "./core/held.js";
 import { fileKey } from "./remote.js";
 import { BUDGET, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, trim, shiftKey, seatKey, movedBy, windowBytes, shedRows, noteFile, letSession, sharers, chatHolds, shareWeight, sharedBytes, readerOf, holdersOf } from "./budget.js";
 import { stepBack } from "./endwin.js";
+import { landingDue } from "./landdue.js";
 // How long what came in at the end waits for its heights (rowsWait): a few draws.
 const END_WAIT_MS = 150;
 export class HoldMethods {
@@ -203,7 +204,8 @@ export class HoldMethods {
     this.shiftKeys(si, k);
     if (this.follow || this.toBottom || this.scrollTo) return;
     const key = firstKey(s, si);
-    this.scrollTo = { key: this.topKey ?? key, how: "top", keep: true };
+    // A jump no layout has shown yet goes first: the row at the top is the one it left.
+    this.scrollTo = landingDue(this, true) ?? { key: this.topKey ?? key, how: "top", keep: true };
     if (had && !this.stay) this.stay = { key, y: 0, end: 0, off: this.offNow(), rows: null, slots: null, q: had.q };
   }
   // What the list was laid out for, besides its rows (rowsWait).

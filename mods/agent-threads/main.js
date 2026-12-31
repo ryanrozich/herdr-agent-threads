@@ -177,6 +177,7 @@ import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, fee
 import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
+import { landingAt, landingDue, landingSeen } from "./landdue.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { apartOf } from "./core/held.js";
@@ -214,6 +215,7 @@ const TURN_KEYED = Object.freeze([
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
   ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
+  ["landDue", ["row", "key", "or", "head"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -12822,6 +12824,7 @@ export default class Threads extends View {
       // row by key, in the rows of its own frame then, which a window moved since re-indexes.
       const wheels = this.wheelN ?? 0;
       const landN = (this.landN = (this.landN ?? 0) + 1);
+      this.landDue = i >= 0 ? landingAt(this, st, rows[i].key) : null;
       const still = () => (this.wheelN ?? 0) === wheels && this.landN === landN && !this.scrollTo && !this.toBottom;
       const ask = (k, h) => {
         if (!still()) return;
@@ -14446,6 +14449,7 @@ export default class Threads extends View {
       this.trackOff(slots, range);
       this.noteStay(rows, slots, range);
       this.topKey = rows[range.start]?.key ?? null;
+      if (this.landDue && landingSeen(this.landDue, rows, range)) this.landDue = null;
       try { this.trackPlace(); this.noteTopDay(); } catch (e) { this.drawFailed(e, null); }
       // The end of the list on screen clears the latest button's dot; a new turn or reply
       // with the end off screen sets it (the 120 ms timer redraws the header, since the
@@ -14540,10 +14544,10 @@ export default class Threads extends View {
     // measure), never for the rows on screen, and stays blank. A new id gives a new list,
     // kept at the place it had: the end when the end was on screen.
     this.listGen = (this.listGen ?? 0) + 1;
-    // A jump asked for since goes first.
-    if (this.scrollTo) return;
+    // A jump asked for since goes first, and one not laid out yet is asked for again.
+    if (this.scrollTo || (this.scrollTo = landingDue(this))) return;
     if (this.bottomShown) this.toBottom = true;
-    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top" };
+    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top", own: true };
   }
 
   // Kept for render(), which publishes it: the drawing pass may not notify or write state.
