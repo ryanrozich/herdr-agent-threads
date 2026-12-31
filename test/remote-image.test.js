@@ -564,7 +564,11 @@ test("a prompt with one image loaded and one not shows the first, says so on the
   refuse = false;
   for (const e of v.imgs.values()) if (e.at) e.at = Date.now() - 31000;
   let notified = 0;
-  timer.fn({ ...cx, notify: () => { notified++; } });
+  // It asks for the draw with the pane's own cx (ownpane.js), whichever one the timer came with.
+  const paneCx = v.ownCx;
+  v.ownCx = { ...cx, notify: () => { notified++; } };
+  timer.fn(cx);
+  v.ownCx = paneCx;
   expect(notified).toBe(1);
   expect(await settle(v, cx, () => v.imgFile(two, 1) !== null && idle(v))).toBe(true);
   expect(v.imgFile(two, 0)).not.toBe(null);

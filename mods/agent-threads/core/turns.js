@@ -51,6 +51,7 @@ import { ended, runsOn } from "./again.js";
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 import { apartOf, placeOf, turnBy } from "./held.js";
 import { hash } from "./ids.js";
+import { failedBy, noteRan, runs } from "./ran.js";
 import { ranFor } from "./together.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
@@ -157,28 +158,74 @@ function hcSplit(t) {
 
 // The messages in a peer prompt, as [name, attributes, text], the way
 // /<(agent-message|teammate-message)\b([^>]*)>([\s\S]*?)(?:<\/\1>|$)/g matches them: each
-// opening tag, then its text up to the first closing tag of the same name or the end.
-const PEER_TAGS = ["agent-message", "teammate-message"];
+// opening tag, then its text up to the first closing tag of the same name or the end. Another
+// session's tag counts only where Claude Code writes it: at the start of a line, the first message
+// right under its heading (HEADED). So does its closing tag when there is one there. A message may
+// name either in its text, and one with no tags of its own (Codex) may show a whole example.
+const SESSION_TAG = "cross-session-message";
+const PEER_TAGS = ["agent-message", "teammate-message", SESSION_TAG];
+const HEADED = /^(?:(?:Another Claude session|A peer session)[^\n]*\n)?\s*$/;
+function tagAt(t, name, pos) {
+  if (name !== SESSION_TAG) return t.indexOf(`<${name}`, pos);
+  if (pos === 0 && t.startsWith(`<${name}`)) return 0;
+  const i = t.indexOf(`\n<${name}`, Math.max(0, pos - 1));
+  return i < 0 ? -1 : i + 1;
+}
 function peerMsgs(t) {
   const out = [];
   let pos = 0;
+  // Each name's next place, looked for again only once passed: many short messages stay cheap.
+  const next = PEER_TAGS.map((n) => tagAt(t, n, 0));
+  let ownLine = true;
   while (pos < t.length) {
-    let at = -1;
-    let name = null;
-    for (const n of PEER_TAGS) {
-      const i = t.indexOf(`<${n}`, pos);
-      if (i >= 0 && (at < 0 || i < at)) { at = i; name = n; }
+    let k = -1;
+    for (let i = 0; i < next.length; i++) {
+      if (next[i] >= 0 && next[i] < pos) next[i] = tagAt(t, PEER_TAGS[i], pos);
+      if (next[i] >= 0 && (k < 0 || next[i] < next[k])) k = i;
     }
-    if (at < 0) break;
+    if (k < 0) break;
+    const name = PEER_TAGS[k];
+    const at = next[k];
     const after = at + 1 + name.length;
     if (after < t.length && WORD.test(t[after])) { pos = at + 1; continue; }
+    if (name === SESSION_TAG && !out.length && !HEADED.test(t.slice(0, at))) { next[k] = -1; continue; }
     const gt = t.indexOf(">", after);
     if (gt < 0) break;
-    const end = t.indexOf(`</${name}>`, gt + 1);
+    const line = name === SESSION_TAG && ownLine ? t.indexOf(`\n</${name}>`, gt) : -1;
+    if (name === SESSION_TAG && line < 0) ownLine = false;
+    const end = line < 0 ? t.indexOf(`</${name}>`, gt + 1) : line + 1;
     out.push([name, t.slice(after, gt), t.slice(gt + 1, end < 0 ? t.length : end)]);
     pos = end < 0 ? t.length : end + name.length + 3;
   }
   return out;
+}
+// Claude Code's notices for the model on a message that may repeat what other people wrote: a tag,
+// a line break and one sentence, given here by how it begins. BEFORE stand before an agent's
+// reply, with or without an empty line after; AFTER stand after the message another session sent.
+// One or both may be there, in any order. unnoticed gives the message without them. The same words
+// anywhere else are the agent's own and stay, and so does a notice with nothing beside it.
+const RELAY = "<artifact-content-authored-by-others/>\n";
+const DEVICE = "<remote-control-device-report/>\n";
+const BEFORE = [[RELAY, "This agent read Artifact content written by people other than you"], [DEVICE, "This agent read text marked as coming from a Remote Control session"]];
+const AFTER = [[RELAY, "The session that sent this message has handled Artifact content written by people other than you"], [DEVICE, "The session that sent this message has handled text marked as coming from a Remote Control session"]];
+function unnoticed(text, session) {
+  let t = text;
+  const left = [...(session ? AFTER : BEFORE)];
+  // Where the notice stands: its start after a message, its end before one; -1 when it is not there.
+  const place = ([tag, says]) => {
+    if (session) {
+      const at = t.lastIndexOf(`\n${tag}${says}`);
+      return at < 0 || t.includes("\n", at + 1 + tag.length) ? -1 : at;
+    }
+    return t.startsWith(tag) && t.slice(tag.length, tag.length + 200).trimStart().startsWith(says) ? t.indexOf("\n", tag.length) : -1;
+  };
+  for (;;) {
+    const k = left.findIndex((n) => place(n) >= 0);
+    if (k < 0) return t || text;
+    const at = place(left[k]);
+    t = (session ? t.slice(0, at) : t.slice(at)).trim();
+    left.splice(k, 1);
+  }
 }
 // What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
 // session that started it a record, not plain text: {"type":"idle_notification","from":…,
@@ -203,7 +250,8 @@ const stripHc = (b) => (b.includes("<hc") || b.includes("</hc") ? b.replace(/<\/
 // sender.kind: you, hc, peer, scheduled, sdk, or the origin kind of a row that opened a
 // session (task-notification, auto-continuation). Names are kept as given.
 // A peer message's name is its teammate_id, else the origin's name (originName, e.g.
-// "general-purpose" for a subagent's hand-back, whose from= is only an id), else its from.
+// "general-purpose" for a subagent's hand-back, whose from= is only an id), else its from-name,
+// else its from.
 export function senderOf(origin, text, originName = null) {
   const t = text ?? "";
   const o = origin ?? "human";
@@ -218,14 +266,15 @@ export function senderOf(origin, text, originName = null) {
   if (o === "peer") {
     // <agent-message from="helper-a">…</agent-message>, or the shape Claude Code writes
     // today, <teammate-message teammate_id="helper-a" color=… summary=…>…</teammate-message>,
-    // sometimes several in one prompt. The body is the messages' text, a hand-off's reply in
+    // or <cross-session-message from="…" from-name="stock-check" …>…</cross-session-message> from
+    // another session, sometimes several in one prompt. The body is the messages' text, a hand-off's reply in
     // place of its record (handoff).
     const msgs = peerMsgs(t);
     if (!msgs.length) return { sender: { kind: "peer", ...(originName ? { name: originName } : {}) }, body: t };
-    const names = [...new Set(msgs.map((m) => attr(` ${m[1]}`, "teammate_id") ?? (originName || attr(` ${m[1]}`, "from"))).filter(Boolean))];
+    const names = [...new Set(msgs.map((m) => attr(` ${m[1]}`, "teammate_id") ?? (originName || (attr(` ${m[1]}`, "from-name") ?? attr(` ${m[1]}`, "from")))).filter(Boolean))];
     const name = names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0];
-    const body = msgs.map((m) => handoff(m[2].trim())).filter(Boolean).join("\n\n");
-    return { sender: { kind: "peer", ...(name ? { name } : {}) }, body: body || t.replace(/<\/?(agent|teammate)-message\b[^>]*>/g, "").trim() };
+    const body = msgs.map((m) => unnoticed(handoff(m[2].trim()), m[0] === SESSION_TAG)).filter(Boolean).join("\n\n");
+    return { sender: { kind: "peer", ...(name ? { name } : {}) }, body: body || t.replace(/<\/?(agent|teammate|cross-session)-message\b[^>]*>/g, "").trim() };
   }
   return { sender: { kind: o }, body: t };
 }
@@ -524,7 +573,7 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
       if (info && ok) {
         s.calls ??= new Map();
         if (s.calls.size >= CALLS_KEEP) s.calls.clear();
-        s.calls.set(id, { info, turn: owner });
+        s.calls.set(id, { info, turn: owner, runs: runs(name) });
       }
     }
   }
@@ -637,7 +686,7 @@ function closeOpen(s, cur, end, e) {
 
 // The events that change no turn: a turn's version (v) moves for every other one. Subagent
 // launches and notices (r, n) change what an open turn's subagent group shows: s.agentVer.
-const NO_TURN = new Set(["title", "an", "ctx", "settle", "b", "r", "n", "w"]);
+const NO_TURN = new Set(["title", "an", "ctx", "settle", "b", "r", "n", "w", "y"]);
 
 // The first call of subagent id whose run is still going, or null.
 function runOf(s, id) {
@@ -694,7 +743,7 @@ function applyOne(s, e) {
   // Only between turns: a command line logged during a turn (a local /usage), with no text
   // of its own for the model, is not what the model is working on, so it never takes a row.
   if (s.pendingCmd && !s.pendingSelf && !s.open.length && !s.followActive && (e.k === "t" || e.k === "h" || e.k === "u" || e.k === "m" || e.k === "e")) promote(s);
-  if (s.pendingCmd && e.k !== "c" && e.k !== "title" && e.k !== "an" && e.k !== "r" && e.k !== "n" && e.k !== "x") s.pendingCmd = null;
+  if (s.pendingCmd && e.k !== "c" && e.k !== "title" && e.k !== "an" && e.k !== "r" && e.k !== "n" && e.k !== "x" && e.k !== "y") s.pendingCmd = null;
   // The work after a compaction (case "c") is a row once it says or calls something. Thinking, a count
   // and an error before that are kept for it, and it starts with the first count of them (only some
   // reads have the thinking). An end with none of them is that of the turn before the compaction, so
@@ -954,12 +1003,17 @@ function applyOne(s, e) {
       s.calls.delete(e.id);
       c.info.rt = ms(e.ts);
       ranFor(s, c.info, e.ms, s.calls); // Pi's own time for the call (ms)
-      c.info.f = typeof e.f === "boolean" ? e.f : null;
+      const f = failedBy(c, e);
+      c.info.f = typeof f === "boolean" ? f : null;
       // The first line of its result (Claude Code's and Pi's readers), for the Trajectory's row.
       if (typeof e.o === "string" && e.o) c.info.o = [...e.o].slice(0, 80).join(""); // characters, as extract.jq counts them
       s.xTurn = c.turn;
       return;
     }
+    // A command of a Codex call ended: kept for the call's result.
+    case "y":
+      if (s.calls) noteRan(s.calls.values(), e);
+      return;
     case "title":
       if (e.t) s.title = e.t;
       return;

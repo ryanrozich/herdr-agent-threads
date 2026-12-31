@@ -170,6 +170,8 @@ async function detailPane([, w, trajPane, dock]) {
   v.rootH = 720;
   v.tlistH = 526;
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   const rows = () => v.ledgerRows().filter((r) => r.tool);
   for (const r of [rows()[2], rows()[1], rows()[0]]) {
     v.tsel = r.key;
