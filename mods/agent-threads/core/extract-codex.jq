@@ -9,8 +9,11 @@
 #   w      a task Codex starts by itself, with no prompt  {o: "goal", ts}: only a goal's. The
 #          context it writes for it is never read
 #   u      tool call  {n: tool name, id: call id, ts, in: its input in up to 120 characters}
-#   x      a call's output  {id, ts, f: whether it failed}: extract.sh turns each output line
-#          into a short "_x" line before jq, so the output is never parsed here
+#   x      a call's output  {id, ts, f: whether its text says it failed}, and s: 1 when the tool
+#          itself says so at its start: extract.sh turns each output line into a short "_x" line
+#          before jq, so the output is never parsed here
+#   y      a command ended  {f: whether it failed, by its own exit code}, for the call that ran
+#          it (core/ran.js). Commands that end one after another with nothing between are one
 #   m      token use of one model response  {id, u: {i,o,cr,cc}, ts}, and w: the model's context
 #          window, when the count states it (model_context_window)
 #          After a compaction Codex writes the last count's running total again with a last use
@@ -127,7 +130,8 @@ def response_item($l; $p):
 (fromjson? // empty) | select(type == "object")
 | . as $l
 | ($l.payload // {}) as $p
-| if $l.type == "_x" then (if ($p.call_id | type) == "string" then {k: "x", id: $p.call_id, ts: $l.timestamp, f: ($p.f == true)} else empty end)
+| if $l.type == "_x" then (if ($p.call_id | type) == "string" then {k: "x", id: $p.call_id, ts: $l.timestamp, f: ($p.f == true)} + (if $p.s == true then {s: 1} else {} end) else empty end)
+  elif $l.type == "_y" then {k: "y", f: ($p.f == true)}
   elif $l.type == "event_msg" then event_msg($l; $p)
   elif $l.type == "response_item" then response_item($l; $p)
   elif $l.type == "turn_context" then {k: "ctx", m: ($p.model // null), e: ($p.effort // null)}
