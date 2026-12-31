@@ -17,7 +17,8 @@ const ID = "00000000-0000-4000-8000-0000000000fa";
 const at = (s) => new Date(Date.now() - 600000 + s * 1000).toISOString();
 
 // A pane on a session of n turns whose last one runs, drawn while the session is still being read.
-async function reading(n) {
+// older: the sessions before it in the pane.
+async function reading(n, older = []) {
   const file = join(mkdtempSync(join(tmpdir(), "threads-loaded-late-")), `${ID}.jsonl`);
   writeFileSync(file, "");
   const { v, cx } = await pane(file);
@@ -32,7 +33,7 @@ async function reading(n) {
   }
   state.terminals[0].status = "working";
   s.loaded = false;
-  v.sessions = [s];
+  v.sessions = [...older, s];
   v.quiet = null;
   v.rowsKey = null;
   settleRows(v, cx);
@@ -63,6 +64,21 @@ for (const n of [1, 2, 40]) test(`the running turn of a session of ${n} reads as
     expect(v.open.has("0:1")).toBe(true);
     expect(v.baseRows).toBe(rows);
   }
+});
+
+// After a /clear the pane reads on at the new session, and the one before can stay a part read.
+for (const read of [true, false]) test(`the running turn after a /clear reads as running, the session before it ${read ? "read" : "not read"} to its end`, async () => {
+  const old = newSession("00000000-0000-4000-8000-0000000000f9", "/tmp/old.jsonl");
+  apply(old, { k: "p", o: "human", t: "An older prompt", ts: at(-900) });
+  old.loaded = read;
+  const { v, cx, s } = await reading(2, [old]);
+  expect(live(v)).toBe(0);
+  s.loaded = true;
+  settleRows(v, cx);
+  expect(live(v)).toBeGreaterThan(0);
+  const built = v.rowBuild;
+  for (let i = 0; i < 3; i++) frame(v, cx);
+  expect(v.rowBuild).toBe(built);
 });
 
 // A long session's rows are built over several draws, and the last ones can wait for their heights
