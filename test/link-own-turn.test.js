@@ -2,14 +2,17 @@
 // the panes share (the mod's scripts after an update) comes inside the timer of the pane that asked first,
 // and one over the link in that of the pane that opened it. Herdr counts what is begun in there for that
 // pane, and draws that one: a Chat read each new turn at once, and showed it with its next own draw.
-import { afterEach, expect, test } from "bun:test";
-import { fakeMachine, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { fakeMachine, fixture, H, localMachine, makeCx, setup, Threads, unsliced } from "./render-harness.js";
 import { claude, CWD, ID, record } from "./locate-homes.js";
-import { sleep, waitFor } from "./local-harness.js";
+import { cleanup, localPane, onServer, serverCalls, sleep, waitFor } from "./local-harness.js";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { localLink } from "../mods/agent-threads/localsrv.js";
 
+setDefaultTimeout(TEST_LIMIT_MS);
 setup();
+afterEach(cleanup);
 afterEach(() => { windowState().ws?.close(); windowState().ws = null; windowState().wsFails = 0; windowState().wsDownAt = null; });
 
 // Whose timer runs. What waits for a promise goes on in the timer that settles it, before the next one.
@@ -64,6 +67,26 @@ test("what the opening begins after an answer the panes share is begun in the li
   await cx.tick();
   await sleep(5);
   expect(begun).toEqual(["chat"]);
+});
+
+// main.js localWsInfo itself, in a home with no scripts yet: it reads them (readCore), says hello, puts them
+// in place (machineOf) and asks for the server. This stays above any test that has the scripts read already.
+test("the look for this computer's server goes on after each answer the panes share in a sleep of its own pane", async () => {
+  localMachine();
+  const waits = [];
+  const wake = () => { for (const r of waits.splice(0)) r(); };
+  const { v } = localPane(fixture("--only", "3"), (_v, cx) => { cx.sleepHook = () => new Promise((r) => waits.push(r)); });
+  // Sleeps end until the call that is said comes, and none after it. The calls a second later.
+  const upTo = async (n) => {
+    expect(await waitFor(() => { if (serverCalls().length < n) wake(); return serverCalls().length >= n; })).toBe(true);
+    await sleep(1000);
+    return serverCalls().join(" ");
+  };
+  // "same" compares the scripts in place with the mod's own, "sh" puts them there, "--ws" asks for the server.
+  expect(await upTo(1)).toBe("same");
+  expect(await upTo(3)).toBe("same remote.sh sh");
+  expect(await waitFor(() => { wake(); return onServer(v); }, 30000)).toBe(true);
+  expect(serverCalls()).toContain("--ws");
 });
 
 test("an answer that failed takes the link down, and one that never comes is waited for no longer than the link", async () => {
