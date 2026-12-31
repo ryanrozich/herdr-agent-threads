@@ -6,7 +6,7 @@ import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { setup, fakeMachine, H } from "./render-harness.js";
 import { TEST_LIMIT_MS } from "./limits.js";
-import { LOCK_STALE, dropRead, droppedOf, takeRead } from "../mods/agent-threads/budget.js";
+import { dropRead, droppedOf, takeRead } from "../mods/agent-threads/budget.js";
 import { claudeOn, cleanup, endServer, paneOn, secondPane, session, sleep, turnLines } from "./endwin-harness.js";
 
 setup();
@@ -63,18 +63,16 @@ for (const from of ["turns that came since", "the newest page, from a server tha
   expect([s.error ?? null, v.readStalls ?? 0, v.readWaiting]).toEqual([null, 0, false]);
 });
 
-test("while a piece is out no other pane's read starts, and one starts after the read", async () => {
+test("while a piece is out another pane's read can start", async () => {
   const { v, cx, more, s } = await open();
   const b = await secondPane("m1/t4");
   const seen = [];
-  // Longer than a turn that is not renewed stands (LOCK_STALE).
-  slow(v, cx, LOCK_STALE + 5000, () => { const got = takeRead(b.v.mem, 1); if (got) dropRead(b.v.mem, 1); seen.push(got); });
+  slow(v, cx, 5000, () => { const got = takeRead(b.v.mem, 1); if (got) dropRead(b.v.mem, 1); seen.push(got); });
   more();
   v.read(cx);
   expect(await waitFor(() => s.turns.at(-1).prompt === "prompt 5" && !v.reading)).toBe(true);
   expect(seen.length).toBeGreaterThan(3);
-  expect(seen.some(Boolean)).toBe(false);
-  expect(await waitFor(() => { const got = takeRead(b.v.mem, 1); if (got) dropRead(b.v.mem, 1); return got; })).toBe(true);
+  expect(seen).toEqual(seen.map(() => true));
 });
 
 test("a piece that never comes still ends the read, after the time a call to another machine has", async () => {

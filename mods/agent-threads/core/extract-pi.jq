@@ -4,7 +4,8 @@
 #   p      a prompt  {o: "human", ts, t}, with pasted images {img: [media types], ids, src, u: "<entry id>"}
 #   t      assistant text  {t}, and a: 1 on a message Pi marks as finished (stopReason stop)
 #   u      tool call  {n: tool name, id, ts}
-#   x      a call's result  {id, ts, f: failed, or null when the result does not say, o: its first line}.
+#   x      a call's result  {id, ts, f: failed, or null when the result does not say, o: its first line,
+#          ms: how long Pi says the call ran, where it does}.
 #          extract.sh makes each toolResult line a short "_x" line before jq, so a result's text
 #          is not parsed here; a whole toolResult line reads the same
 #   m      token use of one model response  {id, m, e, u: {i,o,cr,cc}, ts}
@@ -46,10 +47,11 @@ def first_line:
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 
-def result($id; $ts; $err; $o):
+def result($id; $ts; $err; $o; $ms):
   if ($id | type) != "string" then empty
   else {k: "x", id: $id, ts: $ts, f: (if ($err | type) == "boolean" then $err else null end)}
     + (($o | first_line) as $f | if $f != null then {o: $f} else {} end)
+    + (if ($ms | type) == "number" then {ms: $ms} else {} end)
   end;
 
 def images:
@@ -76,8 +78,25 @@ def clips:
          paths: $paths}
     end;
 
+# The skill command as it was typed. Pi puts the skill's whole text in its place (agent-session.js
+# _expandSkillCommand), and the arguments after it. Only that form as a whole counts, by Pi's own
+# rule for it (parseSkillBlock): a prompt that holds such a block among other words stays as it is.
+# locate.sh pi-label does the same for a session's name.
+def as_typed:
+  . as $t
+  | (if startswith("<skill name=\"") then (capture("\\A<skill name=\"(?<n>[^\"\\n]+)\" location=\"[^\"\\n]+\">\\nReferences are relative to ") // null) else null end) as $head
+  | if $head == null then $t
+    else ($t | split("\n</skill>")) as $p
+      | (($p | length) - 1) as $last
+      | (first(range(1; $last + 1) as $i
+          | if $i == $last and $p[$i] == "" then ""
+            elif ($p[$i] | startswith("\n\n")) and ($i < $last or ($p[$i] | length) > 2) then " " + ($p[$i:] | join("\n</skill>") | .[2:])
+            else empty end) // null) as $args
+      | if $args == null then $t else "/skill:" + $head.n + $args end
+    end;
+
 def prompt($l; $m):
-  ($m.content | text_of | clips) as $c
+  ($m.content | text_of | as_typed | clips) as $c
   | $c.t as $t
   | ($m.content | images) as $blocks
   | (($c.paths | map(mime_of)) + $blocks) as $img
@@ -129,9 +148,9 @@ def reply($l; $m):
       elif $m.role == "assistant" then reply($l; $m)
       elif $m.role == "toolResult" then
         result($m.toolCallId; $l.timestamp; $m.isError;
-          ($m.content | if type == "string" then . elif type == "array" and (.[0] | type) == "object" and .[0].type == "text" then .[0].text else null end))
+          ($m.content | if type == "string" then . elif type == "array" and (.[0] | type) == "object" and .[0].type == "text" then .[0].text else null end); $m.durationMs)
       else empty end
-  elif $l.type == "_x" then result($l.ids[0]?; $l.ts; $l.err; $l.o)
+  elif $l.type == "_x" then result($l.ids[0]?; $l.ts; $l.err; $l.o; $l.ms)
   elif $l.type == "context_edit" and ($l.targetId | type) == "string" and ($l | has("replacement")) and $l.replacement == null then {k: "again", id: $l.targetId}
   elif $l.type == "compaction" then {k: "c", ts: $l.timestamp}
   elif $l.type == "session_info" and ($l.name | type) == "string" and ($l.name | length) > 0 then {k: "title", t: $l.name}
