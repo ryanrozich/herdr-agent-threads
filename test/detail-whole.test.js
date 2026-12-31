@@ -31,6 +31,8 @@ function inspect(v, cx) {
   v.trajPane = false;
   v.trajDock = "right";
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   frame(v, cx);
 }
 

@@ -282,9 +282,11 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
     // Its texts dropped past STEP_MAX when these rows were made (main.js tlSame).
     dropped: turn.stepsDropped ?? 0,
     t0, span, cnt, steps: rows,
-    // Its start is only when the pane first saw the prompt (Cursor, core/turns.js clockStart): no
-    // part of the session's time worked, which other turns have none of (workedOf).
-    ...(turn.tsSeen ? { seen: true } : {}),
+    // Its agent writes no end of a turn, and a prompt's time not always (Cursor, core/turns.js
+    // clockStart): a length it has is only what the pane saw. So it is no part of the session's
+    // time worked, which the turns nobody watched have none of (workedOf), and none of its
+    // timeline (timeline.js wallOf).
+    ...(s?.clock ? { seen: true } : {}),
     // The keys of its failed calls and of the user's messages, for the session's lists.
     failKeys: rows.filter((r) => r.failed).map((r) => r.key), userKeys: rows.filter((r) => r.lk === "you").map((r) => r.key),
   };

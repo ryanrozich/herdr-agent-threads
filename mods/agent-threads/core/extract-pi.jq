@@ -2,6 +2,8 @@
 # compact events as extract.jq out, one JSON object per line, in file order:
 #   ctx    the model chosen for the turns after it  {m, e}
 #   p      a prompt  {o: "human", ts, t}, with pasted images {img: [media types], ids, src, u: "<entry id>"}
+#   w      an extension put a message in (custom_message)  {o: "extension", ts}. The line does not say
+#          whether it started Pi: it did where an answer follows with no prompt (turns.js openSelf)
 #   t      assistant text  {t}, and a: 1 on a message Pi marks as finished (stopReason stop)
 #   u      tool call  {n: tool name, id, ts}
 #   x      a call's result  {id, ts, f: failed, or null when the result does not say, o: its first line,
@@ -152,6 +154,7 @@ def reply($l; $m):
       else empty end
   elif $l.type == "_x" then result($l.ids[0]?; $l.ts; $l.err; $l.o; $l.ms)
   elif $l.type == "context_edit" and ($l.targetId | type) == "string" and ($l | has("replacement")) and $l.replacement == null then {k: "again", id: $l.targetId}
+  elif $l.type == "custom_message" then {k: "w", o: "extension", ts: $l.timestamp}
   elif $l.type == "compaction" then {k: "c", ts: $l.timestamp}
   elif $l.type == "session_info" and ($l.name | type) == "string" and ($l.name | length) > 0 then {k: "title", t: $l.name}
   elif $l.type == "model_change" then {k: "ctx", m: ($l.modelId // null), e: null}
