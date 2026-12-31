@@ -212,11 +212,15 @@ while :; do
       # (subagent_history_start_ordinal), unless the caller names one (THREADS_FROM_ORDINAL, the
       # ATIF export). The agent's name is on that line too.
       # A quote inside a string is escaped, so the patterns only match a key.
-      own=$(head -c 1048576 "$file" | head -n 1 | LC_ALL=C grep -o -E '"agent_nickname":"[^"\\]*"|"subagent_history_start_ordinal":[0-9]+') || own=""
-      nick=$(printf '%s\n' "$own" | sed -n 's/^"agent_nickname":"\(.*\)"$/\1/p' | head -n 1)
+      own=$(head -c 16777216 "$file" | head -n 1 | LC_ALL=C grep -o -E '"agent_nickname":"[^"\\]*"|"subagent_history_start_ordinal":[0-9]+') || own=""
+      nick=""
+      case $own in *'"agent_nickname":"'*) nick=${own#*'"agent_nickname":"'}; nick=${nick%%'"'*} ;; esac
       if [ -z "${THREADS_FROM_ORDINAL+set}" ]; then
-        THREADS_FROM_ORDINAL=$(printf '%s\n' "$own" | sed -n 's/^"subagent_history_start_ordinal"://p' | head -n 1)
-        export THREADS_FROM_ORDINAL
+        case $own in *'"subagent_history_start_ordinal":'*)
+          THREADS_FROM_ORDINAL=${own#*'"subagent_history_start_ordinal":'}
+          THREADS_FROM_ORDINAL=${THREADS_FROM_ORDINAL%%[!0-9]*}
+          export THREADS_FROM_ORDINAL ;;
+        esac
       fi
       { [ -z "$nick" ] || jqp an -cn --arg t "$nick" '{k: "an", t: $t[0:80]}'
       head -c "$used" "$tmp" \
