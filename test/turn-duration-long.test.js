@@ -1,12 +1,15 @@
 // bun test: Claude Code's turn_duration line sometimes gives far more time than its turn had: it
 // counts from many turns before. The turn then shows the time there was, from where its work began
 // to that line. A time that is up to three minutes past that is left as given.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { refBuild } from "./server-harness.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const at = (min, sec = 0) => new Date(Date.UTC(2026, 10, 6, 10, min, sec)).toISOString();
 const MIN = 60000;
