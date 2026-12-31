@@ -51,7 +51,7 @@ ev as (
   union all
   -- A reply's text and tool calls, in order. A text is marked (a) as the answer when its message
   -- finished with no call to make and no error; one cut at the length limit is not. A call's
-  -- status is there so that the read differs once a call ends (core/read.js).
+  -- status is there so that the read differs once a call ends (core/read.js, sameread.js).
   select m.un, m.ut, m.uid, 1, m.mt, m.id, x.id,
     case when x.ty = 'text' and json_extract(m.data,'$.finish') not in ('tool-calls','unknown','length')
       and json_extract(m.data,'$.error') is null then json_object('k','t','a',1,'t', substr(json_extract(x.data,'$.text'), 1, 200000))
