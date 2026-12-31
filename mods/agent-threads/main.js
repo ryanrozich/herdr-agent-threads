@@ -12837,7 +12837,7 @@ export default class Threads extends View {
     else if (this.follow && rows.length && !this.scrollTo && this.view !== "pinned" && !this.outlined() && (rows !== this.endRows || slots !== this.endSlots)) this.askEnd();
     // And a reader anywhere else: what is on screen stays where it is.
     else if (this.stayDue(rows, slots)) { this.stayPut(rows, slots, cx); rows = this.rows(); slots = this.slotsMemo; }
-    const moved = heightsNew(this, this.endRows, this.endSlots);
+    const moved = this.scrollTo && heightsNew(this, this.endRows, this.endSlots);
     this.endRows = rows;
     this.endSlots = slots;
     this.endAt = this.endLayout();
@@ -13032,7 +13032,7 @@ export default class Threads extends View {
         if (top !== i) this.after(cx, 48, (cx) => { ask(top, how); cx.notify(); });
       }
     }
-    if (moved && st0 && !this.toBottom) { stillHere(this, cx); rows = this.endRows = this.rows(); slots = this.endSlots = this.slotsMemo; }
+    if (moved && !this.toBottom) { stillHere(this, cx); rows = this.endRows = this.rows(); slots = this.endSlots = this.slotsMemo; }
     // A landing left to this draw (landLate), unless the reader has wheeled or a newer scroll
     // has come since. It is let go once a draw ends (renderIn): one Herdr stops lands it again.
     const late = this.landLate;
