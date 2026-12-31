@@ -2916,6 +2916,8 @@ export default class Threads extends View {
     const s = this.sessions[Number(key.split(":")[0])];
     const found = this.pinnedAll().find((p) => p.key === key);
     if (found) return this.unpin(found, cx);
+    // Its time and message, which a pin is kept by, are before the part read so far (endwin.js).
+    if (s.endTail?.partial) { this.say("This turn can be pinned once its message is loaded", "circle-x", cx, 4000); return true; }
     if (this.pinnedAll().length >= PIN_LIMIT) { this.say(`Pins are full (${PIN_LIMIT}). Unpin one first.`, "circle-x", cx, 4000); return true; }
     const k = this.sessionKey(s);
     const rec = (this.pinStore.sessions[k] ??= { at: 0, pins: [] });
