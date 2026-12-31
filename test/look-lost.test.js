@@ -324,10 +324,15 @@ test("a lookup whose commands all run out of time says so after 45 s, not after 
   let q = null;
   const said = [];
   const { root } = box;
+  let inside = false;
   Object.defineProperty(box, "root", { get() {
     if (!q || said.length >= 2) return root;
+    // The second ask beside this one (early.js), made by the tick below.
+    if (inside) throw new Error("it took longer than 30 s");
     later(31000);
+    inside = true;
     q.tick();
+    inside = false;
     said.push(q.v.res.unreachable ?? false);
     throw new Error("it took longer than 30 s");
   } });
