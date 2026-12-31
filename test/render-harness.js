@@ -115,15 +115,16 @@ export let recordFiles = {};
 // on -> { path: text }, what readTextFile(path, { on }) answers ahead of the machine's own files.
 export let machines = {};
 export let remoteFiles = {};
-// A fake machine's environment: this one's, with HOME at its root, no agent's own folder set,
+// A fake machine's environment: this one's, with HOME at its root, no agent's own folder set, none
+// of this computer's XDG folders (OpenCode's sessions are under XDG_DATA_HOME, the real ones here),
 // and THREADS_CODEX_DAEMONS naming a pid no process has, so locate.sh's codex-held looks at no
 // process of this computer's.
 const AGENT_DIRS = /^(PI_CODING_AGENT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$|CURSOR_|OPENCODE_)/;
-// It has no XDG_RUNTIME_DIR, so a session server started there (server/daemon.js) keeps its
+// With no XDG_RUNTIME_DIR a session server started there (server/daemon.js) keeps its
 // socket under the machine's own home, one server per fake machine, and that server stops after
 // 2 s with no request (THREADS_SERVER_IDLE_MS).
 export function machineEnv(m) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !AGENT_DIRS.test(k) && k !== "XDG_RUNTIME_DIR"));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !AGENT_DIRS.test(k) && !k.startsWith("XDG_")));
   return { ...env, HOME: m.root, THREADS_CODEX_DAEMONS: "99999998", THREADS_SERVER_IDLE_MS: "2000", ...(m.path ? { PATH: m.path } : {}) };
 }
 const readMod = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };

@@ -341,7 +341,7 @@ function extract(l, emit, named, env) {
   if (ty === "_x") shortResults(l, emit);
   else if (ty === "user") userEvent(l, emit, env);
   else if (ty === "assistant") assistantEvent(l, emit, named);
-  else if (ty === "system" && get(l, "subtype") === "turn_duration") emit({ k: "d", ms: get(l, "durationMs"), ts: get(l, "timestamp") });
+  else if (ty === "system" && get(l, "subtype") === "turn_duration") emit({ k: "d", ms: get(l, "durationMs"), ts: get(l, "timestamp"), c: 1 });
   else if (ty === "system" && l.subtype === "stop_hook_summary") emit({ k: "s", ts: get(l, "timestamp") });
   else if (ty === "attachment") { const at = opt(() => get(l, "attachment", "type")); if (at !== NONE && at === "queued_command") queuedEvent(l, emit); }
   else if (ty === "system" && l.subtype === "compact_boundary") emit({ k: "c", ts: get(l, "timestamp") });
@@ -423,12 +423,24 @@ function eventMsg(l, p, emit) {
   const ts = get(l, "timestamp");
   const ty = get(p, "type");
   if (ty === "item_completed" && get(p, "item", "type") === "UserMessage") codexPrompt(l, p, emit);
+  else if (ty === "item_completed" && get(p, "item", "type") === "AgentMessage" && typeof get(p, "item", "delivery") === "string") {
+    const t = blocksText(get(p, "item", "content"));
+    if (len(t) > 0) emit({ k: "t", t: cap(t), ts, ...(get(p, "item", "phase") === "final_answer" ? { a: 1 } : {}) });
+  }
   else if (ty === "token_count" && isObj(get(p, "info")) && isObj(get(p, "info", "last_token_usage"))) {
     const w = get(p, "info", "model_context_window");
-    emit({ k: "m", id: `t${interp(alt(() => get(p, "info", "total_token_usage", "total_tokens"), () => ts))}`, ts, u: usage(p.info.last_token_usage),
+    const u = usage(p.info.last_token_usage);
+    const total = get(p, "info", "last_token_usage", "total_tokens");
+    const size = typeof total === "number" ? total : 0;
+    emit({ k: "m", id: `t${interp(alt(() => get(p, "info", "total_token_usage", "total_tokens"), () => ts))}`, ts, ...(size > 0 && !u.i && !u.o && !u.cr && !u.cc ? { c: size } : { u }),
       ...(typeof w === "number" && w > 0 ? { w } : {}) });
   } else if (ty === "task_started" && alt(() => opt(() => get(p, "turn_attribution", "turn_trigger")), () => null) === "goal") emit({ k: "w", o: "goal", ts });
-  else if (ty === "task_complete") emit({ k: "d", ms: alt(() => get(p, "duration_ms"), () => 0), ts });
+  else if (ty === "task_complete") {
+    const e = get(p, "error");
+    const t = isObj(e) ? get(e, "message") : e;
+    if (typeof t === "string" && len(t) > 0) emit({ k: "e", t: cap(t), d: 1 });
+    emit({ k: "d", ms: alt(() => get(p, "duration_ms"), () => 0), ts });
+  }
   else if (ty === "turn_aborted") emit({ k: "i", ts });
   else if (ty === "error") emit({ k: "e", t: cap(tostr(alt(() => get(p, "message"), () => ""))) });
   else if (ty === "thread_name_updated" && typeof get(p, "thread_name") === "string") emit({ k: "title", t: p.thread_name });
@@ -519,7 +531,7 @@ function piReply(l, m, emit, named) {
     else if (b.type === "thinking" && (named.reasoning ?? "") === "1") {
       const r = piThought(b);
       emit(len(r) > 0 ? { k: "h", t: cap(r), ts } : { k: "h", w: 1, ts });
-    } else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
+    } else if (b.type === "toolCall" && stop !== "error") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
   }
   const u = alt(() => get(m, "usage"), () => null);
   if (isObj(u) && gt0(alt(() => get(u, "totalTokens"), () => 0))) {
@@ -529,8 +541,9 @@ function piReply(l, m, emit, named) {
       u: { i: n("input"), o: n("output"), cr: n("cacheRead"), cc: n("cacheWrite") } });
   }
   if (stop === "error") emit({ k: "e", t: cap(tostr(alt(() => get(m, "errorMessage"), () => "error"))) });
-  if (stop === "aborted") emit({ k: "i", ts });
-  else if (stop === "stop" || stop === "length" || stop === "error") emit({ k: "d", ts });
+  if (stop === "aborted") emit({ k: "i", ts, own: 1 });
+  else if (stop === "stop") emit({ k: "d", ts });
+  else if (stop === "error" || stop === "length") emit({ k: "d", ts, er: get(l, "id"), ...(stop === "length" ? { len: 1 } : {}) });
 }
 function piResult(id, ts, err, o, emit) {
   if (typeof id !== "string") return;
@@ -552,7 +565,8 @@ function extractPi(l, emit, named) {
   } else if (ty === "_x") {
     const ids = get(l, "ids");
     piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), emit);
-  } else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
+  } else if (ty === "context_edit" && typeof get(l, "targetId") === "string" && l.replacement === null) emit({ k: "again", id: l.targetId });
+  else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
   else if (ty === "session_info" && typeof get(l, "name") === "string" && len(l.name) > 0) emit({ k: "title", t: l.name });
   else if (ty === "model_change") emit({ k: "ctx", m: alt(() => get(l, "modelId"), () => null), e: null });
 }
