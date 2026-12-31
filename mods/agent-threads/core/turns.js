@@ -818,7 +818,10 @@ function applyOne(s, e) {
         if (Number.isFinite(e.ms)) a.ms = e.ms;
         if (Number.isFinite(e.tok)) a.tok = e.tok;
         if (e.c !== undefined) a.by = e.c ?? a.id;
-      } else if (a.st === "running") a.st = null; // A later run ended, so this one is over: how is not known.
+      } else if (a.st === "running") {
+        // A later one has ended, so this one is over too: how it went is not known.
+        a.st = null;
+      }
       // For the prompt line that carries it, next ("p"): a launched subagent's notification.
       s.noteAt = a.id ? s.version : null;
       return;
