@@ -17,6 +17,7 @@ import { keepsThinking, mayThink, readThinking, showsThinking, thinkingView, thi
 import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
 import { LEDGER_KINDS } from "./ledger.js";
 import { summaryLines } from "./sumtab.js";
+import { thinkPage } from "./thinkmd.js";
 import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
 import { turnTiming, callTiming } from "./core/timing.js";
 
@@ -361,16 +362,20 @@ export class TabViewMethods {
     return e.mark !== turnMark(w.turn) && Date.now() - e.at >= THINK_AGAIN_MS;
   }
   // For the 120 ms timer's own test (fastBusy): a read still running, or one to start (now, or
-  // once THINK_AGAIN_MS has gone by).
+  // once THINK_AGAIN_MS has gone by), or a long text not all made into Markdown yet.
   thinkBusy() {
     const w = this.traj ? this.twant : null;
     const e = w ? this.thinkEntry() : null;
-    return Boolean(w) && (!e || Boolean(e.busy) || e.mark !== turnMark(w.turn));
+    return Boolean(w) && (!e || Boolean(e.busy) || Boolean(this.dthinkN?.job && !this.dthinkN.asked && !this.resting) || e.mark !== turnMark(w.turn));
   }
   // From the 120 ms timer: reads the wanted turn's thinking once its tab has stayed put for
   // THINK_SETTLE_MS. One turn's thinking is kept, the last one read.
   thinkTick(cx) {
     const w = this.twant;
+    // Pieces of the shown text not made yet: another draw makes more. Asked for once, so a hidden
+    // window, which draws nothing, keeps no timer going.
+    if (w && this.traj && this.dthinkN?.job && !this.dthinkN.asked) { this.dthinkN.asked = true; cx.notify(); }
+    if (!this.traj) this.dthinkN = null;
     // Out of the Inspector, or on to another turn: what was read is let go (a read still
     // running ends at its next chunk, its answer for no one).
     if (this.dthink && (!this.traj || (w && (w.key !== this.dthink.key || w.prompt !== this.dthink.prompt)))) { this.dthink = null; this.thinkTok = (this.thinkTok ?? 0) + 1; }
@@ -413,17 +418,21 @@ export class TabViewMethods {
     this.thinkTok = (this.thinkTok ?? 0) + 1;
     if (this.twant) this.twant.at = 0;
   }
-  // The Thinking tab's lines for row r: the step's thinking as the session has it, the first
-  // THINK_PAGE characters with Show more under them, then one dim line for blocks beside it with
+  // The Thinking tab's lines for row r: the step's thinking, drawn as the Chat draws a reply
+  // (thinkmd.js; a drag selects and copies it as drawn), the first THINK_PAGE characters or so
+  // with Show more under them, then one dim line for blocks beside it with
   // no text, a read still running or one that failed. With nothing to show, the empty state.
   thinkLines(t, r, inner) {
     const v = thinkingView(this.thinkEntry(), cellOf(r), harnessOfFile(this.sessions[r.si]?.file ?? ""), this.sessions[r.si]?.on ?? null);
     const page = this.dthinkN?.key === r.key ? this.dthinkN : (this.dthinkN = { key: r.key, n: THINK_PAGE });
-    const text = v.text.length > page.n ? v.text.slice(0, page.n) : v.text;
+    // Each piece of it is one of the Chat's Markdown views (mdView), with the link rules on it. What
+    // this draw does not get to, the next one does (thinkTick asks for it).
+    const { list, shown } = thinkPage(page, v.text, this.linksFor(), (md) => { const m = this.linkOne(md).md; this.mdParts(m); return m; });
     const out = [];
-    if (text) out.push(div().id("th-traj-think-text").w(inner).text_size(12).text_color(t.foreground).child(text));
-    if (text.length < v.text.length) out.push(h_flex().id("th-traj-think-more").w(inner).gap(8).items_center()
-      .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${num(text.length)} of ${num(v.text.length)} characters`))
+    if (list.length) out.push(this.readFont(v_flex().id("th-traj-think-text").w(inner).gap(this.paraGap()).text_size(12).text_color(t.foreground))
+      .children(list.map((md, i) => this.mdView(`th-traj-think-md:${r.key}:${i}`, md, this.replySelectable()))));
+    if (shown < v.text.length) out.push(h_flex().id("th-traj-think-more").w(inner).gap(8).items_center()
+      .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${num(shown)} of ${num(v.text.length)} characters`))
       .child(h_flex().id("th-traj-think-all").on_click((_e, cx) => { cx.stop_propagation(); page.n *= 4; cx.notify(); })
         .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Show more")));
     if (v.empty) out.push(this.thinkEmpty(t, v.empty, inner));

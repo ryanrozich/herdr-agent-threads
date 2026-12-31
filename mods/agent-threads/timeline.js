@@ -643,8 +643,8 @@ function* layoutGen(heads, cw, scale, nowMs, view, geo, range, kept) {
 // timelineModel(null, ...) makes it) once done, else null. J.ran: the turns walked in that
 // call; J.total: in all. At 5,600 turns the build took 26 ms on the test machine, and it grows
 // with the turns, so a draw does only part of it.
-export function tlBuildStart(heads, cw, scale = "clock", nowMs = Date.now(), view = null) {
-  return { heads, cw, scale, nowMs, vk: view ? `${view.z}|${view.x0}` : "", gen: layoutGen(heads, cw, scale, nowMs, view, null, null, null), ran: 0, total: 0, model: null };
+export function tlBuildStart(heads, cw, scale = "clock", nowMs = Date.now(), view = null, tracks = null) {
+  return { heads, cw, scale, nowMs, vk: view ? `${view.z}|${view.x0}` : "", gen: layoutGen(heads, cw, scale, nowMs, view, null, null, tracks), tracks, ran: 0, total: 0, model: null };
 }
 export function tlBuildGo(J, until, clock) {
   if (J.model) return J.model;
@@ -1004,7 +1004,9 @@ export function timelineHit(L, heads, x, lane, nowMs = Date.now(), ly = null) {
 // (tlLastLength); the layout for the same places and view. So while a turn runs, a
 // draw does only tlGrow, and the rest of the strip stays where it was. A layout made again
 // takes the last one's tracks for the headings it still has (timelineLayout kept).
-export function timelineModel(prev, heads, cw, scale = "clock", nowMs = Date.now(), view = null) {
+// bound: null where every turn would be placed or laid out again and the session has more than
+// TL_BUILD_BARS steps, which is too much for one draw (tlDraw).
+export function timelineModel(prev, heads, cw, scale = "clock", nowMs = Date.now(), view = null, bound = false) {
   const room = roomOf(heads, scale, nowMs);
   const base = prev && prev.cw === cw && prev.scale === scale && prev.geo.room === room;
   const same = base && prev.heads === heads;
@@ -1045,9 +1047,16 @@ export function timelineModel(prev, heads, cw, scale = "clock", nowMs = Date.now
       if (regeo) regeo.stale = true;
     }
   }
+  if (bound && !(prev?.vk === vk && (same || tail || regeo)) && stepsPast(heads, TL_BUILD_BARS)) return null;
   const geo = same || (tail && steps === prev.geo.steps) ? prev.geo : tail ? { ...prev.geo, steps } : (regeo ?? timelineGeo(heads, cw, scale, nowMs));
   const L = same && prev.vk === vk ? prev.L : (tail || regeo) && prev.vk === vk ? tlTail(prev.L, heads, was, geo) : timelineLayout(heads, cw, scale, nowMs, view, geo, null, prev?.L?.tracks ?? null);
   return { heads, cw, scale, geo, vk, L, nowMs, grow: tlGrow(L, nowMs) };
+}
+// Whether the turns have more than max steps in all.
+function stepsPast(heads, max) {
+  let sum = 0;
+  for (const h of heads) if ((sum += Math.max(1, stepN(h))) > max) return true;
+  return false;
 }
 // One draw's model, and the build it leaves for the next draw: { M, J, wait }. M: the model
 // the last draw showed (null for none); J: a build in progress (tlBuildStart), or null; until
@@ -1058,8 +1067,17 @@ export function timelineModel(prev, heads, cw, scale = "clock", nowMs = Date.now
 // the heads of that draw, so a press or a selection acts on the strip drawn. A width change
 // starts the build again at the new width, the old strip shown meanwhile. Once the build
 // ends its model is the strip, taken up by timelineModel for the heads of that draw.
+// Turns that changed by more than the last one (a new turn, rows the server sent again) are all
+// placed again, and so are they at a new width. In a long session that is the build's too, with
+// the strip as it was shown meanwhile: done in one draw it took longer than Herdr gives a draw,
+// Herdr stopped it, and every draw after it did the same again. A strip of another session (its
+// first turn began at another time) is not shown meanwhile: that build is from nothing.
 export function tlDraw(M, J, heads, cw, nowMs, until, clock) {
-  const start = () => tlBuildStart(heads, cw, "clock", nowMs, null);
+  // A strip already shown gives the build its tracks, as timelineModel does.
+  const start = (tracks = null) => tlBuildStart(heads, cw, "clock", nowMs, null, tracks);
+  const fit = (m, w) => timelineModel(m, heads, w, "clock", nowMs, null, true);
+  const ours = (m) => m.heads[0]?.t0 === heads[0]?.t0;
+  const anew = () => ({ M: null, J: start(), wait: true });
   if (!M) {
     const j = J && J.cw === cw ? J : start();
     const done = tlBuildGo(j, until, clock);
@@ -1067,19 +1085,19 @@ export function tlDraw(M, J, heads, cw, nowMs, until, clock) {
     // Its heads are those it began with: taken up below for the heads of this draw.
     M = done;
   } else if (J) {
-    // The strip shown while the build runs: the last draw's, at its own width, kept to heads.
-    const keep = () => timelineModel(M, heads, M.cw, "clock", nowMs, null);
-    if (J.cw !== cw) return { M: keep(), J: start(), wait: false };
+    // The strip shown while the build runs: the last draw's, at its own width, kept to heads
+    // where that is little work, else as it is.
+    const K = fit(M, M.cw);
+    if (!K && !ours(M)) return anew();
+    if (J.cw !== cw) return { M: K ?? M, J: start(J.tracks), wait: false };
     const done = tlBuildGo(J, until, clock);
-    if (!done) {
-      const K = keep();
-      // Placed again whole for heads of a new shape (a new turn): the build is not needed.
-      return { M: K, J: K.geo.stale || K.cw !== cw ? J : null, wait: false };
-    }
+    // Placed again whole for heads of a new shape in a short session: the build is not needed.
+    if (!done) return { M: K ?? M, J: !K || K.geo.stale || K.cw !== cw ? J : null, wait: false };
     M = done;
   }
-  const N = timelineModel(M, heads, cw, "clock", nowMs, null);
-  return { M: N, J: N.geo.stale ? start() : null, wait: false };
+  const N = fit(M, cw);
+  if (N) return { M: N, J: N.geo.stale ? start() : null, wait: false };
+  return ours(M) ? { M, J: start(M.L.tracks), wait: false } : anew();
 }
 // Whether b is a with only its last heading new (the same turn): every other heading the same
 // object, checked from the end, where a change shows first.
