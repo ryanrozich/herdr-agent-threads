@@ -256,8 +256,10 @@ const wholeKnown = (c, file) => NO_WHOLE.has(harnessOfFile(file)) || typeof c?.w
 // Whether the detail has nothing to read for a call at a session version. A read that found
 // nothing, or failed, waits for the session to move before another. miss is a number after a read
 // of the whole file that failed: the version it failed at, which a later read by the Chat leaves.
-const detailSettled = (c, file, version) => Boolean(c) && c.st !== "wait"
-  && (c.st !== "ok" ? c.ver === version : typeof c.miss === "number" ? c.miss === version : wholeKnown(c, file) && (c.out != null || c.ver === version));
+// A session that has ended does not move again: a call selected (w.at) after its read failed
+// (failAt) is read once more.
+const detailSettled = (c, w, version) => Boolean(c) && c.st !== "wait" && !(c.failAt < w.at)
+  && (c.st !== "ok" ? c.ver === version : typeof c.miss === "number" ? c.miss === version : wholeKnown(c, w.file) && (c.out != null || c.ver === version));
 // A clear colour, for what a hover reveals.
 const CLEAR = "#00000000";
 const SCRIPT = (n) => `${appHome()}/mods/${MOD}/${n}`;
@@ -2080,7 +2082,7 @@ export default class Threads extends View {
     const c = this.calls.get(w.key);
     if (!c || c.st === "wait") return true;
     // Its pages too (pagepane.js).
-    return !detailSettled(c, w.file, s.version) || !c.view || pageBusy(this);
+    return !detailSettled(c, w, s.version) || !c.view || pageBusy(this);
   }
   // Something happened in the pane: the 120 ms timer runs from now, for FAST_IDLE_MS at least.
   fastWake(cx) {
@@ -6190,6 +6192,7 @@ export default class Threads extends View {
     return st?.k === "group" && this.groupIsOpen(`${k}:${i}`, live && Boolean(st.agent));
   }
   setGroup(g, open) {
+    if (open && !this.groupOpen.has(g)) this.askFailed(g);
     if (open) this.groupOpen.add(g); else this.groupOpen.delete(g);
     this.groupTouched.add(g);
   }
@@ -6240,7 +6243,7 @@ export default class Threads extends View {
         continue;
       }
       if (!c) fresh.push(id);
-      else if (!tail && c.out == null && c.ver !== s.version) again.push(id);
+      else if (!tail && c.out == null && c.ver !== s.version) (c.ver === null ? fresh : again).push(id);
     }
     if (!fresh.length && !again.length) return;
     // The request's number: a read lands only in the entries still waiting for it, not in one a
@@ -6253,6 +6256,21 @@ export default class Threads extends View {
     const due = (ids, t) => { for (let i = 0; i < ids.length; i += per) (this.callDue ??= []).push({ file: s.file, on: s.on ?? null, ver: s.version, ids: ids.slice(i, i + per), tail: t, tok }); };
     if (fresh.length) due(fresh, tail);
     if (again.length) due(again, true);
+  }
+  // A group ("si:n:i") or one call of it ("si:n:i:j") is opened: its calls whose last read failed
+  // are to be read again, in full (ver null, wantCalls). A session that has ended does not grow,
+  // which is what a call with no result waits for. What is known of a call stays on screen. A whole
+  // input whose read failed (miss) is due again too, for the detail.
+  askFailed(key) {
+    const [si, n, i, j] = key.split(":");
+    const ids = this.findTurn(`${si}:${n}`)?.steps?.[Number(i)]?.ids ?? [];
+    for (const id of j == null ? ids : [ids[Number(j)]]) {
+      const k = this.callKey(this.sessions[Number(si)], id);
+      const c = id ? this.calls.get(k) : null;
+      if (c?.failAt == null || c.st === "wait" || c.out != null) continue;
+      this.calls.set(k, { ...c, ver: null, miss: typeof c.miss === "number" ? "due" : c.miss });
+      this.callVer = (this.callVer ?? 0) + 1;
+    }
   }
   flushCalls(cx) {
     if (this.callBusy || !this.callDue?.length) return;
@@ -6291,8 +6309,9 @@ export default class Threads extends View {
           const c = got.get(id);
           // A tail read that misses a call's input keeps the input read before.
           // The detail's cut texts (view) were of the entry before: made again (detailTick).
-          if (c || was?.input != null) this.calls.set(k, { ...was, ...c, st: "ok", ver: job.ver, view: null });
-          else this.calls.set(k, { st: ok ? "none" : "err", ver: job.ver });
+          const failAt = ok ? undefined : now();
+          if (c || was?.input != null) this.calls.set(k, { ...was, ...c, st: "ok", ver: job.ver, view: null, failAt });
+          else this.calls.set(k, { st: ok ? "none" : "err", ver: job.ver, failAt });
         }
         this.pruneCalls();
         this.callBusy = false;
@@ -6354,7 +6373,7 @@ export default class Threads extends View {
     if (s?.file !== w.file || (s?.on ?? null) !== (w.on ?? null)) return;
     const c = this.calls.get(w.key);
     if (c?.st === "wait" && now() - (c.waitAt ?? 0) < DETAIL_WAIT_MS) return;
-    if (detailSettled(c, w.file, s.version)) {
+    if (detailSettled(c, w, s.version)) {
       const seen = c.view ? c : { ...c, view: callView(c, w.shell) };
       if (seen !== c) { this.calls.set(w.key, seen); cx.notify(); }
       if (this.dheld) { this.dheld = null; cx.notify(); }
@@ -6373,7 +6392,8 @@ export default class Threads extends View {
     this.dheld = null;
     // --tail only for an entry whose whole input is known, or for a running call's first read: a
     // call the Chat read before the file's last part has none, and a tail read would never find it.
-    this.detailRead(cx, w, s.version, c && wholeKnown(c, w.file) ? true : w.tail && c?.whole === undefined);
+    // Nor for one selected after its read failed: its session may have grown past it since.
+    this.detailRead(cx, w, s.version, c && wholeKnown(c, w.file) && !(c.failAt < w.at) ? true : w.tail && c?.whole === undefined);
   }
   // One run of calls.sh --detail for the wanted call. Its answer is one assignment to the entry,
   // kept only if no later request took the entry since (tok), or only a detail read asked for as
@@ -6416,6 +6436,7 @@ export default class Threads extends View {
       if (c.whole != null || NO_WHOLE.has(harnessOfFile(w.file))) c.miss = false;
       else if (tail) c.miss = was.miss ?? "due";
       else c.miss = ok ? false : ver;
+      c.failAt = ok ? undefined : now();
       c.view = callView(c, w.shell);
       delete c.detail;
       if (got) delete c.first;
@@ -6515,7 +6536,11 @@ export default class Threads extends View {
 
   // A call row's click: its output box opens or closes (level 3).
   toggleCall(c) {
-    if (this.callOpen.has(c)) { this.callOpen.delete(c); this.callAll.delete(c); } else this.callOpen.add(c);
+    if (this.callOpen.has(c)) { this.callOpen.delete(c); this.callAll.delete(c); } else this.openCall(c);
+  }
+  openCall(c) {
+    if (!this.callOpen.has(c)) this.askFailed(c);
+    this.callOpen.add(c);
   }
   // The open groups' calls that can show output, by "<turn>:<step>:<call>".
   openCalls(k, turn) {
@@ -6541,7 +6566,7 @@ export default class Threads extends View {
     if (!this.lineIsOpen(k, live)) { this.toggleLine(k, live); cx.notify(); return true; }
     const groups = (turn.steps ?? []).map((st, i) => (st.k === "group" ? i : null)).filter((i) => i != null);
     if (groups.some((i) => !this.groupShown(k, i, turn, live))) { for (const i of groups) this.setGroup(`${k}:${i}`, true); cx.notify(); return true; }
-    for (const c of this.openCalls(k, turn)) this.callOpen.add(c);
+    for (const c of this.openCalls(k, turn)) this.openCall(c);
     cx.notify();
     return true;
   }
