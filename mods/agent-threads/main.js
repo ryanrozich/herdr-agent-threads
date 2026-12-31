@@ -8509,6 +8509,7 @@ export default class Threads extends View {
   trackOff(slots, range) {
     const ask = this.scrollAsk;
     this.scrollAsk = null;
+    if (this.landLate?.done) this.landLate = null;
     const pos = scrollPos(this.scroll);
     this.listPos = pos;
     // With the read, the height is Herdr's too (view): the list is laid out at a new height, its
@@ -11256,7 +11257,7 @@ export default class Threads extends View {
     let out;
     try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; this.probing = null; throw e; }
     this.renderOpen = false;
-    if (this.landLate?.done) this.landLate = null;
+    if (this.landLate?.done && !this.scrollAsk) this.landLate = null;
     if (this.cutWait && now() - this.cutCalm >= CUT_MS) {
       this.cutCalm = now();
       this.cutWait = this.cutWait > CUT_FIRST_MS ? this.cutWait / 2 : 0;
@@ -13027,7 +13028,7 @@ export default class Threads extends View {
       }
     }
     // A landing left to this draw (landLate), unless the reader has wheeled or a newer scroll
-    // has come since. It is let go once a draw ends (renderIn): one Herdr stops lands it again.
+    // has come since. It is let go once a layout has it (trackOff): a draw before that lands it again.
     const late = this.landLate;
     if (late && (this.wheelN ?? 0) === late.wheels && this.landN === late.landN && !this.scrollTo && !this.toBottom) {
       this.landLateDraw(slots, late, cx);

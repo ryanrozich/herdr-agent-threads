@@ -109,6 +109,23 @@ test("rows above that change before the new list is laid out move nothing on scr
   expect([...onScreen(c.sim.last())]).toEqual(place);
 }, 60000);
 
+// The landing cuts a row short for one layout. Another draw before that layout has it takes the cut back.
+for (const grow of [0, -20]) for (const wheel of [0, -50]) test(`a second draw before the new list is laid out keeps the place: rows above ${grow} px, wheel ${wheel}`, async () => {
+  const c = await chat();
+  const { v, cx, sim } = c;
+  const [key, y] = [...readAt(c, tall(c), 300)][0];
+  Object.assign(v, { drawingRow: { key: v.topKey, lite: false }, listOpen: true });
+  v.baseSizes[1] += grow;
+  v.fitKey = null;
+  const window = H.listWindow;
+  H.listWindow = () => null;
+  v.render(cx);
+  H.listWindow = window;
+  if (wheel) sim.wheel(wheel);
+  c.frames(8);
+  expect([onScreen(sim.last()).get(key), v.landLate ?? null]).toEqual([y + wheel, null]);
+}, 60000);
+
 test("a trim, or a new turn, moves nothing for a reader deep in an open reply, whose parts are in every layout", async () => {
   const c = await chat();
   c.v.buildMax = () => 0; // a turn of the build in each draw
