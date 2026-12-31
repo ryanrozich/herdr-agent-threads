@@ -188,8 +188,8 @@ export class AgentViewMethods {
       let took = 0;
       try {
         const { ask: put } = this.agentsIo(s);
-        // Only the server's own time counts for when to ask again, not the lookup of the age.
-        const ask = async (f) => { const from = Date.now(); const got = await put(f); took += Date.now() - from; return got; };
+        // Only the server's own time counts for when to ask again, also of one that fails, not the lookup of the age.
+        const ask = async (f) => { const from = Date.now(); try { return await put(f); } finally { took += Date.now() - from; } };
         // Made anew for each question: it grows while one is on its way.
         const old = async (look) => { const age = await this.agentsAge(s, a, look); return age == null ? {} : { age }; };
         const first = await old(false);

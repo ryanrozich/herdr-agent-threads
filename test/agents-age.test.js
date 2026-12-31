@@ -333,6 +333,12 @@ test("a slow lookup of the age puts off no question, and the count keeps up with
     v.agentsTick(cx);
     expect(v.agv.busy).toBeGreaterThan(0);
     expect(await waitFor(() => !v.agv.busy)).toBe(true);
+    // One that fails after a long time is not asked again at once.
+    on.reply = () => { more += 12000; throw Object.assign(new Error("no"), { code: "failed" }); };
+    v.agv.at = 0;
+    v.agentsTick(cx);
+    expect(await waitFor(() => v.agv.err && !v.agv.busy)).toBe(true);
+    expect(v.agv.took).toBeGreaterThanOrEqual(12000);
   } finally { Date.now = real; v.agentsSet(null); }
 });
 
