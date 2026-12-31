@@ -879,6 +879,35 @@ export function dropRead(e, gen = null) {
   if (gen == null) w.queue = w.queue.filter((x) => x.e !== e);
 }
 
+// The calls of reads out on one machine (on: null for this computer): FAR_READS at once, since
+// Herdr's core there runs 16 programs at once for all who ask and refuses the next one, and each
+// follow is one of them all the time. takeCall gives a call its place, or null when there is none,
+// and dropCall gives it back once the call has ended: a read can go on before that, with the page a
+// follow brought. A place whose pane left, or that is older than any call, is free (Herdr stops
+// work with no finally). The panes that wait stand in one line for each machine, as for the read turn
+// (takeRead), so one that reads page after page does not go before the others each time.
+export const FAR_READS = 4;
+export function takeCall(on, e, now = Date.now()) {
+  const w = windowState();
+  const c = { on: on ?? "", e, at: now };
+  if (!w.panes.has(e)) return c;
+  w.calls = (w.calls ?? []).filter((x) => w.panes.has(x.e) && now - x.at <= REOPEN_STALL);
+  const line = (w.callQueue ??= []);
+  const mine = line.find((x) => x.e === e && x.on === c.on);
+  if (mine) mine.at = now;
+  else line.push({ ...c });
+  w.callQueue = line.filter((x) => now - x.at <= QUEUE_STALE && w.panes.has(x.e));
+  const next = w.callQueue.findIndex((x) => x.on === c.on);
+  if (w.callQueue[next].e !== e || w.calls.filter((x) => x.on === c.on).length >= FAR_READS) return null;
+  w.callQueue.splice(next, 1);
+  w.calls.push(c);
+  return c;
+}
+export function dropCall(c) {
+  const w = windowState();
+  w.calls = w.calls?.filter((x) => x !== c);
+}
+
 // ---- one copy of a session per window ---------------------------------------------------------
 
 // The panes of a window that show one transcript share one session object: one pane reads it
