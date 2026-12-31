@@ -12,6 +12,7 @@
 import { windowPanes, windowState } from "./budget.js";
 import { REMOTE_FILES } from "./remote.js";
 import { WsLink, BACKOFF } from "./wslink.js";
+import { ownTurn } from "./ownpane.js";
 
 export const LOCAL_NO_MS = 60 * 60 * 1000;
 
@@ -130,12 +131,15 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
     const m = await Promise.resolve().then(mod).catch(() => null);
     return typeof m?.WebSocket?.connect === "function" ? m.WebSocket : null;
   };
+  // info's own steps go on past the link's limit while the window has one: a server that starts slowly is
+  // there for the next link.
+  const step = (ask) => ownTurn(cx, () => w.ws != null, ask);
   const link = new WsLink({
-    info: async () => {
-      if (await ws()) return info();
+    info: () => ownTurn(cx, () => link.state !== "down", async () => {
+      if (await ws()) return info(step);
       setLocalNo("no websocket");
       return null;
-    },
+    }),
     connect: async (url) => (await ws()).connect(url),
     sleep: (ms) => cx.sleep(ms),
     spawn: (fn) => cx.spawn(() => fn()),

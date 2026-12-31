@@ -219,7 +219,9 @@ while :; do
       # a string is escaped, so these patterns only match a line's own type. extract-codex.jq
       # ignores the same lines if one gets through. A call's output line becomes a short "_x"
       # line: its time, its call id, and whether the start or end of the output says it failed
-      # (an exit code other than 0, success false, the failure lines calls.sh reads).
+      # (an exit code other than 0, success false, the failure lines calls.sh reads). A finished
+      # command's line becomes a short "_y" line, whether it failed by its own exit code, and the
+      # call it belongs to goes by that instead (codex-lines.pl, core/ran.js).
       # A subagent's rollout can start with a copy of its parent's history. It is read from its
       # own first line on, which session_meta, the file's first line, names
       # (subagent_history_start_ordinal), unless the caller names one (THREADS_FROM_ORDINAL, the
@@ -237,15 +239,7 @@ while :; do
       fi
       { [ -z "$nick" ] || jqp an -cn --arg t "$nick" '{k: "an", t: $t[0:80]}'
       head -c "$used" "$tmp" \
-        | if [ -z "$threads_perl" ]; then prefilter pre-codex "$reasoning"; else LC_ALL=C perl -ne 'BEGIN { $keep = shift @ARGV; $from = $ENV{THREADS_FROM_ORDINAL}; $from = undef unless defined $from && $from =~ /^\d+$/ }
-            next if defined $from && (!/^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/ || $1 < $from);
-            if (/"type":"(?:function_call_output|custom_tool_call_output)"/) {
-              my ($id) = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/; next unless defined $id;
-              my ($ts) = /^\{"timestamp":"([^"\\]{1,40})"/;
-              my $w = substr($_, 0, 4096) . substr($_, -1024);
-              my $f = $w =~ /\\"exit_code\\":-?[1-9]|"exit_code":-?[1-9]|\\"success\\":false|(?:^|\\n|")(?:Script failed|aborted|Process exited with code [1-9]|Exit code: [1-9])|tool failed/ ? "true" : "false";
-              printf qq({"type":"_x","timestamp":%s,"payload":{"call_id":"%s","f":%s}}\n), defined $ts ? qq("$ts") : "null", $id, $f; next }
-            print unless /"type":"(?:session_meta|world_state|token_usage_record|Reasoning|CommandExecution|FileChange|McpToolCall|DynamicToolCall|Extension|SubAgentActivity|CollabAgentToolCall|ImageView|WebSearch|FunctionCallOutput|ContextCompaction)"/ || (!$keep && /"type":"reasoning"/)' "$reasoning"; fi \
+        | if [ -z "$threads_perl" ]; then prefilter pre-codex "$reasoning"; else LC_ALL=C perl "$here/codex-lines.pl" pre "$reasoning"; fi \
         | lines | jqp extract-codex -c --arg reasoning "$reasoning" -f "$here/extract-codex.jq"; } > "$out"
     else
       # Bookkeeping lines start with {"type":"<name>" and are most of the bytes; drop every

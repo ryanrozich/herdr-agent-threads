@@ -12,6 +12,12 @@ const BUSY = /\d+ execs are running already/i;
 const words = (why) => BUSY.exec(String(why?.message ?? why ?? ""))?.[0] ?? null;
 // Whether why, an error or the words of one, is that refusal.
 export const isBusy = (why) => words(why) != null;
+// What a card or a banner says of it, its title and its text, where why is that refusal. null otherwise.
+// on: the machine's name, null for this computer. How many run at once is the refusal's own number.
+export function busySaid(on, why) {
+  const n = words(why)?.match(/\d+/)[0];
+  return n ? [`${on ?? "This computer"} is busy`, `Herdr runs at most ${n} commands ${on ? "there" : "here"} at once, and all ${n} are taken. Threads keeps trying.`] : null;
+}
 // A read's error where the machine had no room for it: the machine's own words. null otherwise.
 export const busyError = (why) => (isBusy(why) ? new Error(words(why)) : null);
 // A call of at (main.js shOn) failed with e: whether it was refused. Then the machine is not lost, and

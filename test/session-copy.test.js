@@ -392,7 +392,7 @@ test("read through this computer's server, the pane goes on in the copy at the s
   H.recordFiles[join(app, "data/agent-threads/settings.json")] = `${JSON.stringify({ serverLocal: true })}\n`;
   const h = home();
   h.record(PID, 1);
-  const { v } = open(h, { prep: (v) => { v.wsBackoff = [20, 40, 80, 160, 320, 640]; } });
+  const { v, cx } = open(h, { prep: (v) => { v.wsBackoff = [20, 40, 80, 160, 320, 640]; } });
   const subscribes = () => wsLog.filter((e) => e.kind === "write" && e.data.includes('"subscribe"')).length;
   expect(await waitFor(() => settled(v) && v.current().srv === true && subscribes() >= 1)).toBe(true);
   expect(prompts(v)).toEqual([1, 2, 3]);
@@ -401,7 +401,10 @@ test("read through this computer's server, the pane goes on in the copy at the s
   expect(await waitFor(() => v.wsPushing())).toBe(true);
   // Written now, as a real copy is: the server names a transcript new in the folder.
   const c = h.copy(1, 2, 4, new Date());
-  expect(await waitFor(() => settled(v) && v.current().file === c.file && v.current().srv === true && v.current().turns.length === 3)).toBe(true);
+  // The push only sets a mark (lookDue): the pane's own clock looks, within a second.
+  expect(await waitFor(() => v.lookDue || v.current().file === c.file)).toBe(true);
+  const tick = () => { for (const e of cx.everies) if (e.ms === 1000) e.fn(cx); };
+  expect(await waitFor(() => { if (v.lookDue) tick(); return settled(v) && v.current().file === c.file && v.current().srv === true && v.current().turns.length === 3; })).toBe(true);
   expect(v.sessions.length).toBe(1);
   // The turn written to the copy next comes as a push on the copy's own subscription.
   expect(await waitFor(() => v.wsPushing())).toBe(true);
