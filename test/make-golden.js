@@ -7,8 +7,9 @@
 // message that has no reply), "! " a push that followed it, and "= " the start of a WebSocket
 // connection: the requests before the first "= " go to the server as lines (stdio and the Unix
 // socket carry the same), those after it go over the server's WebSocket (server/ws.js), each
-// "= " on a connection of its own. Three values differ by machine and are written as names:
-// $FILE (the transcript's path, in requests and replies), $NODE and $PID (hello's node and pid).
+// "= " on a connection of its own. Four values differ by machine and are written as names:
+// $FILE (the transcript's path, in requests and replies), $NODE and $PID (hello's node and pid),
+// and $NOW (the server's clock in the reply of agents).
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,6 +121,11 @@ export const STEPS = [
   ["locate: the session file a Pi command line names, not there yet: pending, with its id and folder", req("locate-1", "locate", { harness: "pi", folders: ["/home/dev/shop"], argv: ["pi", "--session", "/home/dev/shop/2026-11-01T09-00-00-000Z_00000000-0000-7000-8000-000000000001.jsonl"] })],
   ["locate for no process and no folder: none, with what was looked at", req("locate-2", "locate", { harness: null, pid: null, folders: [] })],
   ["locate with a folder that is no absolute path: bad_request", req("locate-3", "locate", { harness: "claude", folders: ["shop"] })],
+  ["agents: the session's subagents and teammates, and its workflow runs", req("agents-1", "agents", addr)],
+  ["agents of a workflow run the session does not have: none", req("agents-2", "agents", { ...addr, run: "wf_none" })],
+  ["turns with agent: that agent's own session, its prompt from who started it", req("agents-4", "turns", { ...addr, agent: "a0000000000000001" })],
+  ["turns with an agent that is not there: read_failed", req("agents-5", "turns", { ...addr, agent: "gone" })],
+  ["agents of a session of an agent that keeps none beside it: bad_request", req("agents-3", "agents", { ...addr, harness: "pi" })],
   ["a line that is not JSON: bad_json, with a null id", "{not json"],
   ["a request with no id: bad_request, with a null id", j({ v: 1, op: "hello" })],
   ["a version the server does not speak: bad_version", j({ id: "v-1", v: 9, op: "hello" })],
@@ -164,7 +170,8 @@ export const toWireLine = (line, file = TRANSCRIPT) => line.split("$FILE").join(
 export function toGoldenLine(line, file = TRANSCRIPT) {
   return line.split(esc(file)).join("$FILE")
     .replace(`"node":${j(process.versions.node)}`, '"node":"$NODE"')
-    .replace(`"pid":${process.pid},`, '"pid":"$PID",');
+    .replace(`"pid":${process.pid},`, '"pid":"$PID",')
+    .replace(/"now":\d+,/, '"now":"$NOW",');
 }
 
 // A WebSocket client (Bun's) on the port: next(ms) is its next message as text, or null when
