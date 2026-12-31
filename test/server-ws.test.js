@@ -29,8 +29,15 @@ const until = async (f, ms = 3000) => {
   return Boolean(f());
 };
 
-// A daemon in a home of its own, and what its WebSocket file holds once written (null when it
-// is not written within 3 s).
+// What the daemon's WebSocket file holds, or null when it is not written within 3 s. The file is
+// there a moment before its text is, so it is read until it holds the whole.
+async function wsInfoOf(file) {
+  let info = null;
+  await until(() => { try { info = JSON.parse(readFileSync(file, "utf8")); } catch { info = null; } return info; });
+  return info;
+}
+
+// A daemon in a home of its own, and what its WebSocket file holds once written.
 async function daemon() {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "threads-ws-")));
   homes.push(home);
@@ -38,10 +45,7 @@ async function daemon() {
   startDaemon(env);
   const p = await daemonPaths(home);
   const file = `${p.lock}/ws.json`;
-  await until(() => existsSync(file));
-  let info = null;
-  try { info = JSON.parse(readFileSync(file, "utf8")); } catch { info = null; }
-  return { home, env, p, file, info };
+  return { home, env, p, file, info: await wsInfoOf(file) };
 }
 
 // A plain WebSocket client (Bun's) that keeps every message it gets, parsed.
@@ -170,8 +174,8 @@ test("the daemon still idles out once its last WebSocket subscription ends, when
   startDaemon(env);
   const p = await daemonPaths(home);
   const wsFile = `${p.lock}/ws.json`;
-  expect(await until(() => existsSync(wsFile))).toBe(true);
-  const info = JSON.parse(readFileSync(wsFile, "utf8"));
+  const info = await wsInfoOf(wsFile);
+  expect(info).not.toBe(null);
   const c = await wsOpen(info.port);
   expect((await ask(c, { id: 1, v: 1, op: "hello", token: info.token }))?.ok?.v).toBe(1);
   const sub = await ask(c, { id: 2, v: 1, op: "subscribe", file: transcript(), harness: "claude", cursor: null, credits: 4 });
