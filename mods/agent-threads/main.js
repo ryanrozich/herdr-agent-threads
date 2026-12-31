@@ -11409,7 +11409,7 @@ export default class Threads extends View {
     const main = this.pinnedPane ? this.mainPane() : this.me();
     if (!main) return false;
     if (this.stacked()) { this.say("w sets widths of panes side by side: these are one under the other", "fold-horizontal", cx); return true; }
-    if (later(this, "fitToReading")) return true;
+    if (later(this, "fitToReading", cx)) return true;
     const px = this.readingPx();
     if (fitAlone(this, main.pane, px, cx)) return true;
     // w sets the Chat's px: the row on weights goes to px for the Trajectory's life.
@@ -15803,7 +15803,7 @@ export default class Threads extends View {
     // measured there.
     const aside = this.dockAsk === "right" && !this.stacked();
     if (!me || (this.pw() < TRAJ_SPLIT_MIN && !aside)) { this.enterTraj(); return true; }
-    if (this.splitAsk) { later(this, "openTraj"); return true; }
+    if (later(this, "openTraj", cx) || this.splitAsk) return true;
     // The kept width, or TRAJ_COL, held to what the Chat can give (its 240 px floor). The
     // Chat at that px first, and both stay at px while the Trajectory is open (pinPx). An open
     // Pinned column goes back to px too: the Trajectory's room probe needs both at px.

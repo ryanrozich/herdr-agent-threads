@@ -27,6 +27,7 @@ async function chat(w = 1498) {
   const t = { v, cx, tick: (ms) => { now += ms; } };
   t.come = (id) => state.panes.push({ pane: id, tab: "A", terminal: null, mod: "agent-threads" });
   t.gone = (id) => { state.panes = state.panes.filter((p) => p.pane !== id); };
+  t.runs = (ms) => { for (let i = 0; i < ms; i += 50) { t.tick(50); cx.flush(50, 1); } };
   // The new pane's width once it holds still, with polls on the way.
   t.settle = (id, width) => { if (width != null) measured(id, width); for (let i = 0; i < 40 && v.splitAsk; i++) { v.settleSplit(cx); t.tick(50); } cx.flush?.(0); };
   return t;
@@ -246,6 +247,7 @@ test("a column a pin opened gives the keyboard back at once", async () => {
 test("both side panes in such a row: closed one after the other, neither close sends the Chat a size", async () => {
   const { v, cx, gone, tick, come, settle } = await column(0);
   measured("p2", 1057);
+  measured("p3", 438);
   v.width = v.paneW = 1057;
   v.openTraj(cx);
   come("p4");
@@ -278,15 +280,18 @@ const waiting = async () => {
   t.v.openPinned(t.cx);
   t.come("p3");
   t.v.settleSplit(t.cx);
-  t.runs = (ms) => { for (let i = 0; i < ms; i += 50) { t.tick(50); t.cx.flush(50, 1); } };
   return t;
 };
 
 test("y or w pressed while the column waits is done once both panes report the widths they were sent", async () => {
   for (const [name, says] of [["openTraj", ["split", "p2"]], ["fitToReading", ["resize", "p3", 597]]]) {
     const { v, cx, settle, runs } = await waiting();
+    let drawn = 0;
+    cx.notify = () => { drawn++; };
     v[name](cx);
     v[name](cx);
+    runs(200);
+    expect(drawn).toBe(0);
     settle("p3", 0);
     H.log = [];
     runs(500);
@@ -297,8 +302,7 @@ test("y or w pressed while the column waits is done once both panes report the w
     for (const w of [1300, 1200, 1100]) { measured("p2", w); runs(50); }
     expect(sent()).toEqual([]);
     measured("p2", 1057);
-    let drawn = 0;
-    cx.notify = () => { drawn++; };
+    expect(drawn).toBe(0);
     runs(150);
     expect(sent()[0]).toEqual(says);
     expect(sent().filter((x) => x[0] === says[0] && x[1] === says[1]).length).toBe(1);
@@ -393,10 +397,57 @@ test("with the column closed before its width came, y still opens the Inspector,
   }
 });
 
-test("w pressed before the split has made its pane acts at once", async () => {
-  const { v, cx } = await chat();
+test("w pressed before the split has made its pane is not undone when the column is sized", async () => {
+  const { v, cx, come, settle, runs } = await chat();
   v.openPinned(cx);
   H.log = [];
   v.fitToReading(cx);
-  expect(sent()[0]).toEqual(["resize", "p2", v.readingPx()]);
+  expect(sent()).toEqual([]);
+  come("p3");
+  settle("p3", 300);
+  measured("p3", 438);
+  runs(300);
+  expect(sent().filter((x) => x[1] === "p2").at(-1)).toEqual(["resize", "p2", v.readingPx()]);
+});
+
+test("w kept for a split that never comes is done when the ask runs out", async () => {
+  const { v, cx, runs } = await chat();
+  v.openPinned(cx);
+  v.fitToReading(cx);
+  H.log = [];
+  for (let i = 0; i < 6; i++) { runs(1000); v.splitBusy(cx); }
+  expect(sent()).toContainEqual(["resize", "p2", v.readingPx()]);
+});
+
+test("a key pressed just after the column is sized waits for the widths too, and one pressed later does not", async () => {
+  const { v, cx, runs } = await column(0);
+  H.log = [];
+  v.openTraj(cx);
+  runs(100);
+  expect(sent()).toEqual([]);
+  measured("p2", 1057);
+  measured("p3", 438);
+  runs(150);
+  expect(sent()[0]).toEqual(["split", "p2"]);
+  const u = await column(0);
+  measured("p2", 1057);
+  measured("p3", 438);
+  H.log = [];
+  u.v.openTraj(u.cx);
+  expect(sent()[0]).toEqual(["split", "p2"]);
+});
+
+test("a key pressed for a second column is not dropped with the first, closed one", async () => {
+  const { v, cx, come, gone, settle, runs } = await waiting();
+  v.fitToReading(cx);
+  gone("p3");
+  v.settleSplit(cx);
+  v.openPinned(cx);
+  v.fitToReading(cx);
+  come("p5");
+  settle("p5", 300);
+  measured("p5", 438);
+  H.log = [];
+  runs(300);
+  expect(sent()).toContainEqual(["resize", "p2", v.readingPx()]);
 });
