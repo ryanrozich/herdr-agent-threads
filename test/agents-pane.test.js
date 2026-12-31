@@ -21,7 +21,7 @@ test("the Chat has the count of its agents, a click lists them in a narrow pane,
   const S = session();
   const p = await open(S.file);
   const { v, cx } = p;
-  expect(words(frame(v, cx))).toContain("3 agents");
+  expect(words(frame(v, cx))).toContain("1 agent working");
   click(p, "th-agents-count");
   let c = frame(v, cx);
   expect([has(c, "th-agents-list"), has(c, "threads-listbox"), has(c, "th-traj-heading")]).toEqual([true, false, false]);
