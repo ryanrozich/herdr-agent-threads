@@ -15,11 +15,11 @@ export function addrOf(file) {
 }
 
 // The path of the agent's transcript, for one the op agents lists; null when the names are none.
-export function agentFile(file, agent, run = null) {
+export function agentFile(file, agent, flow = null) {
   if (!/\.jsonl$/.test(file ?? "")) return null;
-  const path = `${file.slice(0, -6)}/subagents/${run ? `workflows/${run}/` : ""}agent-${agent}.jsonl`;
+  const path = `${file.slice(0, -6)}/subagents/${flow ? `workflows/${flow}/` : ""}agent-${agent}.jsonl`;
   const back = addrOf(path);
-  return back.file === file && back.agent === agent && (back.run ?? null) === (run ?? null) ? path : null;
+  return back.file === file && back.agent === agent && (back.run ?? null) === (flow ?? null) ? path : null;
 }
 
 // What core/extract.sh is asked besides, where the pane reads the file itself: an agent's lines are

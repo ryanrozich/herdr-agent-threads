@@ -3110,7 +3110,7 @@ export default class Threads extends View {
   // trajPaneOpen, either dock.
   trajBottomId() { const e = shared(TRAJ_MAP_KEY)?.[this.terminal]; return e?.dock === "bottom" ? e.pane : null; }
   trajRightOpen() { return this.trajBottomId() ? null : this.trajPaneOpen(); }
-  status() { return this.pane()?.status ?? this.term()?.status ?? null; }
+  termStatus() { return this.pane()?.status ?? this.term()?.status ?? null; }
 
   resolve(cx) {
     // A pane on another machine's terminal that is no longer in the window (it left, or the

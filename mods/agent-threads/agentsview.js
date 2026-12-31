@@ -7,7 +7,7 @@
 // by the pane's own code: it is a transcript like the pane's, named by its path (agentaddr.js).
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { run as command, setShared, shared, theme } from "herdr";
+import { run, setShared, shared, theme } from "herdr";
 import { addrOf, agentFile, listOk, readOk } from "./agentaddr.js";
 import { agentCount, agentGroups, agentPanel, agentStands } from "./agentlist.js";
 import { harnessOfFile } from "./harness.js";
@@ -51,17 +51,9 @@ const IN_LIST = new Set(["trajectory", "focus", "terminal", "narrower", "wider"]
 // Where an agent or the list changes what a method of the pane does, the method is wrapped here:
 // main.js has no room for it (test/lint-size.sh).
 export function agentHooks(P) {
-  const { frame, floatTop, status, action, ledgerAction } = P;
+  const { frame, floatTop, action, ledgerAction } = P;
   P.frame = function (cx, light) { return this.agentsFrame(cx) ?? frame.call(this, cx, light); };
   P.floatTop = function (t, focused) { return this.agentIn ? this.agentTop(t) : floatTop.call(this, t, focused); };
-  // The status Herdr gives the pane's agent. For one agent of the session it is as the list has it:
-  // what Herdr says is of the session, which works on after an agent ended, and waits for a person
-  // while one goes on. A quote goes to the terminal, and asks after the terminal's (termStatus).
-  P.termStatus = status;
-  P.status = function () {
-    const o = this.agentIn;
-    return !o ? status.call(this) : o.stands === "working" ? "working" : null;
-  };
   P.action = function (name, cx) {
     if (!this.agentIn || !NOT_IN_AGENT.test(name)) return action.call(this, name, cx);
     this.say("Pins and the Inspector are for the session itself", "info", cx);
@@ -93,6 +85,13 @@ export class AgentViewMethods {
   // Whether this pane shows the list, or one agent.
   agentsHere() { return Boolean((this.traj || this.agentIn) && this.agentsWant()); }
 
+  // The status Herdr gives the pane's agent (termStatus). For one agent of the session it is as the
+  // list has it: what Herdr says is of the session, which works on after an agent ended, and waits
+  // for a person while one goes on. A quote goes to the terminal, and asks after the terminal's.
+  status() {
+    const o = this.agentIn;
+    return !o ? this.termStatus() : o.stands === "working" ? "working" : null;
+  }
   // Whether a session named by its path is live (pinnedResult).
   agentLive() { return (this.agentIn?.stands ?? "working") === "working"; }
 
@@ -122,15 +121,15 @@ export class AgentViewMethods {
   agentsRead(cx, s, a, version) {
     const began = Date.now();
     a.busy = began;
-    const run = a.run;
+    const flow = a.run;
     const mine = () => !this.forgotten && this.agv === a && a.busy === began;
     cx.spawn(async (cx) => {
       try {
         const { ask } = this.agentsIo(s);
         const all = await ask({});
-        const one = run && mine() ? await ask({ run }) : null;
+        const one = flow && mine() ? await ask({ run: flow }) : null;
         if (!mine()) return;
-        Object.assign(a, { all, got: Date.now(), one: one && { run, reply: one }, err: null });
+        Object.assign(a, { all, got: Date.now(), one: one && { run: flow, reply: one }, err: null });
       } catch { if (mine()) a.err = "The agents could not be read"; }
       if (!mine()) return;
       Object.assign(a, { busy: 0, at: Date.now(), took: Date.now() - began, version });
@@ -178,7 +177,7 @@ export class AgentViewMethods {
     if (was && (open || this.traj)) {
       this.agentsSet(null);
       if (!open) this.leaveTraj();
-      else if (was.own) command("pane.close", { pane: open.pane });
+      else if (was.own) run("pane.close", { pane: open.pane });
     } else {
       // The Inspector's own way to open (its place and width); where it is open already, it only
       // gives its place.
@@ -201,9 +200,9 @@ export class AgentViewMethods {
     this.react(cx);
     const t = theme();
     const a = this.agv;
-    const run = a?.run ? a.all?.runs.find((r) => r.run === a.run) : null;
+    const flow = a?.run ? a.all?.runs.find((r) => r.run === a.run) : null;
     const reply = a?.run ? (a.one?.run === a.run ? a.one.reply : null) : a?.all;
-    const sum = this.agentsSum(reply, this.agentsWork() && (!a?.run || run?.state === "open"), a?.more);
+    const sum = this.agentsSum(reply, this.agentsWork() && (!a?.run || flow?.state === "open"), a?.more);
     const note = reply ? null : a?.err ?? (a || this.agentsAsk(this.agentsOf()) ? null : "The agents are read by the session server, which does not answer");
     const out = (cx) => this.agentsOut(cx);
     return v_flex().id("threads-root").track_focus(this.h).on_key_down((e, cx) => { if (e?.key === "escape") { cx.stop_propagation?.(); out(cx); } })
@@ -216,7 +215,7 @@ export class AgentViewMethods {
       })
       .size_full().min_h(0).relative().bg(t.background).text_color(t.foreground).text_size(13)
       .child(agentPanel(t, sum, {
-        title: run ? run.name ?? "Workflow" : "Agents", narrow: !this.trajPane, back: a?.run ? "Back to the list" : null, note, picked: a?.picked ?? null,
+        title: flow ? flow.name ?? "Workflow" : "Agents", narrow: !this.trajPane, back: a?.run ? "Back to the list" : null, note, picked: a?.picked ?? null,
         ...(a?.run ? { empty: "No agents in this run" } : {}),
         act: {
           open: (x, cx) => (x.run ? this.agentsRun(x.run, cx) : this.agentOpen(x.agent, cx)),
@@ -234,8 +233,8 @@ export class AgentViewMethods {
     return true;
   }
   // A run's own agents in place of the list, or (null) back.
-  agentsRun(run, cx) {
-    Object.assign(this.agv, { run, more: {}, at: 0, took: 0, busy: 0 });
+  agentsRun(flow, cx) {
+    Object.assign(this.agv, { run: flow, more: {}, at: 0, took: 0, busy: 0 });
     this.agentsTick(cx);
     cx.notify();
   }
@@ -243,10 +242,10 @@ export class AgentViewMethods {
   // One agent's session in this pane, and back to the list.
   agentOpen(agent, cx) {
     const s = this.agentsOf();
-    const run = this.agv?.run ?? null;
-    const path = agentFile(s?.file, agent, run);
+    const flow = this.agv?.run ?? null;
+    const path = agentFile(s?.file, agent, flow);
     if (!path || !readOk(this.agentsIo(s).caps)) { this.say("This session server cannot read an agent yet", "info", cx); return; }
-    this.agentIn = { agent, run, of: { file: s.file, on: s.on ?? null }, name: "", stands: null, works: this.agentsWork(), program: this.pane()?.program?.key, was: Object.fromEntries(KEPT.map((k) => [k, this[k]])) };
+    this.agentIn = { agent, run: flow, of: { file: s.file, on: s.on ?? null }, name: "", stands: null, works: this.agentsWork(), program: this.pane()?.program?.key, was: Object.fromEntries(KEPT.map((k) => [k, this[k]])) };
     // Held through the visit, with the reader's place in it: pick lets go of what is listed.
     this.sessions = [];
     this.open = new Set();
