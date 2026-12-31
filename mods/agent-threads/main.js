@@ -5225,6 +5225,9 @@ export default class Threads extends View {
         f.rows.length = f.row;
         f.railRows.length = f.rail;
         if (job.sizes.length > f.row) job.sizes.length = f.row;
+        // Rows that waited to be sized and are made again (jobGoesOn) can differ from the last
+        // build's, which they were counted as so far: a tool's late result among them.
+        job.same = Math.min(job.same, f.row);
       } else if (f) {
         // buildRows takes the kept rows as they are now, and a text can have come into one since
         // the build began (textInView).
