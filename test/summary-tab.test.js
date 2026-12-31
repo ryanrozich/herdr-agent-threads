@@ -185,6 +185,29 @@ test("a failed call's result and output are marked, and a subagent's part says i
   expect([steps({ state: "completed", tokens: null }), steps({ state: null })]).toEqual(["Subagent completed", "Open the tab to read what the subagent did"]);
 });
 
+test("a background subagent whose end was not recorded has a Result that agrees with the output under it, on Summary and on Timing", async () => {
+  const { v, cx } = await scripted([
+    { k: "p", o: "human", t: "Look into it", ts: at(0) },
+    { k: "u", n: "Agent", id: "toolu_0", in: "count the shelf", ts: at(2) }, { k: "x", id: "toolu_0", ts: at(3), f: false }, { k: "r", id: "toolu_0", a: "run_0", st: "async_launched" },
+    { k: "t", t: "It runs now." }, { k: "d", ms: 9000, ts: at(9) },
+  ]);
+  Object.assign(v, { debug: false, width: 960, paneW: 960, rootH: 720, tlistH: 526 });
+  v.enterTraj();
+  Object.assign(v, { tdetail: true, dtab: "summary" });
+  const r = v.ledgerRows().find((x) => x.tool);
+  expect([r.lk, r.noResult, r.sub.bg]).toEqual(["subagent", true, true]);
+  v.tsel = r.key;
+  frame(v, cx);
+  const words = (tab) => { v.dtab = tab; return frameTree(v, cx)("th-traj-detail-scroll"); };
+  const result = (tab) => { const w = words(tab); return w[w.indexOf("Result") + 1]; };
+  // With no output read, there is none to disagree with.
+  v.calls.set(v.dwant.key, read({ out: null }));
+  expect(result("summary")).toBe("No result");
+  v.calls.set(v.dwant.key, read({ out: "The agent was started in the background.", lines: 1 }));
+  expect(words("summary")).toContain("The agent was started in the background.");
+  expect([result("summary"), result("timing")]).toEqual(["not recorded", "not recorded"]);
+});
+
 test("a wider detail shows more of a long line, and a failed output is drawn with the bar in the failed colour", async () => {
   const entry = read({ out: "x".repeat(20000), lines: 1, err: true });
   const text = async (width) => (await pane(1, { width, entry, failed: true })).body().find((x) => x.startsWith("xxx")).length;

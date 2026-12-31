@@ -28,18 +28,20 @@
 #   e  synthetic or API error message   {t}
 #   s  the model finished replying      {ts}: a final reply block, a synthetic or API error,
 #                                       or a stop_hook_summary line
-#   d  end of a model turn              {ms, ts}: Claude Code does not write this line for
+#   d  end of a model turn              {ms, ts, c: 1}: ms can be far too long (c, turns.js
+#                                       turnTime). Claude Code does not write this line for
 #                                       every turn, so "s" is what closes a row
 #   c  compaction                       {ts}
 #   title  /rename title                {t}
 #   an     the agent's name             {t}: an agent-name line, which Claude Code writes
 #                                       again through the session
-#   r  a subagent's launch result       {id: tool call id, a: agent id, m: model, st: status}
+#   r  a subagent's launch result       {id: tool call id, a: agent id, m: model, st: status,
+#                                       ms, tok: a foreground run's own time and tokens}
 #                                       (async_launched, or a status when it ran in the
 #                                       foreground); a teammate's start is left out
 #   n  a task notification              {a: task id (a subagent's agent id), st: status, ms,
-#                                       tok}, from a user line (which is also a "p") or a
-#                                       queued one
+#                                       tok, c: the call whose run ended, or null}, from a user
+#                                       line (which is also a "p") or a queued one
 #   h  the model's reasoning, only with --arg reasoning 1 (extract.sh's "reasoning" argument,
 #      for the ATIF export and the Inspector's Thinking tab): {t} its text, or {w: 1} for a block with none (a signature
 #      only, or redacted), whose content is never read
@@ -73,7 +75,8 @@ def launch($l; $c):
   ($l.toolUseResult) as $r
   | if ($r | type) == "object" and ($r.agentId | type) == "string" and ($r.status | type) == "string" and $r.status != "teammate_spawned"
     then ([ $c[]? | select(type == "object" and .type == "tool_result") | .tool_use_id ] | first // null) as $id
-      | if ($id | type) == "string" then {k: "r", id: $id, a: ($r.agentId | .[0:80]), m: ($r.resolvedModel // null), st: ($r.status | .[0:40])} else empty end
+      | if ($id | type) == "string" then {k: "r", id: $id, a: ($r.agentId | .[0:80]), m: ($r.resolvedModel // null), st: ($r.status | .[0:40])}
+           + (if ($r.totalDurationMs | type) == "number" then {ms: $r.totalDurationMs} else {} end) + (if ($r.totalTokens | type) == "number" then {tok: $r.totalTokens} else {} end) else empty end
     else empty end;
 
 # A call's input in up to 120 characters on one line: the field that says what it does.
@@ -138,11 +141,14 @@ def short_results:
   | {k: "x", id: ., ts: $ts, f: (if ($ids | length) == 1 then $err elif $err then null else false end)}
   + (if $o != null and ($ids | length) == 1 then {o: $o} else {} end);
 
-# A task notification's task id, status, and the usage block's time and tokens.
+# A task notification's task id, status, the usage block's time and tokens, and the call whose
+# run ended (c): null where the notification names none. The result is the subagent's own words,
+# which may quote such a tag.
 def notice($t):
   tag($t; "task-id") as $a | tag($t; "status") as $st
   | if $a != "" and $st != "" then
-      {k: "n", a: ($a | .[0:80]), st: ($st | .[0:40]), ms: (tag($t; "duration_ms") | tonumber? // null), tok: (tag($t; "subagent_tokens") | tonumber? // null)}
+      {k: "n", a: ($a | .[0:80]), st: ($st | .[0:40]), ms: (tag($t; "duration_ms") | tonumber? // null), tok: (tag($t; "subagent_tokens") | tonumber? // null),
+       c: (tag($t | split("<result>") | .[0] // ""; "tool-use-id") | if . == "" then null else . end)}
     else empty end;
 
 def user_event:
@@ -163,6 +169,10 @@ def user_event:
     # record's uuid, in the ATIF export only).
     elif $l.isMeta == true and ($ENV.THREADS_SKILL // "") != "" and $l.uuid == $ENV.THREADS_SKILL then
       {k: "p", o: "human", ts: $l.timestamp, t: ($c | text_of | cap)}
+    # In a subagent's own transcript (THREADS_SIDECHAIN=1), so is what its caller sends it while it
+    # works: marked meta, with an origin of its own (Claude Code 2.1.333 on).
+    elif $l.isMeta == true and ($l.origin.kind? // null) == "coordinator" and ($ENV.THREADS_SIDECHAIN // "") == "1" then
+      {k: "p", o: "peer", ts: $l.timestamp, t: ($c | text_of | cap)}
     elif $l.isMeta == true and ($l.origin.kind? // null) != "peer" then
       (if ($l.parentUuid | type) == "string" then {k: "b", pu: $l.parentUuid} + (if $l.turnOrigin == "scheduled" then {o: "scheduled"} else {} end) else empty end),
       (if $l.turnOrigin == "scheduled" then {k: "w", o: "scheduled", ts: $l.timestamp} else empty end)
@@ -255,7 +265,7 @@ def event:
   elif .type == "_x" then short_results
   elif .type == "user" then user_event
   elif .type == "assistant" then assistant_event
-  elif .type == "system" and .subtype == "turn_duration" then {k: "d", ms: .durationMs, ts: .timestamp}
+  elif .type == "system" and .subtype == "turn_duration" then {k: "d", ms: .durationMs, ts: .timestamp, c: 1}
   elif .type == "system" and .subtype == "stop_hook_summary" then {k: "s", ts: .timestamp}
   elif .type == "attachment" then (if .attachment.type? == "queued_command" then queued_event else empty end)
   elif .type == "system" and .subtype == "compact_boundary" then {k: "c", ts: .timestamp}

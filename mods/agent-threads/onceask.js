@@ -4,11 +4,12 @@
 // Herdr ends a pane's work without a word when the pane closes, or when that work ran too long without
 // a break: what it waited for never settles, and no catch or finally of it runs. The panes that waited
 // for the same answer then stood at "Finding…" for good, and so did every pane opened within the next
-// ten minutes. So a question is known by who asks it (owner, the pane's entry in the window's registry)
-// and by when it is late (due, moved on by each of its steps: askStep). One whose pane has gone, or
-// that is late, is lost: the next to ask asks again, and the panes that wait get its lost answer from
-// the 1 s timer of any pane (sweepAsks). Never from the closing pane itself: what is asked of Herdr
-// while a pane closes counts as that pane's, and ends with it (localsrv.js leaveLink).
+// ten minutes. So a question is known by who asks it (owner, the pane's entry in the window's registry),
+// by the evaluation of the mod it is asked in (load), and by when it is late (due, moved on by each of its
+// steps: askStep). One whose pane has gone, that another evaluation asked, or that is late, is lost: the
+// next to ask asks again, and the panes that wait get its lost answer from the 1 s timer of any pane
+// (sweepAsks). Never from the closing pane itself: what is asked of Herdr while a pane closes counts as
+// that pane's, and ends with it (localsrv.js leaveLink).
 import { windowState } from "./budget.js";
 
 // by: the question under way for each key. out: every one still waited for, those a newer one stands
@@ -18,7 +19,12 @@ const asks = () => (windowState().asks ??= { by: new Map(), out: new Set() });
 const ASK_ROOM_MS = 15000;
 export const ASK_MS = 30000 + ASK_ROOM_MS;
 
-const lostAsk = (a) => Date.now() > a.due || Boolean(a.owner && !windowState().panes.has(a.owner));
+// This evaluation of the mod. An update evaluates it again and ends the work of the copies before it, so
+// what another evaluation asked is lost, also with no owner to tell by: a start of this computer's server
+// held the panes after an update until their link ran out of time (15 s), and one of another machine's
+// until it was late.
+const LOAD = {};
+const lostAsk = (a) => a.load !== LOAD || Date.now() > a.due || Boolean(a.owner && !windowState().panes.has(a.owner));
 const current = (key) => { const a = asks().by.get(key); return a && !lostAsk(a) ? a : null; };
 
 // The answer to question key: the one under way, or start()'s. lost: what those who wait get if it is
@@ -27,7 +33,7 @@ export function askOnce(key, start, { owner = null, lost = null } = {}) {
   const was = current(key);
   if (was) return was.ans;
   const { by, out } = asks();
-  const a = { due: Date.now() + ASK_MS, owner, lost, ans: null, end: null };
+  const a = { load: LOAD, due: Date.now() + ASK_MS, owner, lost, ans: null, end: null };
   let fail;
   const done = () => { out.delete(a); if (by.get(key) === a) by.delete(key); };
   a.ans = new Promise((yes, no) => { a.end = (v) => { done(); yes(v); }; fail = (e) => { done(); no(e); }; });

@@ -46,8 +46,11 @@
 // prompt is the message without its wrapper tags. A typed prompt a sender rule matches is
 // an agent message too (ruleSender).
 
+import { ended, runsOn } from "./again.js";
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 import { apartOf, placeOf, turnBy } from "./held.js";
+import { hash } from "./ids.js";
+import { ranFor } from "./together.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
@@ -57,7 +60,9 @@ export function newSession(id, file, on = null) {
     ...(on ? { on } : {}),
     id, file, offset: 0, size: null, head: null, title: null, agentName: null, turns: [], seg: null, startedAt: null,
     open: [], pendingCmd: null, pendingSelf: null, clearAt: null, followActive: false, followSince: null, version: 0,
-    ctx: null, settled: 0, anchor: null, clock: null, since: null, guess: null,
+    ctx: null, settled: 0, anchor: null, clock: null, since: null, from: null, back: false, guess: null,
+    // How many prompts of each text this read has had, for their keys in clock (clockStart).
+    clockSeen: null,
     // Subagents (Claude Code): each one's state by its call's id and by its agent id, from its
     // launch result ("r") and its task notification ("n"): running, completed, failed,
     // stopped or killed, with the notification's time and tokens.
@@ -72,6 +77,10 @@ export function newSession(id, file, on = null) {
     // its copy at the last settle (OpenCode, so about 14 KB there). Kept, and still filled,
     // after the read ends, though only the loading state draws it.
     burn: null, burnSettled: null,
+    // The last settled turn as it stood there, while one that goes on has its place (goOn).
+    whole: null,
+    // Each turn that still ran at the last settle, with what a later prompt's answer or stop changes on it.
+    ran: null,
   };
 }
 
@@ -80,14 +89,27 @@ export function newSession(id, file, on = null) {
 const AGENT_KEEP = 2000;
 
 // Cursor records no turn times. The pane gives a prompt and an end of turn it sees arrive the
-// time it saw them ("at", in ms): s.clock (an object, set by the panel) keeps them by turn
-// number, so a turn's time is only what the pane watched. A turn first read from the file
-// keeps a null start, and a file read again from the top keeps the times it had.
+// time it saw them ("at", in ms): s.clock (an object, set by the panel) keeps them, so a turn's
+// time is only what the pane watched. A turn first read from the file keeps a null start, and a
+// file read again from the top keeps the times it had. A time belongs to a prompt, not to a
+// place in the file, which can hold another prompt once it is written again: the key is the
+// prompt's hash and how many of that text came up to it. A prompt Cursor gave no time shows
+// its start as its time, marked as only seen (tsSeen, ids.js).
+const CLOCK = new WeakMap(); // each turn's entry in its s.clock
 function clockStart(s, turn, e) {
-  if (s.clock && !(turn.n in s.clock)) s.clock[turn.n] = { start: typeof e.at === "number" ? e.at : null, end: null };
+  if (!s.clock) return;
+  const h = hash(turn.prompt);
+  s.clockSeen ??= new Map();
+  const k = (s.clockSeen.get(h) ?? 0) + 1;
+  s.clockSeen.set(h, k);
+  const c = (s.clock[`${h}|${k}`] ??= { start: typeof e.at === "number" ? e.at : null, end: null });
+  CLOCK.set(turn, c);
+  if (turn.ts || c.start == null) return;
+  turn.ts = c.start;
+  turn.tsSeen = true;
 }
-function clockEnd(s, turn, e) {
-  const c = s.clock?.[turn.n];
+function clockEnd(turn, e) {
+  const c = CLOCK.get(turn);
   if (!c || c.start == null) return;
   if (c.end == null && typeof e.at === "number") c.end = e.at;
   if (c.end != null) { turn.durationMs = Math.max(0, c.end - c.start); turn.endTs = c.end; }
@@ -159,9 +181,9 @@ function peerMsgs(t) {
 }
 // What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
 // session that started it a record, not plain text: {"type":"idle_notification","from":…,
-// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name "result" is
-// not confirmed on a real session, so with none the reply is the record's last field, when that
-// is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
+// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name is
+// "result" in real sessions (2.1.333 to 2.1.348). Should another version rename it, the reply is
+// the record's last field, when that is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
 // notice with no reply, is given back as it is.
 const NOTICE = new Set(["type", "from", "timestamp", "idleReason", "summary", "completedTaskId", "completedStatus", "failureReason"]);
 function handoff(text) {
@@ -508,10 +530,25 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   g.count++;
 }
 
-// A model turn starts: an "s" estimates its time from here.
-function startModelTurn(s, e) {
+// A model turn starts: an "s" estimates its time from here. s.from: the earliest that the time a
+// "d" gives can have begun. That is here, or where the work began that this comes into (going).
+// s.back: work goes on though its row has ended (a Stop hook sent Claude back, or a notice ended
+// the row of a scheduled tick).
+const goingOn = (s) => s.open.length > 0 || s.followActive || s.back;
+function startModelTurn(s, e, going) {
+  s.back = false;
   s.since = e.ts ? Date.parse(e.ts) : null;
+  if (!going || s.from == null) s.from = s.since;
   s.guess = null;
+}
+
+// The time a "d" gives. Claude Code's turn_duration (e.c) sometimes counts from many turns before
+// (seen in 2.1.333 to 2.1.358: 1 in 100 of them, most by hours): one that is DURATION_OVER past
+// the time there was is not believed, and the time there was is taken.
+const DURATION_OVER = 180000;
+function turnTime(s, e, end) {
+  const room = e.c && end && s.from != null ? Math.max(0, end - s.from) : null;
+  return room != null && e.ms > room + DURATION_OVER ? room : e.ms;
 }
 
 // A row ended by what came after it, at its own last activity.
@@ -523,6 +560,7 @@ function endRow(t) {
 function openRow(s, e) {
   // Later events go to the new row, so an open row with its reply has nothing more to come.
   const above = s.turns[s.turns.length - 1];
+  const going = goingOn(s);
   if (above) foldNote(above);
   s.open = s.open.filter((t) => {
     if (!hasReply(t)) return true;
@@ -530,7 +568,7 @@ function openRow(s, e) {
     return false;
   });
   s.pendingSelf = null;
-  startModelTurn(s, e);
+  startModelTurn(s, e, going);
   const turn = newTurn(s, e);
   s.turns.push(turn);
   s.open.push(turn);
@@ -579,6 +617,7 @@ function linkAnswer(s, cur) {
 
 // Every open row is done: the shared end of "d" and "s".
 function closeOpen(s, cur, end, e) {
+  s.back = false;
   foldNote(cur);
   for (const t of s.open) {
     t.done = true;
@@ -588,7 +627,7 @@ function closeOpen(s, cur, end, e) {
     // has no prompt to answer.
     if (t !== cur && !t.self && !hasReply(t) && !t.skipped) t.answeredBy = cur.n;
   }
-  if (s.clock) for (const t of s.open) clockEnd(s, t, e);
+  if (s.clock) for (const t of s.open) clockEnd(t, e);
   s.open = [];
   s.followActive = false;
   linkAnswer(s, cur);
@@ -597,6 +636,27 @@ function closeOpen(s, cur, end, e) {
 // The events that change no turn: a turn's version (v) moves for every other one. Subagent
 // launches and notices (r, n) change what an open turn's subagent group shows: s.agentVer.
 const NO_TURN = new Set(["title", "an", "ctx", "settle", "b", "r", "n", "w"]);
+
+// The first call of subagent id whose run is still going, or null.
+function runOf(s, id) {
+  for (const a of s.agents?.values() ?? []) if (a.of === id && a.st === "running") return a;
+  return null;
+}
+// A run of a subagent has ended (r: its record, or one of no call): the runs before it are over
+// too, and how one went whose own end was not read is not known.
+function runsOver(s, r) {
+  for (const a of s.agents?.values() ?? []) {
+    if (a === r) return;
+    if (a.of === r.of && a.st === "running") a.st = null;
+  }
+}
+// An event as event(e) has it, where a reader gives one: the event, several in a list, or null
+// for none.
+export function applyAs(s, e, event = null) {
+  const x = event ? event(e) : e;
+  if (Array.isArray(x)) for (const y of x) apply(s, y);
+  else if (x) apply(s, x);
+}
 
 // Applies one extractor event to a session, in file order. Every turn the event may have
 // changed (the newest, every open one, any linkAnswer marks) takes the session's version as
@@ -645,9 +705,10 @@ function applyOne(s, e) {
     else if (e.k === "d" && e.ms != null && above && s.guess?.turn === above) { /* the row above's */ }
     else if ((e.k === "p" && (!e.cmd || /^\/compact(\s|$)/.test(e.t ?? ""))) || e.k === "i" || e.k === "d" || e.k === "s") {
       s.pendingSelf = null;
-      if (e.k === "d" || e.k === "s") return;
+      if (e.k === "d" || e.k === "s") { s.back = false; return; }
     }
   }
+  runsOn(s, e);
   const cur = s.turns[s.turns.length - 1];
   switch (e.k) {
     case "p": {
@@ -667,7 +728,7 @@ function applyOne(s, e) {
       // One that lands while only work that started by itself is open keeps its own row too.
       const note = e.o === "task-notification" && onlySelf(s);
       if (OWN_ROW.has(e.o) || !cur || note) {
-        if (note) endSelf(s);
+        if (note) { s.back = goingOn(s); endSelf(s); }
         const row = openRow(s, e);
         clockStart(s, row, e);
         // The loading chart counts each prompt a person typed, by the rule "So far" counts
@@ -683,6 +744,7 @@ function applyOne(s, e) {
         cur.latestParts = [];
         s.updateAt = null;
         s.seg = "follow";
+        const going = goingOn(s);
         s.followActive = true;
         // This wake-up's own clock and tool count, apart from the prompt's.
         s.followSince = e.ts ? Date.parse(e.ts) : null;
@@ -690,7 +752,7 @@ function applyOne(s, e) {
         // The ATIF export (s.keepWakes) keeps each wake-up's texts and calls as steps of its
         // own. The panel never sets it: it shows a wake-up as its last text only.
         if (s.keepWakes) (cur.wakes ??= []).push({ steps: [], after: [], afterAt: null });
-        startModelTurn(s, e);
+        startModelTurn(s, e, going);
       }
       return;
     }
@@ -725,6 +787,7 @@ function applyOne(s, e) {
       return;
     case "u":
       if (!cur) return;
+      if (!goingOn(s)) s.back = true;
       // A background wake-up's tool calls are counted apart from the prompt's own.
       // toolNames counts the prompt's own calls by name, so its kinds add up to tools.
       if (s.seg === "follow") { cur.followTools++; cur.wakeTools++; } else { cur.tools++; cur.toolNames[e.n] = (cur.toolNames[e.n] ?? 0) + 1; }
@@ -740,20 +803,30 @@ function applyOne(s, e) {
     case "m": {
       if (!cur) return;
       const was = cur.usage[e.id];
+      // c: the context's size after a compaction, stated with the last count's id again
+      // (Codex). It is no response: the count keeps its tokens, and only the size is new.
+      if (e.c > 0) {
+        cur.usage[e.id] = { ...(was ?? { i: 0, o: 0, cr: 0, cc: 0 }), c: e.c, ...(e.w > 0 ? { w: e.w } : {}) };
+        cur.usageLast = e.id;
+        return;
+      }
       // w: the context window the agent stated with this count (Codex only), kept beside it.
       cur.usage[e.id] = e.w > 0 ? { ...e.u, w: e.w } : e.u;
       cur.usageLast = e.id;
       if (e.m) cur.model = e.m;
       // The loading chart (core/burn.js): only what this count adds, since an id can come again
-      // (Claude Code streams a message; Codex repeats a count).
-      if (e.ts) sessionTokens(s, ms(e.ts), shortModel(cur.model), freshTokens(e.u) - (was ? freshTokens(was) : 0));
+      // (Claude Code streams a message; Codex repeats a count). ct: a time for the chart alone, not
+      // the turn's (OpenCode's /compact).
+      if (e.ts ?? e.ct) sessionTokens(s, ms(e.ts ?? e.ct), shortModel(cur.model), freshTokens(e.u) - (was ? freshTokens(was) : 0));
       if (e.e) cur.effort = e.e;
       if (typeof e.a === "string" && e.a) cur.by = e.a;
       if (e.ts) cur.endTs = Date.parse(e.ts);
       return;
     }
     case "e":
-      if (cur && e.t) cur.errors.push(e.t);
+      // d: the error the turn's end states, which can have been told before it. With no row open
+      // it is the end of work without a prompt (a compaction typed by hand), not the row above's.
+      if (cur && e.t && !(e.d && (!s.open.length || cur.errors.includes(e.t)))) cur.errors.push(e.t);
       return;
     case "r": {
       // A launch result: a subagent started in the background, or one that ran in the
@@ -761,10 +834,20 @@ function applyOne(s, e) {
       if (typeof e.id !== "string" || typeof e.a !== "string") return;
       s.agents ??= new Map();
       s.agentIds ??= new Map();
-      const a = s.agentIds.get(e.a) ?? { st: null, ms: null, tok: null };
+      // Each call has a record of its own, also one that goes on with a subagent another call
+      // started; agentIds has the newest. An end read before its call's start waits there with no id.
+      const was = s.agentIds.get(e.a);
+      const a = was && (was.id === e.id || (!was.id && (!was.by || was.by === e.id))) ? was : { st: null, ms: null, tok: null };
       a.id = e.id;
+      a.of = e.a;
       a.m = typeof e.m === "string" ? e.m : null;
       if (!a.st && typeof e.st === "string") a.st = e.st === "async_launched" ? "running" : e.st;
+      // Started in the background, its call comes back at once (bg). Run in the foreground, the result
+      // is the run's end, with its own time and tokens.
+      if (e.st === "async_launched") a.bg = true;
+      else if (typeof e.st === "string") { a.by ??= e.id; runsOver(s, a); }
+      if (Number.isFinite(e.ms)) a.ms ??= e.ms;
+      if (Number.isFinite(e.tok)) a.tok ??= e.tok;
       s.agents.set(e.id, a);
       s.agentIds.set(e.a, a);
       return;
@@ -778,9 +861,19 @@ function applyOne(s, e) {
         a = { st: null, ms: null, tok: null, id: null, m: null };
         s.agentIds.set(e.a, a);
       }
-      a.st = String(e.st);
-      if (Number.isFinite(e.ms)) a.ms = e.ms;
-      if (Number.isFinite(e.tok)) a.tok = e.tok;
+      // A subagent written to again runs again, and each run ends with a notification: a call that
+      // started one keeps its own run's end. c: the call whose run ended, null where Claude Code names
+      // none (then it is the first run still going). An event with no c at all is the newest call's.
+      // A trim may have let the call go: agentIds still has a run that was going (budget.js dropAgents).
+      const own = e.c ? s.agents?.get(e.c) ?? (a.id === e.c ? a : null) : e.c === null ? runOf(s, e.a) : null;
+      const r = own?.of === e.a ? own : e.c === undefined || !a.id || (e.c === null && a.by === undefined) ? a : null;
+      if (r) {
+        r.st = String(e.st);
+        if (Number.isFinite(e.ms)) r.ms = e.ms;
+        if (Number.isFinite(e.tok)) r.tok = e.tok;
+        if (e.c !== undefined) r.by = e.c ?? r.id;
+      }
+      if (e.c && a.id) runsOver(s, r ?? { of: e.a });
       // For the prompt line that carries it, next ("p"): a launched subagent's notification.
       s.noteAt = a.id ? s.version : null;
       return;
@@ -791,11 +884,14 @@ function applyOne(s, e) {
       // Pi records no turn time: the turn ran from its prompt to its last stop.
       if (e.ms != null) {
         if (s.guess?.turn === cur) cur.durationMs -= s.guess.ms;
-        cur.durationMs += e.ms;
+        cur.durationMs += turnTime(s, e, end);
         s.since = null;
+        // The next one cannot reach back past this one.
+        s.from = end;
         s.guess = null;
       } else if (end && cur.ts) cur.durationMs = Math.max(cur.durationMs, end - cur.ts);
       closeOpen(s, cur, end, e);
+      ended(s, cur, e);
       return;
     }
     case "s": {
@@ -812,12 +908,20 @@ function applyOne(s, e) {
       return;
     }
     case "i": {
+      s.back = false;
       if (cur) foldNote(cur);
       if (!s.open.length) { s.followActive = false; return; }
       const last = s.open[s.open.length - 1];
       for (const t of s.open) t.done = true;
-      if (s.clock) for (const t of s.open) clockEnd(s, t, e);
+      if (s.clock) for (const t of s.open) clockEnd(t, e);
       last.interrupted = true;
+      // Pi writes its stop as it stops (own), so the turn ran until then. Another agent's line can
+      // come minutes later, and gives no time.
+      const end = e.own ? ms(e.ts) : null;
+      if (end != null) {
+        for (const t of s.open) t.endTs = end;
+        if (last.ts) last.durationMs = Math.max(last.durationMs, end - last.ts);
+      }
       s.open = [];
       s.followActive = false;
       return;
@@ -831,6 +935,7 @@ function applyOne(s, e) {
       if (!c) return;
       s.calls.delete(e.id);
       c.info.rt = ms(e.ts);
+      ranFor(s, c.info, e.ms, s.calls); // Pi's own time for the call (ms)
       c.info.f = typeof e.f === "boolean" ? e.f : null;
       // The first line of its result (Claude Code's and Pi's readers), for the Trajectory's row.
       if (typeof e.o === "string" && e.o) c.info.o = [...e.o].slice(0, 80).join(""); // characters, as extract.jq counts them
@@ -848,8 +953,28 @@ function applyOne(s, e) {
     case "ctx":
       s.ctx = { m: e.m ?? null, e: e.e ?? null };
       return;
+    // OpenCode: the prompt that comes here has nothing typed, so it makes no row (a summary of a
+    // session grown too long, or OpenCode's own line to go on by). st: whether the turn above goes
+    // on by it, also one that had ended ("go"), or runs no more, which nothing else may say ("end").
+    // ts: when, where the turn ends with it: its "d" adds the time since then to the time so far.
+    case "on": {
+      const t = goOn(s);
+      if (t && e.st === "go") {
+        if (!t.done) t.durationMs = e.ts && t.ts ? Math.max(0, Date.parse(e.ts) - t.ts) : 0;
+        t.done = false;
+        t.interrupted = false;
+        if (!s.open.includes(t)) s.open.push(t);
+        s.seg = "own";
+      } else if (t && e.st === "end") {
+        foldNote(t);
+        endSelf(s);
+      }
+      return;
+    }
     case "settle":
       s.settled = s.turns.length;
+      s.whole = null;
+      s.ran = s.open.map((t) => [t, { done: false, interrupted: t.interrupted, endTs: t.endTs, durationMs: t.durationMs, answeredBy: null }]);
       // The chart as it stood here, for the next read, which takes the tail again (rewindTail).
       if (s.burn) s.burnSettled = burnCopy(s.burn, s.burnSettled);
       if (e.id) s.anchor = e.id;
@@ -882,12 +1007,41 @@ export function skipNote(k) {
   return k.lines === 1 ? `A line of ${size} was left out here, too long to read` : `${k.lines} lines, ${size} in all, were left out here, too long to read`;
 }
 
+// The newest turn, to put more on. The last settled one gives its place to a copy and is kept as it
+// is, for the next read, which brings what came after the settle again (rewindTail). Only a prompt
+// that makes no row puts more on a settled turn, so a read with none copies nothing.
+function goOn(s) {
+  const i = s.turns.length - 1;
+  const was = s.turns[i];
+  if (!was || s.whole || i + 1 !== s.settled) return was;
+  // Its lists are its own; of its steps only the last one can still change (addStep).
+  const flat = (x) => Object.fromEntries(Object.entries(x).map(([k, v]) => [k, Array.isArray(v) ? Object.assign([], v) : v && typeof v === "object" ? { ...v } : v]));
+  const t = flat(was);
+  if (t.steps.at(-1)?.k === "group") t.steps.push(flat(t.steps.pop()));
+  s.whole = was;
+  s.turns[i] = t;
+  s.open = s.open.map((x) => (x === was ? t : x));
+  return t;
+}
+
 export function rewindTail(s) {
   s.turns.length = Math.min(s.turns.length, s.settled ?? 0);
+  const i = s.turns.length - 1;
+  // What went on since the settle comes off the turn again. Its number and its sender are not from
+  // a read (budget.js cutHead, remarkSenders), so they stay.
+  if (s.whole && i >= 0) {
+    const { n, sender, agent } = s.turns[i];
+    s.turns[i] = Object.assign(s.whole, { n, sender, agent, v: s.version + 1 });
+  }
+  s.whole = null;
+  // A later prompt's end closes them too, and that prompt can go on after all (a refused call).
+  for (const [t, was] of s.ran ?? []) if (t.done) Object.assign(t, was, { v: s.version + 1 });
   // Written over the series in use, so a read with many tails makes no new array each time.
   s.burn = s.burnSettled ? burnCopy(s.burnSettled, s.burn) : null;
+  // OpenCode can shorten a session in the middle of a turn, and settle it there: that turn runs on.
   s.open = [];
-  s.seg = null;
+  for (let k = i; k >= 0 && !s.turns[k].done; k--) s.open.unshift(s.turns[k]);
+  s.seg = s.open.length ? "own" : null;
   s.pendingCmd = null;
   s.pendingSelf = null;
   s.followActive = false;
@@ -958,10 +1112,9 @@ function saidOwn(turn, turns, agent) {
 // (core/senders.js parseSenders), whatever rules the session is marked by: what a pane with
 // them does not show while agent messages are hidden (ui.js isShown). The rules are run only
 // on a turn whose reply does not already settle it.
-export function hiddenBy(rules, turn, turns) {
-  const agent = (t) => (typedTurn(t) ? ruleSender(rules, t.prompt) != null : Boolean(t.agent));
-  return !saidOwn(turn, turns, agent) && agent(turn);
-}
+export const hiddenBy = (rules, turn, turns) => !saidOwn(turn, turns, (t) => agentBy(rules, t)) && agentBy(rules, turn);
+// Whether a turn is an agent message under these rules.
+export const agentBy = (rules, t) => (typedTurn(t) ? ruleSender(rules, t.prompt) != null : Boolean(t.agent));
 
 // What every background update after the reply said, in order, one paragraph each: the
 // text under LATEST UPDATE. The last of turn.updates is always latest, so it is the earlier
@@ -1002,6 +1155,11 @@ export function sessionStats(turns) {
 // A count's tokens as the stats count them: new input, cache writes and output.
 const freshTokens = (u) => (u?.i ?? 0) + (u?.cc ?? 0) + (u?.o ?? 0);
 
+// The context's size at a count: its whole prompt, or the size stated after a compaction (c).
+export const contextOf = (u) => u.c ?? (u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0);
+// A compaction before a turn's first response leaves a count that is only that size (sizeOnly).
+export const sizeOnly = (u) => u.c > 0 && !u.i && !u.o && !u.cr && !u.cc;
+
 // sessionStats in two steps, so the pane sums the done turns once and only the newest again:
 // turnSums adds turns from..to onto a copy of base, and sumsStats turns the sums into stats.
 export function turnSums(turns, from = 0, to = turns.length, base = null) {
@@ -1015,7 +1173,7 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
       a.output += u.o ?? 0;
       a.cacheRead += u.cr ?? 0;
       a.cacheWrite += u.cc ?? 0;
-      a.context = (u.i ?? 0) + (u.cr ?? 0) + (u.cc ?? 0);
+      a.context = contextOf(u);
       // The window stated with the same count, or none: never one from an earlier count.
       a.window = u.w > 0 ? u.w : null;
     }
@@ -1023,7 +1181,7 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
     // the keys, so the last value is not always the newest.
     const last = t.usage?.[t.usageLast];
     if (last) {
-      a.context = (last.i ?? 0) + (last.cr ?? 0) + (last.cc ?? 0);
+      a.context = contextOf(last);
       a.window = last.w > 0 ? last.w : null;
     }
   }
