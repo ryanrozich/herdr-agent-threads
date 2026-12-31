@@ -73,7 +73,7 @@ export class JsonViewMethods {
       const may = more ? size <= JSON_MAX && jsonPieces(src.slice(0, 2000), true) !== null : src.length <= JSON_MAX;
       // The rows the text had stay drawn until the whole of it is here again.
       j[of] = { view: v, src, more, rows: may ? e?.rows ?? null : null, text: e?.text, folds: e?.folds ?? new Set(), lay: may ? e?.lay ?? null : null, handle: e?.handle ?? null, due: more && may, busy: false };
-      if (!more && may) this.jsonMade(cx, j, of, src, e, newHandle);
+      if (!more && may) this.jsonMade(cx, j, of, src, newHandle);
       if (j[of].rows || e?.rows) cx.notify();
     }
     const e = j[tab];
@@ -93,28 +93,25 @@ export class JsonViewMethods {
         };
         const r = await readAll(page, () => !this.forgotten).catch(() => null);
         if (this.forgotten || this.djson !== j || j[tab] !== e) return;
-        const old = { ...e };
         Object.assign(e, { busy: false, due: false });
         // One that is longer after all is drawn in pages, as any long text.
-        if (r?.whole) this.jsonMade(cx, j, tab, r.text, old, newHandle);
+        if (r?.whole) this.jsonMade(cx, j, tab, r.text, newHandle);
         else e.rows = null;
         cx.notify();
       });
     }
     return Boolean(e.rows || e.busy);
   }
-  // The rows of j's entry for a tab from its whole text, or those old had when it is the same text. A
-  // long text's are made in steps, with a pause after each: one long step would hold up the window,
-  // and Herdr ends one that is too long.
-  jsonMade(cx, j, tab, text, old, newHandle) {
+  // The rows of j's entry for a tab from its whole text. A long text's are made in steps, with a pause
+  // after each: one long step would hold up the window, and Herdr ends one that is too long.
+  jsonMade(cx, j, tab, text, newHandle) {
     const e = j[tab];
-    const done = (rows, lay = null, folds = new Set()) => {
-      Object.assign(e, { busy: false, text: rows ? text : null, rows, lay, folds });
+    const done = (rows, lay = null) => {
+      Object.assign(e, { busy: false, text: rows ? text : null, rows, lay, folds: new Set() });
       if (rows) e.handle ??= newHandle();
       // With no scroll handle every line is drawn, which a long text has too many of: it has the pages.
       if (rows && !e.handle && !atOnce(e)) Object.assign(e, { rows: null, text: null, lay: null });
     };
-    if (old?.rows && old.text === text) return done(old.rows, old.lay, old.folds);
     if (text.length <= AT_ONCE || !jsonPieces(text.slice(0, 200), true)) return done(jsonRows(text));
     e.busy = true;
     const gone = () => this.forgotten || this.djson !== j || j[tab] !== e;

@@ -3,6 +3,7 @@
 import { test, expect } from "bun:test";
 import { frame, scripted, setup, svgs, theme } from "./render-harness.js";
 import { callView } from "../mods/agent-threads/detail.js";
+import { summaryOf } from "../mods/agent-threads/summary.js";
 import { chars } from "../mods/agent-threads/pages.js";
 import { jsonPieces, jsonRows, jsonLines, lineAt, wrapPieces, widthOf, rowsIn, linesIn, jsonPeek } from "../mods/agent-threads/jsonrows.js";
 
@@ -65,6 +66,7 @@ test("a long row goes on in lines no wider than the detail, wide characters coun
     for (const l of lines) expect(widthOf(l.text) + l.d).toBeLessThanOrEqual(cols);
     expect(lines.map((l) => l.text).join("")).toContain(long);
   }
+  expect(["abc", "é…—", "漢字", "カナ", "😀"].map(widthOf)).toEqual([3, 3, 4, 4, 2]);
   expect(wrapPieces([["text", "abcdef"]], 4, 2).map((l) => l[0][1])).toEqual(["abcd", "ef"]);
 });
 
@@ -121,8 +123,7 @@ async function pane(tab, entry, { whole = {}, width = 900 } = {}) {
   // Ticks, and a frame each time the pane asks for one, until nothing is left to do.
   let asked = 0;
   cx.notifyHook = () => { asked++; };
-  const rest = async () => {
-    let c = frame(v, cx);
+  const rest = async (c = frame(v, cx)) => {
     for (let i = 0; i < 800; i++) {
       timer(cx);
       await new Promise((r) => setTimeout(r, 0));
@@ -130,7 +131,7 @@ async function pane(tab, entry, { whole = {}, width = 900 } = {}) {
     }
     throw new Error("the view never came to rest");
   };
-  return { v, cx, put, reads, rest, draw: () => frame(v, cx) };
+  return { v, cx, put, reads, rest, tick: () => { asked = 0; timer(cx); return asked; }, draw: () => frame(v, cx) };
 }
 const shown = (v, tab) => { const e = v.jsonNow(tab); return e?.lay.row.map((_, n) => lineAt(e.rows, e.lay, n).s.map((p) => p[1]).join("")); };
 const OUT = '{"ok":true,"items":[{"sku":"cup-12","count":31}],"next":null}';
@@ -175,15 +176,20 @@ test("a text that is no JSON is drawn as before, and so is an input that is a co
 
 test("a long JSON output is read whole and only the lines in view are drawn; one over the limit stays in pages", async () => {
   const big = JSON.stringify({ items: Array.from({ length: 1500 }, (_, i) => ({ sku: `cup-${i}`, count: i })) });
-  const { v, cx, rest, reads } = await pane("result", { out: big.slice(0, 24576), outMore: true }, { whole: { out: big } });
+  const { v, cx, rest, reads, tick } = await pane("result", { out: big.slice(0, 24576), outMore: true }, { whole: { out: big } });
+  let pauses = 0;
+  cx.sleepHook = () => { pauses++; return new Promise((r) => setTimeout(r, 0)); };
   let c = await rest();
+  expect(pauses).toBeGreaterThan(20);
   const e = v.jsonNow("result");
   expect([e.lay.row.length, reads]).toEqual([6004, [["out", null]]]);
   const drawn = (x) => x.filter((y) => y[0] === "child" && typeof y[1] === "string" && y[1].startsWith("\"cup-")).map((y) => y[1]);
   expect(drawn(c).length).toBeLessThan(80);
   // The view 40,000 px down: the timer asks for a frame, which draws the lines there.
+  v.dwant.at -= 1000;
+  expect(v.fastBusy()).toBe(false);
   Object.assign(e.handle, { offset: () => ({ x: 0, y: 40000 }), viewport_size: () => ({ width: 500, height: 400 }), content_size: () => ({ width: 500, height: 114076 }) });
-  expect(v.jsonBusy()).toBe(true);
+  expect([v.fastBusy(), tick()]).toEqual([true, 1]);
   c = await rest();
   expect(drawn(c)).toContain('"cup-526"');
   expect(drawn(c)).not.toContain('"cup-1"');
@@ -192,21 +198,37 @@ test("a long JSON output is read whole and only the lines in view are drawn; one
   await rest();
   expect(shown(v, "result")).toEqual(["{", '"items": [ 1,500 items ]', "}"]);
 
+  // Pages the session server cuts smaller are put together.
+  const parts = await pane("result", { out: big.slice(0, 24576), outMore: true });
+  let asks = 0;
+  parts.v.pageRead = async (_w, _part, key) => { asks++; const from = Number(key ?? 0); return { text: big.slice(from, from + 30000), next: from + 30000 < big.length ? String(from + 30000) : null, lines: 1 }; };
+  await parts.rest();
+  expect([asks, parts.v.jsonNow("result").rows.length]).toEqual([2, 6004]);
+
   const huge = JSON.stringify(Array.from({ length: 30000 }, (_, i) => `cup-${i}`));
   expect(huge.length).toBeGreaterThan(JSON_MAX);
   const far = await pane("result", { out: huge.slice(0, 24576), outMore: true }, { whole: { out: huge } });
   await far.rest();
   expect(far.v.jsonNow("result")).toBeNull();
+  const longer = await pane("result", { out: huge.slice(0, 24576), outMore: true });
+  longer.v.pageRead = async (_w, _part, key) => { const from = Number(key ?? 0); return { text: huge.slice(from, from + 30000), next: from + 30000 < huge.length ? String(from + 30000) : null, lines: 1 }; };
+  await longer.rest();
+  expect(longer.v.jsonNow("result")).toBeNull();
   expect(far.v.trajReport().call.page.rows).toBeGreaterThan(60);
 });
 
 test("a call read again with the same text keeps its folds, and one with another text starts open", async () => {
-  const { v, cx, put, rest } = await pane("result", { out: OUT });
+  const { v, cx, put, rest, tick } = await pane("result", { out: OUT });
   await rest();
   v.jsonFold(v.jsonNow("result"), 0, cx);
+  // The timer may run before the frame the press asked for.
+  tick();
   put({ out: OUT });
   await rest();
   expect(shown(v, "result")).toEqual(["{ 3 names }"]);
+  v.jsonFold(v.jsonNow("result"), 0, cx);
+  await rest();
+  expect(shown(v, "result")).toHaveLength(10);
   put({ out: '{"ok":false}' });
   await rest();
   expect(shown(v, "result")).toEqual(["{", '"ok": false', "}"]);
@@ -228,4 +250,20 @@ test("Summary has the start of a JSON input and output in colours, and nothing t
   expect(from.slice(0, i).findLast((e) => e[0] === "text_color")[1]).toBe(ink.name);
   expect(words(c, "th-traj-sum-result-text")).toContain('"cup-12"');
   expect(c.filter((e) => e[0] === "id" && String(e[1]).includes("-fold-"))).toEqual([]);
+});
+
+test("Summary says there is more wherever the coloured start leaves something out, and colours an input it has only the start of", () => {
+  const of = (c, cols = 40) => summaryOf({ r: { key: "r", tool: "x", text: "" }, c: { st: "ok", err: false, lines: 1, out: "ok", ...c, view: callView({ st: "ok", err: false, lines: 1, out: "ok", ...c }, false) }, steps: [], timing: null, tabs: ["input", "result"], cols }).parts[0];
+  // 237 characters fit 6 rows of 40 as plain text; in colours, a name moves to the next line whole.
+  for (let n = 180; n < 260; n++) {
+    const p = of({ input: "x", whole: JSON.stringify({ a: "b".repeat(20), names: "c".repeat(n - 40), d: 1 }), wholeLen: n });
+    const said = p.json.map((l) => l.s.map((x) => x[1]).join("")).join("");
+    expect([n, p.cut]).toEqual([n, said.endsWith("…")]);
+  }
+  expect(of({ input: "x", whole: JSON.stringify({ a: 1 }, null, 2), wholeLen: 10 })).toMatchObject({ cut: false, left: 0 });
+  expect(of({ input: "x", whole: JSON.stringify(Array.from({ length: 30 }, (_, i) => i), null, 2), wholeLen: 200 })).toMatchObject({ cut: true, left: null });
+  // An input known only by its first 400 characters ends inside a text.
+  const start = JSON.stringify({ note: "d".repeat(900) }).slice(0, 400);
+  const p = of({ input: start }, 100);
+  expect([p.say, p.json?.at(-1).s.at(-1)[1]]).toEqual(["The summary only", "…"]);
 });

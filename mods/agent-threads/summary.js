@@ -63,7 +63,8 @@ export function summaryOf({ r, c, steps, timing, tabs, cols, schema = null, whol
     const text = say ? (tab === "input" && r.text ? String(r.text) : null) : has;
     const p = text ? peek(text, cols, n, say ? 0 : total) : { text: null, left: 0, cut: false };
     const json = text ? jsonPeek(text, cols - 2, n, more || Boolean(say)) : null;
-    if (json) { p.json = json.lines; if (json.all) Object.assign(p, { left: 0, cut: false }); }
+    // Its lines are not the text's own, so how many of those are left is not said.
+    if (json) Object.assign(p, { json: json.lines, cut: !json.all, left: json.all ? 0 : p.left && null });
     if (!say && tab === "input" && v?.summary) say = wholeDue ? "Reading…" : "The summary only";
     return { tab, count: say && !has ? 0 : total ?? 0, ...p, say, bad: tab === "result" && failed };
   };
