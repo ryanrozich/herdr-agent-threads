@@ -3,6 +3,7 @@
 // the tables OpenCode's own source gives 2.x, 2.x before 2.4, and 1.x.
 import { Database } from "bun:sqlite";
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,6 +110,79 @@ test("a database whose sessions do not say busy and idle: by their messages", as
   o.db.close();
 });
 
+test("how each version of 2.x says that a helper has ended", async () => {
+  const o = two();
+  const stop = { finish: "stop", time: { created: T0, completed: T0 + 1000 } };
+  const kid = (id, x, rows) => { o.add(id, "ses_main", id, 1, x); for (const [type, s, data] of rows) o.row(id, type, s, data); return id; };
+  const want = {};
+  const is = (state, id, x, rows) => { want[kid(id, x, rows)] = state; };
+  // 2.0: the time it ended and how, and no idle row. A prompt after that, and it goes on.
+  is("done", "ses_a", { idle: 9, outcome: "succeeded" }, [["user", 2, {}], ["assistant", 3, stop]]);
+  is("failed", "ses_b", { idle: 9, outcome: "failed" }, [["user", 2, {}], ["assistant", 3, stop]]);
+  is("stopped", "ses_c", { idle: 9, outcome: "interrupted" }, [["user", 2, {}]]);
+  is("open", "ses_d", { idle: 9, outcome: "succeeded" }, [["user", 2, {}], ["assistant", 3, stop], ["user", 10, {}]]);
+  // Copied from 1.x: neither the times nor an idle row.
+  is("done", "ses_e", {}, [["user", 2, {}], ["assistant", 3, stop]]);
+  is("open", "ses_f", {}, [["user", 2, {}], ["assistant", 3, { finish: "tool-calls" }]]);
+  is("stopped", "ses_g", {}, [["user", 2, {}], ["assistant", 3, { error: { type: "aborted" } }]]);
+  is("failed", "ses_h", {}, [["user", 2, {}], ["assistant", 3, { error: { type: "provider" } }]]);
+  is("open", "ses_i", {}, [["assistant", 3, stop], ["user", 4, {}]]);
+  // From 2.2.2: at its first run, and started again.
+  is("open", "ses_j", { busy: 1 }, [["user", 2, {}], ["assistant", 3, stop]]);
+  is("open", "ses_k", { busy: 10, idle: 9, outcome: "succeeded" }, [["assistant", 3, stop]]);
+  // One a person archived is still the session's.
+  is("done", "ses_l", { busy: 1, idle: 9, outcome: "succeeded" }, []);
+  o.db.run("update session_v2 set time_archived = 1 where id = 'ses_l'");
+  expect(Object.fromEntries((await ask(o.path)).agents.map((a) => [a.id, a.state]).sort())).toEqual(want);
+  o.db.close();
+});
+
+test("a helper that failed says why, in 2.x and in 1.x, and one that was stopped says what it did", async () => {
+  const o = two();
+  o.add("ses_a", "ses_main", "Break", 1, { updated: 9, busy: 1, idle: 9, outcome: "failed" });
+  o.says("ses_a", 2, [text("Starting.")], { error: { type: "provider", message: "The key is not valid.\nLook at it." } });
+  o.add("ses_b", "ses_main", "Break later", 1, { updated: 8, busy: 1, idle: 8, outcome: "failed" });
+  o.says("ses_b", 2, [text("Starting.")]);
+  o.row("ses_b", "idle", 8, { outcome: "failed", error: { message: "The process ended." } });
+  o.add("ses_c", "ses_main", "Stop", 1, { updated: 7, busy: 1, idle: 7, outcome: "interrupted" });
+  o.says("ses_c", 2, [text("On it.")], { error: { type: "aborted", message: "aborted" } });
+  o.add("ses_d", "ses_main", "Break in silence", 1, { updated: 6, busy: 1, idle: 6, outcome: "failed" });
+  o.says("ses_d", 2, [text("Last words.")]);
+  expect((await ask(o.path)).agents.map((a) => a.last.text)).toEqual(["The key is not valid.", "The process ended.", "On it.", "Last words."]);
+  o.db.close();
+});
+
+test("a row that is not JSON is passed over, and a title that begins like a new session's is a title", async () => {
+  const o = two();
+  o.add("ses_a", "ses_main", "New session cookie rules", 1, { updated: 9 });
+  o.says("ses_a", 2, [text("Here.")], { finish: "stop" });
+  const id = o.row("ses_a", "assistant", 3);
+  o.db.run("update session_message set data = '{broken' where id = ?", [id]);
+  o.db.run("insert into session_part values (?, 'ses_a', 5, 'text', '{broken')", [id]);
+  o.db.run("update session_v2 set model = 'glm' where id = 'ses_a'");
+  expect((await ask(o.path)).agents.map((a) => [a.name, a.state, a.last?.text])).toEqual([["New session cookie rules", "done", "Here."]]);
+  o.db.close();
+});
+
+test("a look at the database that fails is an error, whichever it is, and no answer", () => {
+  const o = two();
+  o.add("ses_a", "ses_main", "Break", 1, { busy: 1, idle: 9, outcome: "failed" });
+  o.db.close();
+  const script = join(import.meta.dir, "../mods/agent-threads/core/opencode.sh");
+  const real = execFileSync("sh", ["-c", "command -v sqlite3"], { encoding: "utf8" }).trim();
+  const bin = mkdtempSync(join(dir, "bin-"));
+  const go = (fails) => {
+    writeFileSync(join(bin, "sqlite3"), `#!/bin/sh\ncase "$*" in *${fails}*) echo "database is locked" >&2; exit 5 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+    return spawnSync("sh", [script, "agents", o.path, "ses_main"], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  };
+  const good = go("nothing-like-this");
+  expect([good.status, good.stdout.includes('"state":"failed"')]).toEqual([0, true]);
+  for (const look of ["sqlite_master", "pragma_table_info", "recursive"]) {
+    const r = go(look);
+    expect([look, r.status === 0, r.stdout]).toEqual([look, false, ""]);
+  }
+});
+
 test("OpenCode 1.x: the agent is taken from the title, and the state from the last message", async () => {
   const path = join(dir, "one.db");
   const db = new Database(path);
@@ -130,7 +204,7 @@ test("OpenCode 1.x: the agent is taken from the title, and the state from the la
   add("ses_c", "ses_main", "Stop me", 7);
   msg("ses_c", 2, reply({ finish: undefined, error: { name: "MessageAbortedError" } }));
   add("ses_d", "ses_main", "Break", 6);
-  msg("ses_d", 2, reply({ error: { name: "APIError" } }));
+  msg("ses_d", 2, reply({ error: { name: "APIError", data: { message: "Too many requests" } } }));
   add("ses_e", "ses_main", "Written to again", 5);
   msg("ses_e", 2, reply());
   msg("ses_e", 3, { role: "user" }, [text("Once more")]);
@@ -145,6 +219,7 @@ test("OpenCode 1.x: the agent is taken from the title, and the state from the la
     ["ses_f", "Not begun", null, "open"],
   ]);
   expect(r.agents.slice(0, 2).map((a) => [a.model, a.last])).toEqual([["kimi-k3", { kind: "text", name: null, text: "Two files." }], ["kimi-k3", { kind: "call", name: "bash", text: "bun test" }]]);
+  expect(r.agents[3].last.text).toBe("Too many requests");
   db.close();
 });
 

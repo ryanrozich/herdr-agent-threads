@@ -170,54 +170,69 @@ agents)
   case $have in *" message "*) case $have in *" session "*) s=session ;; esac ;; esac
   case $have in *" session_message "*) case $have in *" session_v2 "*) s=session_v2 ;; esac ;; esac
   [ -n "$s" ] || exit 0
-  cols=" $(q "$db" "select name from pragma_table_info('$s');" | tr '\n' ' ') "
+  cols=$(q "$db" "select name from pragma_table_info('$s');") || exit 3
+  cols=" $(printf '%s' "$cols" | tr '\n' ' ') "
   # A column an older version's table does not have is null.
   col() { case $cols in *" $1 "*) printf 's.%s' "$1" ;; *) printf null ;; esac; }
   # The first line, and the words, of a text or of a call's input.
   words="substr(ltrim(json_extract(v,'\$.text'), char(9,10,13,32)), 1, 4096)"
   input="coalesce($(for k in description command filePath path pattern query url prompt; do printf "json_extract(v,'\$.state.input.%s')," "$k"; done)null)"
+  # A row that is not JSON is passed over. $1: the field of the newest reply's row, or with $2 the
+  # newest of that type (2.x).
   if [ "$s" = session_v2 ]; then
+    said() { printf "(select json_extract(data,'\$.%s') from session_message where session_id = k.id and type = '%s' and json_valid(data) order by seq desc limit 1)" "$1" "${2:-assistant}"; }
     parts=
-    case $have in *" session_part "*) parts="union all select m.seq, p.ordinal, p.data from session_message m join session_part p on p.message_id = m.id where m.id in (select id from session_message where session_id = k.id and type = 'assistant' order by seq desc limit 3)" ;; esac
-    newest="(select type from session_message where session_id = s.id and type in ('user','assistant','idle') order by seq desc limit 1)"
-    ended="coalesce($(col idle_outcome), (select json_extract(data,'\$.outcome') from session_message where session_id = s.id and type = 'idle' order by seq desc limit 1), 'succeeded')"
-    # Busy while its last start is newer than its last end; by its messages where neither is kept.
-    state="case when coalesce($(col time_idle), -1) < $(col time_busy) or ($(col time_busy) is null and coalesce($newest, '') <> 'idle') then 'open'
-      else case $ended when 'interrupted' then 'stopped' when 'failed' then 'failed' else 'done' end end"
-    said="(select json_extract(data,'\$.%s') from session_message where session_id = k.id and type = 'assistant' order by seq desc limit 1)"
-    model="coalesce($(printf "$said" model.id), json_extract(k.model,'\$.id'))"
-    effort="nullif(coalesce($(printf "$said" model.variant), json_extract(k.model,'\$.variant')), 'default')"
-    agent="coalesce(k.agent, $(printf "$said" agent))"
-    items="select m.seq n, c.key o, c.value v from (select seq, data from session_message where session_id = k.id and type = 'assistant' order by seq desc limit 3) m, json_each(m.data,'\$.content') c $parts"
+    case $have in *" session_part "*) parts="union all select m.seq, p.ordinal, p.data from session_message m join session_part p on p.message_id = m.id where json_valid(p.data) and m.id in (select id from session_message where session_id = k.id and type = 'assistant' order by seq desc limit 3)" ;; esac
+    ended="case coalesce($(col idle_outcome), (select json_extract(data,'\$.outcome') from session_message where session_id = s.id and type = 'idle' and json_valid(data) order by seq desc limit 1), 'succeeded')
+      when 'interrupted' then 'stopped' when 'failed' then 'failed' else 'done' end"
+    # Busy while its last start is newer than its last end. The start is kept from 2.2.2 on, and
+    # before that a prompt newer than the end is one. A session with neither (one 2.x copied from
+    # 1.x) goes by its last message: an idle row ends it, and so does a reply with no call to make.
+    state="case when $(col time_busy) is not null then case when coalesce($(col time_idle), -1) < $(col time_busy) then 'open' else $ended end
+      when $(col time_idle) is not null then case when $(col time_idle) < (select max(time_created) from session_message where session_id = s.id and type = 'user') then 'open' else $ended end
+      else coalesce((select case type when 'idle' then $ended when 'user' then 'open' else
+          case when json_extract(data,'\$.error.type') = 'aborted' then 'stopped' when json_extract(data,'\$.error.type') is not null then 'failed'
+            when coalesce(json_extract(data,'\$.finish'), 'tool-calls') <> 'tool-calls' then 'done' else 'open' end end
+        from session_message where session_id = s.id and type in ('user','assistant','idle') and json_valid(data) order by seq desc limit 1), 'open') end"
+    own="case when json_valid(k.model) then k.model end"
+    model="coalesce($(said model.id), json_extract($own,'\$.id'))"
+    effort="nullif(coalesce($(said model.variant), json_extract($own,'\$.variant')), 'default')"
+    agent="coalesce(k.agent, $(said agent))"
+    items="select m.seq n, c.key o, c.value v from (select seq, data from session_message where session_id = k.id and type = 'assistant' and json_valid(data) order by seq desc limit 3) m, json_each(m.data,'\$.content') c $parts"
     name="json_extract(v,'\$.name')"
+    why="coalesce($(said error.message idle), $(said error.message))"
   else
     # 1.x: the last message ended the run, or it goes on.
-    newest="(select case when json_extract(data,'\$.role') <> 'assistant' then 'open'
+    role="case when json_valid(data) then json_extract(data,'\$.role') end"
+    said() { printf "(select json_extract(data,'\$.%s') from message where session_id = k.id and $role = 'assistant' order by time_created desc, id desc limit 1)" "$1"; }
+    state="coalesce((select case when json_extract(data,'\$.role') <> 'assistant' then 'open'
         when json_extract(data,'\$.error.name') = 'MessageAbortedError' then 'stopped' when json_extract(data,'\$.error.name') is not null then 'failed'
         when json_extract(data,'\$.time.completed') is not null and coalesce(json_extract(data,'\$.finish'), 'tool-calls') <> 'tool-calls' then 'done' else 'open' end
-      from message where session_id = s.id order by time_created desc, id desc limit 1)"
-    state="coalesce($newest, 'open')"
-    said="(select json_extract(data,'\$.%s') from message where session_id = k.id and json_extract(data,'\$.role') = 'assistant' order by time_created desc, id desc limit 1)"
-    model=$(printf "$said" modelID) effort=$(printf "$said" variant) agent="coalesce(k.agent, $(printf "$said" agent))"
-    items="select m.n, p.id o, p.data v from (select id, row_number() over (order by time_created, id) n from message where session_id = k.id and json_extract(data,'\$.role') = 'assistant' order by n desc limit 3) m join part p on p.message_id = m.id"
+      from message where session_id = s.id and json_valid(data) order by time_created desc, id desc limit 1), 'open')"
+    model=$(said modelID) effort=$(said variant) agent="coalesce(k.agent, $(said agent))"
+    items="select m.n, p.id o, p.data v from (select id, row_number() over (order by time_created, id) n from message where session_id = k.id and $role = 'assistant' order by n desc limit 3) m join part p on p.message_id = m.id where json_valid(p.data)"
     name="json_extract(v,'\$.tool')"
+    why="coalesce($(said error.data.message), $(said error.message))"
   fi
   kids="with recursive kin(id) as (select id from $s where parent_id = '$sid'
         union select s.id from $s s join kin on s.parent_id = kin.id),
       k as (select s.id, s.parent_id up, s.title, $(col agent) agent, $(col model) model, s.time_created t0,
         max(s.time_updated, coalesce($(col time_idle), 0), coalesce($(col time_busy), 0)) t, $state state
       from kin join $s s on s.id = kin.id where s.id <> '$sid' order by t desc, s.id limit"
-  q "$db" "$kids -1)
+  # Both at one moment.
+  q "$db" "begin;
+    $kids -1)
     select json_object('count', count(*), 'open', coalesce(sum(state = 'open'), 0), 'done', coalesce(sum(state = 'done'), 0),
       'failed', coalesce(sum(state = 'failed'), 0), 'stopped', coalesce(sum(state = 'stopped'), 0)) from k;
     $kids $max)
     select json_object('id', id, 'up', nullif(up, '$sid'), 'title', substr(title, 1, 1000), 'agent', $agent, 'model', $model, 'effort', $effort,
-      'state', state, 'started', t0, 'at', t, 'last', json((select case json_extract(v,'\$.type')
+      'state', state, 'started', t0, 'at', t, 'why', case state when 'failed' then substr($why, 1, 4096) end, 'last', json((select case json_extract(v,'\$.type')
           when 'text' then json_object('kind', 'text', 'text', $words)
           else json_object('kind', 'call', 'name', $name, 'text', substr($input, 1, 4096)) end
         from ($items) where json_extract(v,'\$.type') = 'tool' or (json_extract(v,'\$.type') = 'text' and $words <> '')
         order by n desc, o desc limit 1)))
-    from k order by t desc, id;" ;;
+    from k order by t desc, id;
+    commit;" ;;
 calls)
   # Level 3: the tool calls with these ids, from 2.x's session_message table when it has the
   # session, else from 1.x's part table (2.x copies 1.x sessions, and 1.19 has both tables).

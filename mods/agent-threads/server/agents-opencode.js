@@ -6,7 +6,7 @@ import { line1, parse, str } from "./agents.js";
 // OpenCode 1.x puts the agent after the title: "Find the tax rules (@explore subagent)".
 const OLD = / \(@([\w-]{1,80}) subagent\)$/;
 // The title of a session OpenCode has not named.
-const UNNAMED = /^(New|Child) session\b/;
+const UNNAMED = /^(New|Child) session - \d{4}-\d\d-\d\dT/;
 
 // The op's answer from what opencode.sh printed: the counts first, then an agent a line.
 export function opencodeAgents(printed) {
@@ -18,7 +18,8 @@ export function opencodeAgents(printed) {
     return {
       id: r.id, kind: "subagent", name: (UNNAMED.test(title ?? "") ? null : str(title)) ?? type ?? r.id, type, color: null, model: str(r.model, 80), effort: str(r.effort, 40),
       up: r.up ?? null, call: null, state: r.state, started: r.started, at: r.at,
-      last: r.last ? { kind: r.last.kind, name: str(r.last.name, 80), text: line1(r.last.text) } : null,
+      // Why it failed is what it said last, as for the others.
+      last: line1(r.why) ? { kind: "text", name: null, text: line1(r.why) } : r.last ? { kind: r.last.kind, name: str(r.last.name, 80), text: line1(r.last.text) } : null,
     };
   });
   const { count = 0, ...states } = n ?? {};
