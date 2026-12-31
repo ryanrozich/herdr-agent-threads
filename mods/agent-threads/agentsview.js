@@ -168,6 +168,8 @@ export class AgentViewMethods {
     if (!this.agentsAsk(s)) return;
     const here = this.agentsHere();
     if (this.trajPane && !here) return;
+    // After an update of the mod the list stands where the build before had an agent open.
+    if (here && want?.agent && !this.agentIn) this.agentsSet({ ...want, agent: false });
     if (!this.agv) this.agv = { key, at: 0, more: {}, run: this.agentIn?.run ?? null };
     const a = this.agv;
     // Another program is there: what the one before it left behind is asked for at once.

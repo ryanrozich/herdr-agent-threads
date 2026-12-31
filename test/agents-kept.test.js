@@ -128,6 +128,17 @@ test("what is shared about the list says whether an agent is open in it", async 
   expect(said()).toBe(false);
 });
 
+test("after an update of the mod with an agent open the list stands there, and nothing says that an agent is", async () => {
+  const S = session();
+  // As the build before leaves it.
+  const p = await open(S.file, () => {
+    H.state.props.view = "trajectory";
+    H.state.shared[AGENTS_KEY] = { t4: { at: Date.now() + 1e6, own: true, agent: true } };
+  });
+  expect(has(frame(p.v, p.cx), "th-agents-list")).toBe(true);
+  expect(H.state.shared[AGENTS_KEY].t4).toMatchObject({ own: true, agent: false });
+});
+
 test("the memory guard counts the session that is held through a visit", async () => {
   const S = session();
   let text = "";
