@@ -826,7 +826,12 @@ export function makeCx() {
     flush(ms = 200, rounds = 10) { for (let i = 0; i < rounds; i++) { const due = cx.timers.filter((x) => x.ms <= ms); cx.timers = cx.timers.filter((x) => x.ms > ms); if (!due.length) return; for (const x of due) x.fn(cx); } },
     spawn: (fn) => { const p = fn(cx); cx.pending.push(p); return p; },
     pending: [], notify() { cx.notifyHook?.(); }, stop_propagation() {},
-    bind_keys(list) { keyBinds.push(list); return list.length; },
+    bind_keys(list) {
+      // A test of an update loads copies of the mod from other folders, and each installs its keys once more,
+      // which is right. Only the mod's own folder counts here.
+      if (new Error().stack.includes(`${modDir}/`)) keyBinds.push(list);
+      return list.length;
+    },
     clip: null,
     write_to_clipboard(t) { cx.clip = t; log.push(["clipboard", t]); },
     read_from_clipboard() { return cx.clip ?? undefined; },
