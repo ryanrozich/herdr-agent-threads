@@ -226,6 +226,20 @@ test("a session says that its machine is busy only while its own follow is refus
   expect([of.goes, of.full]).toEqual([0, null]);
 });
 
+test("a read that gets through takes the words away at once, while a follow is still out", async () => {
+  const { v, cx } = await paneOn(false);
+  expect(await waitFor(loaded(v), 15000)).toBe(true);
+  v.waitMs = 60000;
+  await sleep(1500);
+  const f = followsOf(v.current());
+  expect(f.goes).toBe(1);
+  f.full = { since: Date.now() - FULL_MS, at: Date.now() + 60000, why: SAID };
+  expect(top(v)[0]).toBe(CARD[0]);
+  v.read(cx);
+  expect(await waitFor(() => !v.reading, 15000)).toBe(true);
+  expect([top(v)[0], f.goes]).toEqual(["Done", 1]);
+});
+
 test("a narrow pane cuts the machine's name and never the words after it", async () => {
   const { v } = await paneOn(false);
   expect(await waitFor(loaded(v), 15000)).toBe(true);
