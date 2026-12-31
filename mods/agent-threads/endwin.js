@@ -14,7 +14,7 @@
 // what each number moves by, tailShift). guard() is the window's memory guard, true when the
 // read is to stop. done() gives the window's read turn back and tells the other panes on the
 // session. caps: the server's capabilities (hello).
-import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, tailNote, tailOf } from "./budget.js";
+import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
@@ -55,6 +55,10 @@ export const FAR_PAGES = 4;
 export const FAR_TURNS = 20;
 export const FAR_REV = 4;
 export const farOk = (caps) => (caps?.turns?.rev ?? 0) >= FAR_REV;
+// The revision of turns whose pages from the end say what the turns before them add up to
+// (rest.sums).
+export const SUMS_REV = 5;
+const sumsOk = (caps) => (caps?.turns?.rev ?? 0) >= SUMS_REV;
 // A turns request (f) for a session on machine on, held to those bytes.
 export function farAsk(on, caps, f) {
   if (!on || !farOk(caps)) return f;
@@ -298,7 +302,7 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   s.calls = new Map();
   s.xTurn = null;
   for (const k of ["updateAt", "guess"]) s[k] = null;
-  openTail(s, cut, tail ? null : (r.rest?.first ?? null));
+  openTail(s, cut, tail ? null : (r.rest?.first ?? null), tail ? null : restSums(r.rest, cut));
   if (tail) {
     s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes, ...(at ? { at } : {}) };
     // With was, the page after it moves every key by the turns before it, which is right for one that
@@ -320,6 +324,12 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   io.done();
   if (tail) io.tick();
   return tail ? "tail" : "page";
+}
+// The sums a page's rest has of the cut turns before it, or null: an older server gives none.
+const SUMS = ["tools", "input", "output", "cacheRead", "cacheWrite"];
+function restSums(rest, cut) {
+  const a = rest?.count === cut ? rest.sums : null;
+  return a && typeof a === "object" && SUMS.every((k) => Number.isFinite(a[k])) ? { context: null, window: null, ...a, any: a.any === true } : null;
 }
 // openEnd, asked again while the server has nothing to show yet or says to ask later, END_TRIES
 // times at most. null: the read stopped. "tail" or "page": as openEnd. false: the whole pull.
@@ -393,6 +403,7 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   // The cursor again, after the waits for a large turn: a read may have moved it meanwhile.
   if (!same() || fits(r)) return "moved";
   if (!growHead(s, older)) return "moved";
+  freshSums(s, restSums(r.rest, base));
   // A pane whose top row is the line over the turns (the reader is at the very top) keeps the
   // turn that was first there: kept on that line, it would be at the top of the page that
   // came, and ask for the one before it, and so on to turn 1 with no scroll.
@@ -685,6 +696,15 @@ export function shownNote(s) {
   const t = tailOf(s);
   return t ? ` in the newest ${num(t.shown)} turns` : "";
 }
+// Whether the pane can say what all of s adds up to: "whole" (every turn is held, or the ones
+// before are summed: sumsBefore), "coming" (its end is shown while the rest of it is read, by a
+// server that sends the sums with the page that takes the end's place, or by the pane itself, or
+// its file is read by the pane and more of it is still to come: behind, main.js read) or
+// "none" (an older server's, or a read that failed: until one gets there, nothing is on its way).
+export function totalsOf(s, caps) {
+  if (s.endTail || s.behind) return !s.error && !s.missing && (!s.srv || sumsOk(caps)) ? "coming" : "none";
+  return !droppedOf(s) || sumsBefore(s) ? "whole" : "none";
+}
 
 // ---- the pane's part (main.js pullEnd, olderCheck, olderNow), kept here for main.js's size ----
 // p is the pane. Of its own it gives: endIo(s, cx) (io above), endOpts(s) ({ caps, room, all }
@@ -828,6 +848,7 @@ export function renewIn(p, s, t) {
     s.turns.length = 0;
     for (const x of turns) s.turns.push(x);
     s.version = v;
+    takeSums(s, t);
     feedAgain(s);
   } else {
     grew = true;
@@ -839,7 +860,7 @@ export function renewIn(p, s, t) {
     s.version = Math.max(s.version, t.version) + 1;
     s.turns.length = 0;
     for (const x of t.turns) { x.v = s.version; s.turns.push(x); }
-    openTail(s, start, tailStart(t));
+    openTail(s, start, tailStart(t), sumsBefore(t));
     if (start) p.trimmedAll(s, start);
     for (const x of panes) if (x.follow && x.current() === s) x.sel = null;
   }
@@ -994,6 +1015,8 @@ function paneLand(p, s, land, cx) {
     if (i >= 0) p.goPin(i, cx);
     return;
   }
+  // The day before is looked for again, now that more turns are held (main.js dayStep).
+  if (land.day) { p.goDay(-1, cx, land.day === true ? null : land.day); return; }
   const si = p.sessions.indexOf(s);
   const key = `${si}:${land.n - cut}`;
   if (si < 0 || !p.findTurn(key)) return;

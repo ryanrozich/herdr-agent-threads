@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { FIELDS, LIMIT_MAX, capabilities, check, fromWire } from "../mods/agent-threads/server/protocol.js";
+import { turnSums } from "../mods/agent-threads/core/turns.js";
 import { SH } from "./dash.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
@@ -45,8 +46,8 @@ function session(n, reply = (k) => `Answer ${k}.`) {
 const numbers = (r) => r.ok.turns.map((t) => t.n);
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
-test("hello gives turns as revision 4 (3 has before, 4 has fill), and both versions take before as a field of turns", () => {
-  expect(capabilities().turns.rev).toBe(4);
+test("hello gives turns as revision 5 (3 has before, 4 has fill, 5 has the sums of rest), and both versions take before as a field of turns", () => {
+  expect(capabilities().turns.rev).toBe(5);
   expect(FIELDS.turns).toContain("before");
   const base = { id: 1, op: "turns", file: "/w/s.jsonl", harness: "claude", from: "end" };
   expect(check({ ...base, v: 1, before: 2951, limit: 50 })).toBeNull();
@@ -86,7 +87,7 @@ test("a number far from the newest turn is paged to without the pages between", 
   const top = await ask({ file, from: "end", limit: 50, before: 21 });
   expect(numbers(top)).toEqual(range(1, 20));
   expect(top.ok.next).toBeNull();
-  expect(top.ok.rest).toEqual({ count: 0, size: 0, first: null, last: null });
+  expect(top.ok.rest).toEqual({ count: 0, size: 0, first: null, last: null, sums: turnSums([]) });
   const one = await ask({ file, from: "end", limit: 50, before: 2 });
   expect(numbers(one)).toEqual([1]);
 });
