@@ -5,7 +5,9 @@
 #                                                   {"id","created","updated","title","first"}, 20 at most
 #                                                   2.x rows also carry "busy", when its last turn began
 #   opencode.sh server-dir <port>                   the folder a local opencode server on that port runs in
-#   opencode.sh peers <pid> <folder>                how many other opencode terminals run there
+#   opencode.sh peers <pid> <folder> [sure]         how many other opencode terminals run there; with
+#                                                   sure, "unknown" when it counts none and could
+#                                                   not look at them all
 #   opencode.sh read <db> <session> <turn> <max> [limit [reasoning]]  extractor events, as extract.sh prints them
 #                                                   and "reasoning" after the limit keeps the model's reasoning
 #   opencode.sh seek <db> <session> <ms>            {"k":"seek","offset":N}: the turn whose prompt has that time
@@ -42,6 +44,11 @@ parts() {
   esac
 }
 
+# Whether process $1 is alive and this user's, so that its folder should have shown.
+unseen() {
+  kill -0 "$1" 2>/dev/null || return 1
+  case $(ps -o stat= -p "$1" 2>/dev/null) in Z*) return 1 ;; esac
+}
 case "$cmd" in
 db)
   db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
@@ -78,12 +85,17 @@ server-dir)
   exit 1 ;;
 peers)
   n=0
-  for p in $(pgrep -x opencode 2>/dev/null || true); do
+  blind=
+  others=$(pgrep -x opencode 2>/dev/null) || [ $? -eq 1 ] || blind=1
+  for p in $others; do
     [ "$p" = "$1" ] && continue
     # OpenCode 2.x terminals share one background "opencode serve", which is not a terminal.
     case " $(ps -o args= -p "$p" 2>/dev/null) " in *" serve "*) continue ;; esac
-    [ "$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)" = "$2" ] && n=$((n + 1))
+    at=$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
+    [ "$at" = "$2" ] && n=$((n + 1))
+    [ -n "${3:-}" ] && [ -z "$at" ] && unseen "$p" && blind=1
   done
+  [ -n "${3:-}" ] && [ "$n" = 0 ] && [ -n "$blind" ] && n=unknown
   printf '%s\n' "$n" ;;
 read)
   db=$1 sid=$2 off=$3 max=$4 limit=${5:-6291456}
