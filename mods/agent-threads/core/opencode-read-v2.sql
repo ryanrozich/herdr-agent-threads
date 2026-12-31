@@ -9,6 +9,13 @@
 -- input and output and image data never leave the database, and reasoning only with :think.
 with msg as (
   select id, seq, type, time_created t, data from session_message where session_id=:sid),
+-- Who a prompt is from. A subagent's session has a parent, whose agent writes its first
+-- prompt. A later one can be a person's, who opened that session: 2.x begins the agent's with a
+-- sentence of its own.
+who as (
+  select case when s.parent_id is null then '{}'
+    else json_object('o','peer','n', case when u.parent_id is null then 'main' end) end w
+  from session_v2 s left join session_v2 u on u.id = s.parent_id where s.id=:sid),
 -- What a reply can follow, which takes a prompt's place as in 1.x, so that nothing comes behind a turn
 -- that is settled: a prompt, a skill the person calls, a compaction, a shell command they typed after
 -- "!", or a line of OpenCode's own (synthetic: what a background command or a subagent gave back, a
@@ -150,9 +157,11 @@ ev as (
   -- For a prompt with no row "on" says what becomes of the turn above. ts: when, where the turn ends with
   -- this prompt's answer, whose "d" has the time from here on alone.
   select w.un, w.seq, 0 ord, '' pid, w.uid mid,
-    case w.how when 'row' then json_object('k','p','o', case when w.auto then 'scheduled' when w.wtype = 'synthetic' and w.oldcmd is null then 'task-notification' else 'human' end,
+    case w.how when 'row' then json_patch(json_object('k','p','o', case when w.auto then 'scheduled' when w.wtype = 'synthetic' and w.oldcmd is null then 'task-notification' else 'human' end,
         'ts', w.iso, 't', substr(case w.wtype when 'user' then coalesce(json_extract(w.wd,'$.text'), '') when 'skill' then '/' || json_extract(w.wd,'$.name')
-          when 'shell' then '!' || json_extract(w.wd,'$.command') else case when w.auto then json_extract(w.wd,'$.text') else '!' || w.oldcmd end end, 1, 200000))
+          when 'shell' then '!' || json_extract(w.wd,'$.command') else case when w.auto then json_extract(w.wd,'$.text') else '!' || w.oldcmd end end, 1, 200000)),
+        coalesce(case when w.wtype = 'user' and (not exists (select 1 from session_message p where p.session_id=:sid and p.type = 'user' and p.seq < w.seq)
+          or json_extract(w.wd,'$.text') like 'You are a subagent spawned by another session.%') then (select w from who) end, '{}'))
       else json_object('k','on','st', w.how, 'ts', case when w.un in (select un from done where not stopped) then w.iso end) end
     || case when w.wtype = 'compaction' and w.wstatus <> 'failed' then char(10) || json_object('k','c','ts', w.iso) else '' end line,
     (select json_group_array(json_extract(f.value,'$.mime')) from json_each(w.wd,'$.files') f

@@ -20,16 +20,19 @@ import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
-import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
+import { AGENT_READS, AGENTS_DEFAULT, CAP, CHECK_MAX, CODES, DEADLINE_MAX, NO_AGENT, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { createSearchPush } from "./searchpush.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { HERE_MAX, extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
+import { agentEvent, createAgents } from "./agents.js";
+import { createCodexAgents } from "./agents-codex.js";
+import { opencodeAgents } from "./agents-opencode.js";
 import { pinsKey, pinsOf, pinsRead } from "./pins.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
-import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
+import { forkOffset, newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 import { claudePaths, findSession, foundWire, labelOf } from "../core/locate.js";
 
 export { CHUNK, READ_CHUNK };
@@ -57,6 +60,8 @@ const WATCH_KEEP_MS = 30000;
 export const READ_GAP_MS = 250;
 // How long a search's subscription waits after a fault before it looks again (searchpush.js).
 const SEARCH_RETRY_MS = 1000;
+// The same for a fork whose caller's transcript could not be read (ownFrom).
+const FORK_RETRY_MS = 2000;
 // How long after its deadline a search that has not answered is given up.
 const SEARCH_LATE_MS = 1000;
 // The sessions held stay while they take no more than KEEP_BYTES of memory together (heldBytes).
@@ -224,7 +229,7 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   // gap is known already (e.lapsed).
   const since = e.lapsed === true || e.readAt == null ? now() : e.readAt;
   const lapsed = () => { if (unwatched(e, since, now())) e.lapsed = true; return e.lapsed === true; };
-  const read = readSession(s, { now, seen: e.watched === true, lapsed, restart: () => { restart(e); } });
+  const read = readSession(s, { now, seen: e.watched === true, lapsed, restart: () => { restart(e); }, event: e.event ?? null });
   try {
     let r = read.next();
     while (!r.done) {
@@ -258,6 +263,9 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
 // none and waits for no other: it is what a client sees first, and small. Neither has the read
 // of what a session gained since it was read to its end.
 async function extract(e, chunk) {
+  // A fork's own start is looked for again as long as nothing after it was read: its caller's
+  // records can still be on their way into the file.
+  if (e.ownFrom && (e.s.offset === 0 || e.s.offset === e.ownAt)) e.s.offset = e.ownAt = await e.ownFrom();
   const out = e.script ? null : await extractChunk({ file: e.file, offset: e.s.offset, max: chunk, harness: e.harness, env: e.env, ms: e.runMs });
   if (out !== null) return out;
   const read = () => (e.run ?? runGroup)(readArgs(e, e.s.offset, chunk), e.env, e.runMs);
@@ -421,6 +429,7 @@ export function restartSession(e) {
   const s = e.s;
   Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: s.senders ?? null, loaded: false, partial: false });
   e.base = s.version;
+  e.event?.again();
   // The old file's tail is not the new file's.
   if (e.tail) e.tail = null;
   // Its ledger rows hold the old file's turns, which heldBytes does not count.
@@ -428,8 +437,9 @@ export function restartSession(e) {
 }
 
 // What one session is held by: its agent, its file and, in OpenCode, its database and id. One
-// path asked for as another agent's is another session.
-const keyOf = (x) => [x.harness, x.file, ...(x.harness === "opencode" ? [x.db ?? "", x.oid ?? ""] : [])].join("\u0000");
+// path asked for as another agent's is another session, and so is one read as a subagent's own
+// (side, server/agents.js find).
+const keyOf = (x) => [x.harness, x.file, ...(x.harness === "opencode" ? [x.db ?? "", x.oid ?? ""] : x.side ? ["agent"] : [])].join("\u0000");
 
 export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, placeMs = PLACE_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, countMs = COUNT_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null, appHome = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
@@ -507,9 +517,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness, senders.get(key)?.rules ?? null);
       s.version = retired.has(key) ? retired.get(key) + 1 : 0;
-      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0, counts: new Map() };
+      if (req.side) s.agentRead = req.agent;
+      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, ...sideOf(req.side ?? null), nextSide: null, of: req.of ?? null, ownAt: null, retry: null, why: null, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0, counts: new Map() };
       sessions.set(key, e);
     }
+    // Its other file can be written after its transcript, and say then what it is.
+    if (e.side && JSON.stringify(req.side) !== JSON.stringify(e.nextSide ?? e.side)) e.nextSide = req.side;
     e.used = now();
     sweep(e);
     return e;
@@ -544,6 +557,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   function forget(e) {
     if (e.watch) { e.watch(); e.watch = null; }
     cancel(e.keep);
+    cancel(e.retry);
     e.tail = null;
     index.forget(e);
     sessions.delete(e.key);
@@ -555,6 +569,21 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (unwatched(e, e.readAt, now())) e.lapsed = true;
   }
 
+  // Where a forked subagent's own records start, after the ones it copied from its caller
+  // (extract.sh forkstart), or 0 when it has only a reference to them (Claude Code 2.1.358). With no
+  // answer, or no caller to compare a copy with, nothing is read: from the top it would be the caller's chat.
+  async function ownFrom(file, caller) {
+    const r = await run([script("extract.sh"), file, "0", "0", "claude", "forkstart", caller], env, runMs);
+    if (r.stdout.includes('"caller":false')) throw Object.assign(new ReadFailed(r.code, ""), { message: "The transcript this agent was forked from is not there" });
+    if (r.code !== 0 || !/"k":"(fork|missing)"/.test(r.stdout)) throw new ReadFailed(r.code, r.stderr);
+    return forkOffset(r.stdout);
+  }
+  // How an entry reads one of a session's agents (server/agents.js find), or a session itself.
+  const sideOf = (side) => ({
+    side, event: side ? agentEvent(side) : null, ownFrom: side?.caller ? () => ownFrom(side.path, side.caller) : null,
+    env: side ? { ...env, THREADS_SIDECHAIN: "1", ...(side.skill ? { THREADS_SKILL: side.skill } : {}), ...(side.caller ? { THREADS_FORK: "1" } : {}) } : env,
+  });
+
   // Reads what is new, once at a time: a pull asked for while one runs runs again after it.
   function pull(e) {
     lapse(e);
@@ -565,6 +594,13 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         do {
           e.again = false;
           t = now();
+          // With no request to say so (entryOf), a subscription looks itself whether the agent's other
+          // file is another now.
+          if (e.of && e.follows.size) {
+            const side = await agentLists.find(e.of.file, e.of).catch(() => null);
+            if (side && JSON.stringify(side) !== JSON.stringify(e.side)) e.nextSide = side;
+          }
+          if (e.nextSide) { Object.assign(e, sideOf(e.nextSide)); e.nextSide = null; if (e.s.head != null || e.s.offset) restartSession(e); }
           await readTo(e, { now, restart: restartSession, onChunk: () => { e.failed = false; wake(e); } });
           // From nothing: this file was not read to its end before (done: the base it then had).
           // Its time is that of the tries that failed on the way too (spent).
@@ -587,6 +623,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       } catch (err) {
         // Kept until a read gets somewhere again, for a request the tail would answer (newest).
         e.failed = true;
+        e.why = err;
+        // Nothing written to a fork's file tells that its caller's can be read again.
+        if (e.ownFrom && e.follows.size && !e.retry && !closed) e.retry = later(FORK_RETRY_MS, () => { e.retry = null; if (e.follows.size) pull(e); });
         if (e.done !== e.base) { fresh.failed++; e.spent += now() - t; }
         throw err;
       } finally {
@@ -826,7 +865,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // that began before the tail: it has no prompt, and takes what the tail holds of that turn
   // (its steps, a notification for it), as the row above would in the whole session.
   function tailOf(e) {
-    if (e.s.loaded || !TAIL_HARNESSES.has(e.harness)) return null;
+    if (e.s.loaded || !TAIL_HARNESSES.has(e.harness) || e.side?.caller) return null;
     let size;
     try { size = statSync(e.file).size; } catch { return null; }
     let tl = e.tail;
@@ -841,7 +880,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     if (tl.dead) return null;
     if (!tl.reading && (!tl.ready || size > tl.s.offset)) {
-      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, run, s: tl.s, script: true };
+      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, run, s: tl.s, script: true, event: e.side ? agentEvent(e.side) : null };
       // A file replaced while its tail is read has no tail to show, and a tail the session let
       // go of (read to its end, forgotten, the server closed) stops at its next chunk.
       const stop = (why) => { throw new Error(why); };
@@ -1020,8 +1059,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   };
   // The name of the call in a session this server holds, or null: the transcript's readers
   // give calls.sh no name, and the session's steps have it beside each id.
-  function callName({ file, harness }, id) {
-    const e = [...sessions.values()].find((x) => x.file === file && x.harness === harness);
+  function callName(req, id) {
+    const e = sessions.get(keyOf(req));
     if (!e) return null;
     e.used = now();
     const turns = e.s.turns;
@@ -1193,16 +1232,18 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // What a script of core/ prints (args: its name, then its arguments), for the two reads below,
   // which ask nothing of the session the server holds.
-  const printed = async ([name, ...args], signal) => {
-    const r = await run([script(name), ...args], env, runMs, signal);
+  const printed = async ([name, ...args], signal, as = env) => {
+    const r = await run([script(name), ...args], as, runMs, signal);
     if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
     return r.stdout;
   };
   // One turn's thinking, by the Inspector's cell (core/thinking.js): the session is read again
   // from its start with reasoning, to the turn, and nothing of it is kept.
   async function thinking(req, signal) {
+    const as = sideOf(req.side ?? null);
     const got = await readThinking({
-      ...thinkChunks(req.harness), read: (offset, chunk) => printed(thinkArgs(req, offset, chunk), signal), ts: req.ts ?? null, n: req.n ?? null,
+      top: as.ownFrom ? await as.ownFrom() : 0, events: req.side ? () => agentEvent(req.side) : null,
+      ...thinkChunks(req.harness), read: (offset, chunk) => printed(thinkArgs(req, offset, chunk), signal, as.env), ts: req.ts ?? null, n: req.n ?? null,
       // From the turn's own line where its time names one (extract.sh seek), not the file's top.
       seek: async (iso) => { const [name, ...args] = seekArgs(req, iso); return (await run([script(name), ...args], env, runMs, signal)).stdout; },
       prompt: req.prompt_head ?? null, head: req.prompt_head != null ? PROMPT_HEAD : null, alive: () => !signal.aborted,
@@ -1257,6 +1298,22 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     for (const e of parseChunk(out).events) apply(s, e);
     return labelOf((s.title || s.turns.find((t) => t.prompt?.trim())?.prompt || "").replace(/\s+/g, " ").trim());
   }
+  // The session's subagents, teammates and workflow runs (agents.js, and agents-codex.js and
+  // agents-opencode.js for theirs), of its files or OpenCode's database alone: it asks
+  // nothing of the session the server holds. A list over the reply limit is cut to its newest.
+  const agentLists = createAgents();
+  const codexLists = createCodexAgents();
+  async function agents(req, signal) {
+    const got = req.harness === "opencode" ? opencodeAgents(await printed(["opencode.sh", "agents", req.db, req.oid, String(req.limit ?? AGENTS_DEFAULT)], signal))
+      : await (req.harness === "codex" ? codexLists : agentLists).list(req.file, { run: req.run ?? null, limit: req.limit ?? AGENTS_DEFAULT });
+    for (;;) {
+      const line = JSON.stringify(reply(req.id, got, req.v));
+      if (Buffer.byteLength(line) + 1 <= CAP) return line;
+      const k = got.agents.length >= got.runs.length ? "agents" : "runs";
+      got[k] = got[k].slice(0, Math.floor(got[k].length / 2));
+    }
+  }
+
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.
   async function steps(req, signal) {
@@ -1305,7 +1362,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (e.follows.size && !closed) pull(e).catch(() => {});
     };
     const stops = [watchSession({ file: e.file, harness: e.harness, db: e.db }, changed)];
-    if (e.harness !== "opencode") {
+    if (e.side) stops.push(watchSession({ file: e.file.replace(/\.jsonl$/, ".meta.json"), harness: e.harness }, changed));
+    if (e.harness !== "opencode" && !e.side) {
       stops.push(watchFolder(dirname(e.file), (paths) => {
         for (const p of paths) if (p !== e.file && !e.fresh.includes(p)) e.fresh.push(p);
         // Each subscription's own too: a follow that is told empties e.fresh.
@@ -1625,13 +1683,21 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return line;
   }
 
+  // A request that names one of the session's agents, with that agent's transcript as its file:
+  // from there on it is a session like any other. null when the transcript is not there; throws
+  // when its meta.json does not say what it is.
+  async function sided(req) {
+    const side = await agentLists.find(req.file, { agent: req.agent, run: req.run ?? null }).catch((err) => { throw Object.assign(new ReadFailed(0, ""), { message: err.message }); });
+    return side && { ...req, file: side.path, side, of: { file: req.file, agent: req.agent, run: req.run ?? null } };
+  }
+
   // A subscription, for a WebSocket connection (server/ws.js): the session's watchers stay on
   // while it lasts (it counts as a follow), and notify() is called whenever it may have
   // something to send. The connection calls take() when it has credit: the next event, made of
   // everything since the last one taken (so what happened while it had none is one event), or
   // null. Events: new (transcripts new in the folder), replaced (the subscriber's cursor is
-  // stale), ended (the file is gone), and appended or updated, whose ok is what turns { since }
-  // answers, as JSON text. close() ends it. With the request's search the events are that
+  // stale), ended (the file is gone), failed (a fork's caller cannot be read), and appended or
+  // updated, whose ok is what turns { since } answers, as JSON text. close() ends it. With the request's search the events are that
   // search's (searchpush.js): matches, replaced and ended. about: what the reply says beside sub.
   function subscribe(req, notify) {
     const e = entryOf(req);
@@ -1649,6 +1715,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       e.used = now();
       if (matches) return matches();
       const s = e.s;
+      // A fork whose start is not known has no turns to tell of yet, and is not empty: why is said
+      // once, and its turns come when they can be read.
+      if (e.ownFrom && e.failed && !s.loaded) {
+        if (sub.failed) return null;
+        sub.failed = true;
+        return { kind: "failed", since: sub.since, ok: JSON.stringify({ code: "read_failed", message: String(e.why?.message ?? "") }) };
+      }
+      sub.failed = false;
       if (sub.fresh.length) {
         const fresh = sub.fresh.splice(0);
         return { kind: "new", since: sub.since, ok: JSON.stringify({ fresh, cursor: cursorOf(s, GEN) }) };
@@ -1731,6 +1805,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const counts = req.op !== "follow";
       if (counts) active++;
       const work = (async () => {
+        if (AGENT_READS.includes(req.op) && req.agent != null) {
+          const own = await sided(req);
+          if (!own) return JSON.stringify(failure(id, "read_failed", NO_AGENT, v));
+          req = own;
+        }
         switch (req.op) {
           case "open": return open(req, signal);
           case "turns": return turns(req, signal);
@@ -1747,6 +1826,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "export": return exports.answer(req, signal);
           case "pins": return pins(req);
           case "locate": return locate(req, signal);
+          case "agents": return agents(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
@@ -1822,5 +1902,5 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // What a session's search index is doing (tests and the bench), or null for one not held.
   const searchIndexOf = (file) => { const e = [...sessions.values()].find((x) => x.file === file); return e ? index.stateOf(e) : null; };
 
-  return { handle, connection, close, waiting, building, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
+  return { handle, connection, close, waiting, building, count, held, kept, exportsKept, tails, sided, subscribe, gen: GEN, sleep, searchIndexOf };
 }
