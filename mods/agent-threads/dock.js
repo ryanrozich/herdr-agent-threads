@@ -189,6 +189,8 @@ export class DockMethods {
       return;
     }
     this.findSelf(cx);
+    // The Chat's session, before the Chat closes: the turns stay in the window (takeover.js).
+    this.takeSession(cx);
     const all = panes();
     const self = this.myPane ?? null;
     if (self && !this.moveSt && plan.view) this.takeView(plan.view);

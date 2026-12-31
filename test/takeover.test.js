@@ -1,0 +1,153 @@
+// bun test: what a new pane takes from a pane that already shows its terminal (takeover.js). The
+// dock move it was written for is in dock-chat-keeps.test.js. The session is on machine m1, whose
+// answers are held back, so nothing a pane shows here came from a lookup of its own.
+import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fakeMachine, fixture, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
+import { fakeServers } from "./server-route.js";
+import { TEST_LIMIT_MS } from "./limits.js";
+import { slug } from "../mods/agent-threads/session.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
+setup();
+const ID = "00000000-0000-4000-8000-000000000041";
+const OTHER = "00000000-0000-4000-8000-000000000042";
+const CWD = "/w/shop";
+const PID = 99999992;
+const PROPS = { terminal: "m1/t4", debug: true };
+let views = [];
+let fake = null;
+afterEach(() => {
+  for (const v of views) { try { v.close(); } catch { /* closed already */ } }
+  views = [];
+  fake?.close();
+  fake = null;
+});
+async function waitFor(f, n = 800) {
+  for (let i = 0; i < n; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); }
+  return false;
+}
+const beat = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+function machine() {
+  const m = fakeMachine("m1");
+  const dir = join(m.root, ".claude/projects", slug(CWD));
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(m.root, ".claude/sessions"), { recursive: true });
+  copyFileSync(fixture("--extra", "3"), join(dir, `${ID}.jsonl`));
+  copyFileSync(fixture("--only", "3"), join(dir, `${OTHER}.jsonl`));
+  writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }));
+  fake = fakeServers();
+  const w = { dir, held: null, serve: fake.hook("m1") };
+  H.rpcHook = async (...a) => { if (w.held) await w.held; return w.serve(...a); };
+  H.state = {
+    terminals: [{ address: "m1/t4", status: "idle", name: "claude" }],
+    panes: [{ pane: "p1", tab: "A", terminal: "m1/t4", program: { key: "claude", name: "Claude Code" } }, { pane: "p2", tab: "A", terminal: null, mod: "agent-threads" }, { pane: "p3", tab: "A", terminal: null, mod: "agent-threads" }],
+    props: { ...PROPS }, shared: {},
+  };
+  H.hcBy = { "m1/t4": JSON.stringify({ foreground: { name: "claude", argv: ["claude"], pid: PID, cwd: CWD }, cwd: CWD }) };
+  w.hold = () => { let free; w.held = new Promise((r) => { free = r; }); H.hcWait = w.held; w.release = () => { w.held = null; H.hcWait = null; free(); }; };
+  return w;
+}
+function open(props = {}) {
+  const v = unsliced(new Threads());
+  views.push(v);
+  const cx = makeCx();
+  H.state.props = { ...PROPS, ...props };
+  v.init(H.state.props, cx);
+  return { v, cx };
+}
+const quiet = (p) => Boolean(p.v.current()?.loaded && !p.v.reading && !p.v.resolving);
+const second = (p) => { for (const e of p.cx.everies) if (e.ms === 1000) e.fn(p.cx); };
+
+test("a session still being read is taken too, and the new pane reads on once the other has closed", async () => {
+  const w = machine();
+  let asked = false;
+  // The lookup is answered, the read of the turns is not.
+  H.rpcHook = async (on, req) => { if (req?.op !== "hello" && w.held) { asked = true; await w.held; } return w.serve(on, req); };
+  w.hold();
+  H.hcWait = null;
+  const a = open();
+  expect(await waitFor(() => a.v.current() && asked)).toBe(true);
+  H.hcWait = w.held;
+  const b = open();
+  await beat();
+  expect(b.v.current()).toBe(a.v.current());
+  expect(Boolean(b.v.current().loaded)).toBe(false);
+  a.v.close();
+  w.release();
+  expect(await waitFor(() => { second(b); return quiet(b); })).toBe(true);
+  expect([b.v.current().id, b.v.current().turns.length > 3]).toEqual([ID, true]);
+});
+
+test("a transcript picked by hand stays picked in the new pane, also after its lookup", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  a.v.pick({ path: join(w.dir, `${OTHER}.jsonl`) }, a.cx);
+  expect(await waitFor(() => quiet(a) && a.v.current().id === OTHER)).toBe(true);
+  w.hold();
+  const b = open();
+  await beat();
+  expect([b.v.current()?.id, b.v.pinnedVia, b.v.pinnedOn]).toEqual([OTHER, "picked", "m1"]);
+  w.release();
+  expect(await waitFor(() => quiet(b))).toBe(true);
+  b.v.resolve(b.cx);
+  expect(await waitFor(() => quiet(b))).toBe(true);
+  expect(b.v.sessions.map((s) => s.id)).toEqual([OTHER]);
+});
+
+test("a pane given a transcript of its own takes no other", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  w.hold();
+  const b = open({ transcript: join(w.dir, `${OTHER}.jsonl`), transcriptOn: "m1" });
+  await beat();
+  expect(b.v.current()?.id).toBe(OTHER);
+  w.release();
+});
+
+test("an agent that exited stays exited, at the time it did", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  a.v.res = { ...a.v.res, ended: "closed", endedAt: 1234 };
+  w.hold();
+  const b = open();
+  await beat();
+  expect([b.v.current()?.id, b.v.res.ended, b.v.res.endedAt]).toEqual([ID, "closed", 1234]);
+  w.release();
+});
+
+test("of a pane that shows two sessions the newest is taken, and one that waits for the next is not said to", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  writeFileSync(join(w.dir, "..", "..", "sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: OTHER, cwd: CWD }));
+  a.v.resolve(a.cx);
+  expect(await waitFor(() => quiet(a) && a.v.sessions.length === 2)).toBe(true);
+  a.v.res = { ...a.v.res, pendingId: "next" };
+  w.hold();
+  const b = open();
+  await beat();
+  expect([b.v.sessions.map((s) => s.id), b.v.res.pendingId ?? null]).toEqual([[OTHER], null]);
+  w.release();
+});
+
+test("a pane that let its session go for the window's memory, or whose transcript is missing, gives none", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  w.hold();
+  a.v.refused = { file: a.v.current().file };
+  const b = open();
+  await beat();
+  a.v.refused = null;
+  a.v.current().missing = true;
+  const c = open();
+  await beat();
+  expect([b.v.current(), c.v.current()]).toEqual([null, null]);
+  a.v.current().missing = false;
+  w.release();
+});
