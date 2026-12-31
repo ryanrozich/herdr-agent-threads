@@ -2,14 +2,19 @@
 // the panes share (the mod's scripts after an update) comes inside the timer of the pane that asked first,
 // and one over the link in that of the pane that opened it. Herdr counts what is begun in there for that
 // pane, and draws that one: a Chat read each new turn at once, and showed it with its next own draw.
-import { afterEach, expect, test } from "bun:test";
-import { fakeMachine, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { fakeMachine, fixture, H, localMachine, makeCx, setup, Threads, unsliced } from "./render-harness.js";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { claude, CWD, ID, record } from "./locate-homes.js";
-import { sleep, waitFor } from "./local-harness.js";
+import { cleanup, localPane, newWindow, onServer, serverCalls, sleep, waitFor } from "./local-harness.js";
+import { TEST_LIMIT_MS } from "./limits.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { localLink } from "../mods/agent-threads/localsrv.js";
 
+setDefaultTimeout(TEST_LIMIT_MS);
 setup();
+afterEach(cleanup);
 afterEach(() => { windowState().ws?.close(); windowState().ws = null; windowState().wsFails = 0; windowState().wsDownAt = null; });
 
 // Whose timer runs. What waits for a promise goes on in the timer that settles it, before the next one.
@@ -46,6 +51,49 @@ test("an answer that comes in another pane's timer: the link is opened in the ne
   await sleep(5);
   expect(seen.length).toBeGreaterThan(0);
   expect(seen.every(([, who]) => who === "chat")).toBe(true);
+});
+
+test("what the opening begins after an answer the panes share is begun in the link's own pane", async () => {
+  const cx = paneCx();
+  const begun = [];
+  let answer;
+  const shared = new Promise((yes) => { answer = yes; });
+  turn = "chat";
+  // As main.js localWsInfo: the scripts are read once for all panes, then the server is looked for.
+  const info = async (own) => { await own(() => shared); begun.push(turn); return null; };
+  localLink(cx, { after() {} }, { info, mod: async () => ({ WebSocket: { connect() {} } }), shown: () => true });
+  await sleep(5);
+  await inTurn("far", () => answer("the scripts"));
+  await sleep(5);
+  expect(begun).toEqual([]);
+  await cx.tick();
+  await sleep(5);
+  expect(begun).toEqual(["chat"]);
+});
+
+// main.js localWsInfo itself, in a home with no scripts yet: it reads them (readCore), says hello ("remote.sh"),
+// puts them in place (machineOf, "sh") and asks for the server ("--ws"). It first compares the scripts ("same")
+// unless they are read already, so that call is not looked at.
+test("the look for this computer's server goes on after each answer the panes share in a sleep of its own pane", async () => {
+  localMachine();
+  // Not the window an earlier file left, which can say that the scripts are to be written again.
+  newWindow();
+  const waits = [];
+  const wake = () => { for (const r of waits.splice(0)) r(); };
+  const { v } = localPane(fixture("--only", "3"), (_v, cx) => { cx.sleepHook = () => new Promise((r) => waits.push(r)); });
+  // Sleeps end until this holds, and none after it. The calls a second after what is out then is done.
+  const upTo = async (there, done = there) => {
+    expect(await waitFor(() => { if (!there()) wake(); return there(); })).toBe(true);
+    expect(await waitFor(done)).toBe(true);
+    await sleep(1000);
+    return serverCalls().filter((c) => c !== "same").join(" ");
+  };
+  expect(await upTo(() => windowState().ws != null)).toBe("");
+  const kept = join(H.local.root, ".cache/agent-threads");
+  const inPlace = () => existsSync(kept) && readdirSync(kept).some((n) => /^core-[0-9a-f]+$/.test(n) && existsSync(join(kept, n, "core/rpc.sh")));
+  expect(await upTo(() => serverCalls().includes("sh"), inPlace)).toBe("remote.sh sh");
+  expect(await waitFor(() => { wake(); return onServer(v); }, 30000)).toBe(true);
+  expect(serverCalls()).toContain("--ws");
 });
 
 test("an answer that failed takes the link down, and one that never comes is waited for no longer than the link", async () => {
