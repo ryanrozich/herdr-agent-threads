@@ -5320,7 +5320,15 @@ export default class Threads extends View {
     if (job.from.si !== L) return false;
     const turns = S[L].turns;
     if (turns.length < job.lens[L]) return false;
-    return job.from.ti <= this.firstChanged(turns, job.lens[L], job.vers[L], job.open);
+    return job.from.ti <= this.lateChange(S[L], this.firstChanged(turns, job.lens[L], job.vers[L], job.open), job.vers[L]);
+  }
+
+  // One far back can change by itself, by a tool's late result: the first such turn before safe,
+  // or safe. One still open gets every new version with nothing in its row changed, but a read
+  // through a server puts a new copy in its place, and the row is to hold that one (no()).
+  lateChange(s, safe, ver) {
+    for (let i = 0; i < safe; i++) { const t = s.turns[i]; if (t.v > ver && (t.done || s.srv)) return i; }
+    return safe;
   }
 
   // The first turn that can have changed since a build that had n turns, at session version ver,
@@ -5359,7 +5367,7 @@ export default class Threads extends View {
     const turns = S[L].turns;
     const was = b.lens[L];
     if (turns.length < was || was < 2) return null;
-    const safe = this.firstChanged(turns, was, b.vers[L], b.open);
+    const safe = this.lateChange(S[L], this.firstChanged(turns, was, b.vers[L], b.open), b.vers[L]);
     for (let k = b.marks.length - 1; k >= 0; k--) {
       const m = b.marks[k];
       if (m.ti <= safe) return { ...m, marks: b.marks.slice(0, k) };
