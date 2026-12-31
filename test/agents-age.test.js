@@ -240,16 +240,17 @@ test("of the other agents: Codex by who has the session's file open, OpenCode un
   const fd = openSync(file, "a");
   try { expect(Math.abs(await etime("codex", PID, file) - process.uptime() * 1000)).toBeLessThan(5000); } finally { closeSync(fd); }
   // An older program has it open too, and then only that one.
-  symlinkSync(Bun.which("sleep"), join(dir, "codex"));
-  const older = Bun.spawn(["sh", "-c", 'exec 3>>"$1"; exec "$2" 60', "sh", file, join(dir, "codex")]);
+  // A shell under its name: some sleep programs run under none but their own.
+  symlinkSync(Bun.which("sh"), join(dir, "codex"));
+  const older = Bun.spawn(["sh", "-c", 'exec 3>>"$1"; exec "$2" -c "read x"', "sh", file, join(dir, "codex")], { stdin: "pipe" });
   spawned.push(older);
   await new Promise((r) => setTimeout(r, 3000));
   const own = Bun.spawn(["sh", "-c", 'exec 3>>"$1"; exec sleep 60', "sh", file]);
   spawned.push(own);
   await waitFor(() => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(own.pid)]).stdout.toString().includes("sleep"));
   expect(await etime("codex", own.pid, file)).toBeGreaterThan(2000);
-  symlinkSync(Bun.which("sleep"), join(dir, "opencode"));
-  const other = Bun.spawn([join(dir, "opencode"), "60"], { cwd: dir });
+  symlinkSync(Bun.which("sh"), join(dir, "opencode"));
+  const other = Bun.spawn([join(dir, "opencode"), "-c", "read x"], { cwd: dir, stdin: "pipe" });
   spawned.push(other);
   await waitFor(() => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(other.pid)]).stdout.toString().includes("opencode"));
   // It is a child of this process, so it is asked for one that is not its parent.
