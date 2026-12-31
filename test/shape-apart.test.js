@@ -83,7 +83,9 @@ async function farBack(drawMs) {
   expect(until(() => !v.scrollTo && !v.anchor, 10000)).toBe(true);
   // Where turn 41 is on screen.
   const y = () => { const i = v.rows().findIndex((r) => r.key === "0:41"); let a = 0; for (let k = 0; k < i; k++) a += v.slotsMemo[k]; return a - sim.off; };
-  return { v, cx, s, sim, until, y, now: () => T, draws: () => draws, longest: () => longest, reset: () => { draws = 0; longest = 0; }, inDraw: () => inDraw };
+  // The timers due now, with no draw between them.
+  const timers = () => { for (let k = 0; k < 6; k++) { spend(5); for (const x of q.filter((x) => x.at <= T)) { q.splice(q.indexOf(x), 1); x.fn(cx); } } };
+  return { v, cx, s, sim, until, y, timers, now: () => T, draws: () => draws, longest: () => longest, reset: () => { draws = 0; longest = 0; }, inDraw: () => inDraw };
 }
 
 const left = (v) => v.staleRows?.length ?? 0;
@@ -180,4 +182,41 @@ test("one share: the next timer goes on, or a draw at once when a row in view ha
   expect(i).toBeGreaterThan(0);
   v.viewRange = [i, i + 2];
   expect(share()).toEqual(["draw"]);
+}, 60000);
+
+test("agent messages hidden while the rows get their shape are all folded", async () => {
+  const p = await farBack(38);
+  const { v, cx, s } = p;
+  for (let k = 4; k <= N; k += 4) Object.assign(s.turns[k - 1], { agent: { name: "helper" } });
+  v.changePrefs({ agentTurns: true }, cx);
+  s.version++;
+  cx.notify();
+  expect(p.until(() => v.apart === true && left(v) > 500, 20000)).toBe(true);
+  p.until(() => false, 60);
+  // Hidden between two draws: the timers that are due come before the next draw.
+  v.setAgents(false, cx);
+  p.timers();
+  cx.notify();
+  expect(p.until(() => !left(v) && !v.rowJob, 60000)).toBe(true);
+  p.until(() => false, 500);
+  const whole = v.allRows().filter((r) => r.kind === "turn" && r.turn.agent && !r.fold);
+  expect([v.allRows().filter((r) => r.kind === "afold").length, whole.map((r) => r.key)]).toEqual([N / 4, []]);
+}, 60000);
+
+test("a reader who follows gets them the same way, with the end on screen in every draw", async () => {
+  const p = await farBack(38);
+  const { v, cx, sim } = p;
+  expect(p.until(() => v.apart === true, 5000)).toBe(true);
+  v.key(keyEv("end"), cx);
+  cx.notify();
+  p.until(() => false, 300);
+  const n = left(v);
+  expect([v.follow, n > 500]).toEqual([true, true]);
+  const off = [];
+  const { render } = v;
+  v.render = function (...a) { const r = render.apply(this, a); off.push(Math.round(v.slotsMemo.reduce((x, y) => x + y, 0) - v.listH - sim.off)); return r; };
+  p.reset();
+  expect(p.until(() => !left(v), 60000)).toBe(true);
+  expect(p.draws()).toBeLessThan(n / 40);
+  expect(off.filter((d) => Math.abs(d) > 1)).toEqual([]);
 }, 60000);

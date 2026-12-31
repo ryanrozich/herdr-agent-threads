@@ -4907,9 +4907,8 @@ export default class Threads extends View {
 
   // ---- what is shown ----
 
-  // List items and their heights, rebuilt only when something they show changed.
-  rows() {
-    const status = this.openStatus();
+  // What the rows are of now (key), and its parts: rows() builds them again when it is another one.
+  rowsAsk(status) {
     const P = this.prefs;
     const sess = this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}`).join(",");
     // What the rows depend on besides the sessions: the open and shown parts of each turn
@@ -4927,6 +4926,13 @@ export default class Threads extends View {
     ].join("|");
     const rest = `${this.turnSets().map((x) => [...x].join(",")).join("|")}|${this.callVer ?? 0}|${other}`;
     const key = this.openHeld(rest) ?? `${sess}|${rest}`;
+    return { key, rest, other };
+  }
+
+  // List items and their heights, rebuilt only when something they show changed.
+  rows() {
+    const status = this.openStatus();
+    const { key, rest, other } = this.rowsAsk(status);
     // A splice Herdr stopped halfway (spliceRows) is followed by a build of every row, even when
     // the key is back to the rows' own: a card closed again before the next draw.
     if (this.splicing) this.rowsKey = null;

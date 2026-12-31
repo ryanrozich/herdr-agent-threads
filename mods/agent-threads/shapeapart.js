@@ -16,10 +16,11 @@ const APART_DRAW_MS = 400;
 const APART_ROOM_MS = 12;
 
 // Whether the rows that wait for a shape can get it apart from a draw: no draw has the time, and
-// nothing waits for them there (a scroll, a place that is held, an opening, a build).
+// nothing waits for them there (a scroll to a turn, a place that is held, an opening, a build). A
+// reader who follows is held to the end in each draw, and between two of them nothing moves.
 function canApart(p) {
   if (p.light || p.frameRoom() >= APART_ROOM_MS || !p.staleRows?.length || p.otherLeft) return false;
-  return !(p.rowJob || p.splicing || p.rowsKey == null || p.scrollTo || p.toBottom || p.anchor || p.openActive() || p.openHold || p.view === "pinned");
+  return !(p.rowJob || p.splicing || p.rowsKey == null || p.scrollTo || p.anchor || p.openActive() || p.openHold || p.view === "pinned");
 }
 
 // Whether a row in view has no shape yet, as after a turn of the wheel to rows not reached so far.
@@ -28,7 +29,10 @@ const bareInView = (p) => (p.rowsMemo ?? []).slice(...(p.viewRange ?? [0, 0])).s
 // One timer's share. True when it was taken here, and the next timer is asked for or a draw is; false
 // when the next draw is to do it, as ever. again: asks for the next timer, after some ms.
 export function shapeApart(p, cx, again) {
-  if (!canApart(p)) { p.apartAt = null; p.apart = false; return false; }
+  const status = p.openStatus();
+  // Only rows of what is asked for now, as in a draw (rows): with a setting changed since, the old ones
+  // would be kept as if they were the new (closedCached), such as agent messages that were hidden.
+  if (!canApart(p) || p.rowsKey !== p.rowsAsk(status).key) { p.apartAt = null; p.apart = false; return false; }
   p.apartAt ??= Date.now();
   // They come first (shapeInView), and their draw at once.
   const bare = bareInView(p);
@@ -36,7 +40,7 @@ export function shapeApart(p, cx, again) {
   const was = p.shapeBudget;
   p.shapeBudget = APART_MS;
   // What the rows are made of changed (pasted images): the next draw builds them all.
-  try { if (!p.reshapeStale(p.openStatus())) p.rowsKey = null; } finally { p.shapeBudget = was; }
+  try { if (!p.reshapeStale(status)) p.rowsKey = null; } finally { p.shapeBudget = was; }
   p.apart = p.rowsKey != null && p.staleRows?.length > 0;
   if (p.apart && !bare && Date.now() - p.apartAt < APART_DRAW_MS) again(APART_GAP_MS);
   else { p.apartAt = null; cx.notify(); }
