@@ -9,8 +9,10 @@
 #          is not parsed here; a whole toolResult line reads the same
 #   m      token use of one model response  {id, m, e, u: {i,o,cr,cc}, ts}
 #   e      error message  {t}
-#   d      end of a turn  {ts}, with no ms: the pane counts from the prompt
-#   i      an aborted turn  {ts}
+#   d      end of a turn  {ts}, with no ms: the pane counts from the prompt. er: "<entry id>" when its
+#          last response failed or was cut off, with len: 1 when it was cut off at the output limit
+#   again  Pi leaves such a response out of what the model sees, to ask for it again  {id: "<entry id>"}
+#   i      an aborted turn  {ts, own: 1}: written as it stopped
 #   c      compaction  {ts}
 #   title  the session's name (/name)  {t}
 #   h      the model's thinking, only with --arg reasoning 1 (extract.sh's "reasoning" argument, for the
@@ -97,12 +99,14 @@ def thought:
   | if $marked or . == $gone then split($gone) | join("") else . end
   | gsub("^\\s+|\\s+$"; "");
 
+# A response that failed has run none of its calls (Pi's agent loop ends there), and one it was
+# still writing is cut off: they are left out.
 def reply($l; $m):
   ( $m.content[]? | select(type == "object")
     | if .type == "text" and ((.text // "") | length) > 0 then {k: "t", t: (.text | cap)} + (if $m.stopReason == "stop" then {a: 1} else {} end) + (if ($l.id | type) == "string" then {id: $l.id} else {} end)
       elif .type == "thinking" and ($ARGS.named.reasoning // "") == "1" then
         thought as $r | if ($r | length) > 0 then {k: "h", t: ($r | cap), ts: $l.timestamp} else {k: "h", w: 1, ts: $l.timestamp} end
-      elif .type == "toolCall" then {k: "u", n: (.name // "tool"), id: .id, ts: $l.timestamp}
+      elif .type == "toolCall" and $m.stopReason != "error" then {k: "u", n: (.name // "tool"), id: .id, ts: $l.timestamp}
       else empty end ),
   # input leaves out the cached tokens already, and output counts reasoning.
   ( $m.usage // null
@@ -111,8 +115,10 @@ def reply($l; $m):
        e: (($m.thinkingLevel // "off") | if . == "off" then null else . end), ts: $l.timestamp,
        u: {i: (.input // 0), o: (.output // 0), cr: (.cacheRead // 0), cc: (.cacheWrite // 0)}} ),
   ( if $m.stopReason == "error" then {k: "e", t: (($m.errorMessage // "error") | tostring | cap)} else empty end ),
-  ( if $m.stopReason == "aborted" then {k: "i", ts: $l.timestamp}
-    elif $m.stopReason == "stop" or $m.stopReason == "length" or $m.stopReason == "error" then {k: "d", ts: $l.timestamp}
+  ( if $m.stopReason == "aborted" then {k: "i", ts: $l.timestamp, own: 1}
+    elif $m.stopReason == "stop" then {k: "d", ts: $l.timestamp}
+    elif $m.stopReason == "error" then {k: "d", ts: $l.timestamp, er: $l.id}
+    elif $m.stopReason == "length" then {k: "d", ts: $l.timestamp, er: $l.id, len: 1}
     else empty end );
 
 (fromjson? // empty) | select(type == "object")
@@ -126,6 +132,7 @@ def reply($l; $m):
           ($m.content | if type == "string" then . elif type == "array" and (.[0] | type) == "object" and .[0].type == "text" then .[0].text else null end))
       else empty end
   elif $l.type == "_x" then result($l.ids[0]?; $l.ts; $l.err; $l.o)
+  elif $l.type == "context_edit" and ($l.targetId | type) == "string" and ($l | has("replacement")) and $l.replacement == null then {k: "again", id: $l.targetId}
   elif $l.type == "compaction" then {k: "c", ts: $l.timestamp}
   elif $l.type == "session_info" and ($l.name | type) == "string" and ($l.name | length) > 0 then {k: "title", t: $l.name}
   elif $l.type == "model_change" then {k: "ctx", m: ($l.modelId // null), e: null}

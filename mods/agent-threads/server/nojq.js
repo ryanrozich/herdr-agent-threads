@@ -519,7 +519,7 @@ function piReply(l, m, emit, named) {
     else if (b.type === "thinking" && (named.reasoning ?? "") === "1") {
       const r = piThought(b);
       emit(len(r) > 0 ? { k: "h", t: cap(r), ts } : { k: "h", w: 1, ts });
-    } else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
+    } else if (b.type === "toolCall" && stop !== "error") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
   }
   const u = alt(() => get(m, "usage"), () => null);
   if (isObj(u) && gt0(alt(() => get(u, "totalTokens"), () => 0))) {
@@ -529,8 +529,9 @@ function piReply(l, m, emit, named) {
       u: { i: n("input"), o: n("output"), cr: n("cacheRead"), cc: n("cacheWrite") } });
   }
   if (stop === "error") emit({ k: "e", t: cap(tostr(alt(() => get(m, "errorMessage"), () => "error"))) });
-  if (stop === "aborted") emit({ k: "i", ts });
-  else if (stop === "stop" || stop === "length" || stop === "error") emit({ k: "d", ts });
+  if (stop === "aborted") emit({ k: "i", ts, own: 1 });
+  else if (stop === "stop") emit({ k: "d", ts });
+  else if (stop === "error" || stop === "length") emit({ k: "d", ts, er: get(l, "id"), ...(stop === "length" ? { len: 1 } : {}) });
 }
 function piResult(id, ts, err, o, emit) {
   if (typeof id !== "string") return;
@@ -552,7 +553,8 @@ function extractPi(l, emit, named) {
   } else if (ty === "_x") {
     const ids = get(l, "ids");
     piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), emit);
-  } else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
+  } else if (ty === "context_edit" && typeof get(l, "targetId") === "string" && l.replacement === null) emit({ k: "again", id: l.targetId });
+  else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
   else if (ty === "session_info" && typeof get(l, "name") === "string" && len(l.name) > 0) emit({ k: "title", t: l.name });
   else if (ty === "model_change") emit({ k: "ctx", m: alt(() => get(l, "modelId"), () => null), e: null });
 }

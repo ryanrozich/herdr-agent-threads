@@ -46,6 +46,7 @@
 // prompt is the message without its wrapper tags. A typed prompt a sender rule matches is
 // an agent message too (ruleSender).
 
+import { ended, runsOn } from "./again.js";
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 import { apartOf, placeOf, turnBy } from "./held.js";
 import { hash } from "./ids.js";
@@ -664,6 +665,7 @@ function applyOne(s, e) {
       if (e.k === "d" || e.k === "s") return;
     }
   }
+  runsOn(s, e);
   const cur = s.turns[s.turns.length - 1];
   switch (e.k) {
     case "p": {
@@ -812,6 +814,7 @@ function applyOne(s, e) {
         s.guess = null;
       } else if (end && cur.ts) cur.durationMs = Math.max(cur.durationMs, end - cur.ts);
       closeOpen(s, cur, end, e);
+      ended(s, cur, e);
       return;
     }
     case "s": {
@@ -834,6 +837,13 @@ function applyOne(s, e) {
       for (const t of s.open) t.done = true;
       if (s.clock) for (const t of s.open) clockEnd(t, e);
       last.interrupted = true;
+      // Pi writes its stop as it stops (own), so the turn ran until then. Another agent's line can
+      // come minutes later, and gives no time.
+      const end = e.own ? ms(e.ts) : null;
+      if (end != null) {
+        for (const t of s.open) t.endTs = end;
+        if (last.ts) last.durationMs = Math.max(last.durationMs, end - last.ts);
+      }
       s.open = [];
       s.followActive = false;
       return;
