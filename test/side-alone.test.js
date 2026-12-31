@@ -451,3 +451,139 @@ test("a key pressed for a second column is not dropped with the first, closed on
   runs(300);
   expect(sent()).toContainEqual(["resize", "p2", v.readingPx()]);
 });
+
+test("w and y pressed while the column waits: y reads the widths w left", async () => {
+  const { v, cx, settle, runs } = await waiting();
+  v.fitToReading(cx);
+  v.openTraj(cx);
+  settle("p3", 0);
+  measured("p2", 1057);
+  measured("p3", 438);
+  H.log = [];
+  runs(300);
+  // w alone: the column still reports its old width, and then the Chat does.
+  expect(sent()).toEqual([["resize", "p3", 597]]);
+  measured("p3", 595);
+  runs(300);
+  expect(sent().length).toBe(1);
+  measured("p2", 900);
+  runs(150);
+  expect(sent()[1]).toEqual(["split", "p2"]);
+});
+
+test("a key kept waits for the Chat's new width too, not only for the column's", async () => {
+  const { v, cx, settle, runs } = await waiting();
+  measured("p2", 1498);
+  v.openTraj(cx);
+  settle("p3", 0);
+  measured("p3", 438);
+  H.log = [];
+  runs(300);
+  expect(sent()).toEqual([]);
+  measured("p2", 1057);
+  runs(150);
+  expect(sent()[0]).toEqual(["split", "p2"]);
+});
+
+test("beside a terminal, w kept with y runs while the Inspector opens, as one pressed then does", async () => {
+  const { v, cx, come, settle, runs } = await waiting();
+  v.openTraj(cx);
+  v.fitToReading(cx);
+  settle("p3", 300);
+  measured("p3", 438);
+  H.log = [];
+  runs(150);
+  expect(sent()[0]).toEqual(["split", "p2"]);
+  come("p4");
+  v.settleSplit(cx);
+  runs(150);
+  expect(v.splitAsk?.made).toBe("p4");
+  expect(sent()).toContainEqual(["resize", "p2", v.readingPx()]);
+});
+
+test("w right after the Inspector opened in such a row waits for the widths", async () => {
+  const { v, cx, runs } = await inspector(0);
+  measured("p2", 1498);
+  state.shared["threads.trajByTerminal"] = { t4: { pane: "p3" } };
+  H.log = [];
+  v.fitToReading(cx);
+  runs(200);
+  expect(sent()).toEqual([]);
+  measured("p2", 937);
+  measured("p3", 558);
+  runs(150);
+  expect(sent()).toEqual([["resize", "p3", 937 + 558 + 4 - v.readingPx()]]);
+});
+
+test("- and = before the column has a width are done from the width it gets, in the Chat and in the column", async () => {
+  for (const inColumn of [false, true]) {
+    const { v, cx, settle, runs } = await waiting();
+    measured("p2", 1498);
+    measured("p3", 0);
+    let by = v;
+    let its = cx;
+    if (inColumn) {
+      const props = state.props;
+      state.props = { ...props, view: "pinned" };
+      by = new Threads();
+      its = makeCx();
+      by.init(state.props, its);
+      state.props = props;
+      by.me = () => state.panes.find((p) => p.pane === "p3");
+      by.mainPane = () => state.panes.find((p) => p.pane === "p2");
+      by.firstSizeAt = Date.now();
+    }
+    const both = (ms) => { for (let i = 0; i < ms; i += 50) { runs(50); if (inColumn) its.flush(50, 1); } };
+    H.log = [];
+    by.resizeColumn(40, its);
+    by.resizeColumn(40, its);
+    both(100);
+    expect(sent().filter((x) => x[1] === "p3" && typeof x[2] === "number")).toEqual([]);
+    expect(state.shared["threads.pinWidth"]?.px).toBe(undefined);
+    settle("p3", 0);
+    both(100);
+    expect(sent().filter((x) => x[1] === "p3" && typeof x[2] === "number")).toEqual([["resize", "p3", 440]]);
+    measured("p2", 1057);
+    measured("p3", 438);
+    both(100);
+    expect(sent().filter((x) => x[1] === "p3" && typeof x[2] === "number").map((x) => x[2])).toEqual([440, 480, 520]);
+    expect(state.shared["threads.pinWidth"].px).toBe(520);
+  }
+});
+
+test("= still widens a column that has stood at no width for long", async () => {
+  const { v, cx, runs } = await column(0);
+  measured("p2", 1057);
+  runs(2000);
+  measured("p3", 0);
+  H.log = [];
+  v.resizeColumn(40, cx);
+  expect(sent().filter((x) => x[1] === "p3").length).toBe(1);
+});
+
+test("in such a row w kept with y waits until the Inspector has its width", async () => {
+  const { v, cx, come, settle, runs } = await waiting();
+  v.openTraj(cx);
+  v.fitToReading(cx);
+  settle("p3", 0);
+  measured("p2", 1057);
+  measured("p3", 438);
+  H.log = [];
+  runs(150);
+  expect(sent()[0]).toEqual(["split", "p2"]);
+  come("p4");
+  v.settleSplit(cx);
+  runs(150);
+  expect(v.splitAsk?.made).toBe("p4");
+  expect(sent().filter((x) => x[1] === "p2" && x[2] === v.readingPx())).toEqual([]);
+  const at = v.fitToReading;
+  let done = 0;
+  v.fitToReading = (c) => { done++; return at.call(v, c); };
+  settle("p4", 0);
+  runs(200);
+  expect(done).toBe(0);
+  measured("p2", 500);
+  measured("p4", sent().filter((x) => x[1] === "p4").at(-1)[2] - 2);
+  runs(150);
+  expect(done).toBe(1);
+});

@@ -22,7 +22,7 @@ const FIRST_WIDTH = 1500;
 // take a terminal's room, whose own weight may be in the hundreds after a drag.
 const LOOK_WEIGHT = 1000;
 const LOOK_MS = 400;
-// How often a key pressed meanwhile looks for the widths just sent, and for how long at most.
+// How often a key kept meanwhile looks for the widths just sent, and for how long at most.
 const KEY_LOOK = 50;
 const KEY_WAIT = 1000;
 // The narrowest side pane w leaves, and the widest Pinned column (main.js resizeColumn).
@@ -42,7 +42,7 @@ export const noRest = (w) => Number.isFinite(w) && w <= NO_ROOM;
 // terminal shares the row. a.stack: one under the other, so no px at all.
 export function settleColumn(t, a, cx) {
   // Closed meanwhile: the ask ends, and the Chat, at a px until now, is weighed again.
-  if (!panes().some((p) => p.pane === a.made)) { t.splitAsk = null; t.weighAt = Date.now() + 500; return; }
+  if (!panes().some((p) => p.pane === a.made)) { t.splitAsk = null; t.sized = { made: a.made }; t.weighAt = Date.now() + 500; return; }
   const me = t.me();
   if (a.back) { run("pane.focus", { pane: a.back }); a.back = null; }
   const now = Date.now();
@@ -60,9 +60,10 @@ export function settleColumn(t, a, cx) {
     }
   }
   t.splitAsk = null;
-  t.sized = Object.assign(a, { sizedAt: now, sent: me && noRest(w) ? a.want : a.px });
   if (a.stack) return;
-  if (me && noRest(w)) {
+  const alone = me && noRest(w);
+  sized(t, a.made, alone ? a.want : a.px, me?.pane, alone || (a.chat != null && Math.abs(shared(WIDTH_KEY)?.[me?.pane] + PANE_FRAME - a.chat) > 2));
+  if (alone) {
     run("layout.resize", { id: a.made, px: a.want });
     fillRow(t, me.pane, a.made, cx);
     return;
@@ -76,43 +77,64 @@ export function settleColumn(t, a, cx) {
   if (r && me) t.rowPlan = { probe: a.made, t: a.px, S: r.S, Rr: r.T + (r.m - r.chat), held: { [me.pane]: r.chat, [r.trajPane]: r.traj }, at: now };
 }
 
-// A key (t[name]) that sizes or splits the row, pressed while a column opens: from v's press until
-// the column reports the width it was sent it is kept, and done after that, once for each key.
-// False when no column opens.
+// The side pane made was just sent px. moves: that changes the Chat's width too.
+export function sized(t, made, px, chat, moves) {
+  t.sized = { made, px, chat, at: Date.now(), was: moves ? shared(WIDTH_KEY)?.[chat] : null };
+}
+const closed = (a) => !panes().some((p) => p.pane === a.made);
+// Whether both panes report what they were sent: a width read before that is an old one.
+function inPlace(a) {
+  const w = shared(WIDTH_KEY) ?? {};
+  return a.done ||= closed(a) || (Math.abs(w[a.made] + PANE_FRAME - a.px) <= 2 && !(a.was != null && w[a.chat] === a.was));
+}
+const waits = (a) => Boolean(a) && Date.now() - a.at < KEY_WAIT && !inPlace(a);
+
+// A key (t[name]) that sizes or splits the row, pressed from v's press until the column is in place,
+// or before the size sent last is: kept, and done after that, once for each key. False when there is
+// nothing to wait for.
 export function later(t, name, cx) {
-  const a = t.splitAsk ?? t.sized;
-  if (!a || a.map || !cx?.timer || (!t.splitAsk && (Date.now() - a.sizedAt >= KEY_WAIT || inPlace(a)))) return false;
-  if (t.kept?.a !== a) watchKeys(t, t.kept = { a, keys: new Map() }, cx);
+  if (!cx?.timer || t.kept?.runs || t.splitAsk?.map) return false;
+  if (!t.splitAsk && !t.kept && !waits(t.sized)) return false;
+  if (!t.kept) watchKeys(t, t.kept = { keys: new Map(), runs: false }, cx);
   t.kept.keys.set(name, t.dockAsk);
   return true;
 }
-const closed = (a) => Boolean(a.made) && !panes().some((p) => p.pane === a.made);
-const inPlace = (a) => a.stack || !a.made || closed(a) || Math.abs((shared(WIDTH_KEY)?.[a.made] ?? -9) + PANE_FRAME - a.sent) <= 2;
+// One key at a time: the next one reads the widths the last one left.
 function watchKeys(t, kept, cx) {
-  const { a, keys } = kept;
+  const { keys } = kept;
   let from = null;
   let was = null;
   const look = (cx) => {
-    // The ask has a limit of its own (a.until).
-    if (t.splitAsk !== a) {
-      from ??= Date.now();
-      const chat = shared(WIDTH_KEY)?.[t.me()?.pane];
-      if ((chat === was && inPlace(a)) || Date.now() - from >= KEY_WAIT) {
-        if (t.kept === kept) t.kept = null;
-        for (const [name, dock] of keys) {
-          // With the column gone the Chat may be alone in its column, where w's px would be a height.
-          if (name === "fitToReading" && closed(a)) continue;
-          t.dockAsk = dock;
-          try { t[name](cx); } finally { t.dockAsk = null; }
-        }
-        cx.notify();
-        return;
-      }
-      was = chat;
-    }
-    t.after(cx, KEY_LOOK, look);
+    // An ask has a limit of its own (until). The Inspector's beside a terminal is not waited for, as a
+    // key pressed during it is not: w leaves that terminal more than after it.
+    if (t.splitAsk && !(t.splitAsk.map && !fillsRow(t, t.me()?.pane))) { t.sized = from = was = null; t.after(cx, KEY_LOOK, look); return; }
+    from ??= Date.now();
+    const chat = shared(WIDTH_KEY)?.[t.me()?.pane];
+    if (Date.now() - from < KEY_WAIT && (chat !== was || (t.sized && !inPlace(t.sized)))) { was = chat; t.after(cx, KEY_LOOK, look); return; }
+    const [name, dock] = keys.entries().next().value;
+    keys.delete(name);
+    from = was = null;
+    if (keys.size) t.after(cx, KEY_LOOK, look);
+    else t.kept = null;
+    // With the column gone the Chat may be alone in its column, where w's px would be a height.
+    if (name === "fitToReading" && t.sized && closed(t.sized)) return;
+    t.dockAsk = dock;
+    kept.runs = true;
+    try { t[name](cx); } finally { t.dockAsk = null; kept.runs = false; }
+    cx.notify();
   };
   t.after(cx, KEY_LOOK, look);
+}
+
+// - and = while the side pane id, just opened, has no width yet: true, and the step is done once it
+// has one. A step from no width would be kept as the width the reader chose. In the side pane itself
+// its own age says that it just opened.
+export function stepLater(t, id, d, cx) {
+  const opens = cx?.timer && noRest(shared(WIDTH_KEY)?.[id]) && (t.pinnedPane || t.trajPane ? Date.now() - (t.firstSizeAt ?? 0) < FIRST_WIDTH : t.splitAsk?.made === id || (t.sized?.made === id && waits(t.sized)));
+  if (opens) t.after(cx, KEY_LOOK, (cx) => t.resizeColumn(d, cx));
+  // The step writes both widths itself: nothing sent before it is waited for.
+  else t.sized = null;
+  return Boolean(opens);
 }
 
 // The Chat takes the rest of the row by weight, whatever the window does, beside the side pane id.
@@ -138,6 +160,7 @@ export function fitAlone(t, chat, px, cx) {
   const key = traj ? "threads.trajWidth" : "threads.pinWidth";
   setShared(key, { ...(shared(key) ?? {}), not: to });
   run("layout.resize", { id: side, px: to });
+  sized(t, side, to, chat, Math.abs(w[side] + PANE_FRAME - to) > 2);
   t.say(both - to === px ? `Threads at the reading width, ${px} px` : `Threads at ${both - to} px: the pane beside it goes no further`, "fold-horizontal", cx);
   return true;
 }

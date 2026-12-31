@@ -29,7 +29,7 @@
 //   (an absolute path, tests and demos only) reads sessions from another folder than
 //   ~/.claude. props().debug shows render timings in the header.
 
-import { aloneIn, fillRow, fillsRow, fitAlone, later, leftAlone, noRest, settleColumn, splitKeep } from "./alone.js";
+import { aloneIn, fillRow, fillsRow, fitAlone, later, sized, stepLater, leftAlone, noRest, settleColumn, splitKeep } from "./alone.js";
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_list, TextView, Editor, EditorState } from "gpui-base";
 // ScrollHandle (a plain scroll area's position, which j and k move in the image viewer's
@@ -6658,7 +6658,7 @@ export default class Threads extends View {
       return;
     }
     run("layout.resize", { id: a.made, px: fit.traj });
-    if (alone) return;
+    if (alone) { sized(this, a.made, fit.traj, me?.pane, true); return; }
     if (fit.chat < a.chat && me) run("layout.resize", { id: me.pane, px: fit.chat });
     // The Chat's width from before the Trajectory, whether it gave the Trajectory room or only
     // the px its landing may take: the width it goes back to when the Trajectory closes.
@@ -6788,6 +6788,7 @@ export default class Threads extends View {
     // One under the other: a px or a weight here would be a height. Nothing, and in the Chat or
     // the column a notice.
     if (this.stacked()) { if (!this.trajPane) this.say("- and = set widths of panes side by side: these are one under the other", "info", cx); return true; }
+    if (stepLater(this, col.pane, d, cx)) return true;
     const w = shared(WIDTH_KEY) ?? {};
     // Herdr's px size for a pane is its measured width plus the pane's 1 px frame each side.
     const next = columnResize(w[col.pane] + PANE_FRAME, w[main.pane] + PANE_FRAME, d, traj ? TRAJ_MAX : 640, mainMin);
