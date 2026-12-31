@@ -75,6 +75,7 @@ export function heldRead(span = SPAN) {
 }
 
 const made = [];
+const isPage = (r) => r.before != null && !r.summary;
 let views = [];
 // The real server for machine `on`. st: rev (hello gives turns as this revision), refuse (every
 // request from the end is refused), later (that many first pages answer timeout), failOlder
@@ -98,8 +99,8 @@ export function endServer(on, st = {}) {
     const end = req.op === "turns" && req.from === "end";
     if (end && st.refuse) return failure(req.id, "bad_request", "from is not a field of turns here");
     if (end && req.before == null && st.later > 0) { st.later--; return failure(req.id, "timeout", "a made-up timeout"); }
-    if (end && req.before != null && st.failOlder > 0) { st.failOlder--; return failure(req.id, "internal", "a made-up failure"); }
-    if (end && req.before != null && st.gate) await st.gate;
+    if (end && isPage(req) && st.failOlder > 0) { st.failOlder--; return failure(req.id, "internal", "a made-up failure"); }
+    if (end && isPage(req) && st.gate) await st.gate;
     if (req.op === "search" && st.failSearch) return failure(req.id, "internal", "a made-up failure");
     if (req.op === "ledger" && st.noLedger) return failure(req.id, "unknown_op", "ledger is not an op here");
     if (req.op === "ledger" && st.failLedger > 0) { st.failLedger--; return failure(req.id, "internal", "a made-up failure"); }
@@ -186,7 +187,9 @@ export const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => `prom
 // The requests from the end, the ones for a page before a number, and the pulls from a cursor
 // or from the top.
 export const ends = (st) => st.reqs.filter((r) => r.op === "turns" && r.from === "end");
-export const older = (st) => ends(st).filter((r) => r.before != null);
+// The page of one summary that asks for the count of hidden turns alone (endwin.js countOlder) is not a page of turns.
+export const older = (st) => ends(st).filter(isPage);
+export const tallies = (st) => ends(st).filter((r) => r.summary);
 export const pulls = (st) => st.reqs.filter((r) => r.op === "turns" && r.from !== "end");
 // The line over the list's turns, and each held turn's number as its row shows it.
 export const note = (v) => v.rows().find((r) => r.key === "tail:0")?.text ?? null;

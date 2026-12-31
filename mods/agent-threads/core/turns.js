@@ -974,10 +974,9 @@ function saidOwn(turn, turns, agent) {
 // (core/senders.js parseSenders), whatever rules the session is marked by: what a pane with
 // them does not show while agent messages are hidden (ui.js isShown). The rules are run only
 // on a turn whose reply does not already settle it.
-export function hiddenBy(rules, turn, turns) {
-  const agent = (t) => (typedTurn(t) ? ruleSender(rules, t.prompt) != null : Boolean(t.agent));
-  return !saidOwn(turn, turns, agent) && agent(turn);
-}
+export const hiddenBy = (rules, turn, turns) => !saidOwn(turn, turns, (t) => agentBy(rules, t)) && agentBy(rules, turn);
+// Whether a turn is an agent message under these rules.
+export const agentBy = (rules, t) => (typedTurn(t) ? ruleSender(rules, t.prompt) != null : Boolean(t.agent));
 
 // What every background update after the reply said, in order, one paragraph each: the
 // text under LATEST UPDATE. The last of turn.updates is always latest, so it is the earlier
