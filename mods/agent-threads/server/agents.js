@@ -222,7 +222,7 @@ export function createAgents() {
     const wrote = Math.max(at, (await stat(join(dir, "journal.jsonl")))?.mtimeMs ?? 0);
     const begun = agents.map((a) => a.started).filter((t) => t != null);
     const row = {
-      run, name: str(end?.workflowName) ?? str(script?.slice(0, -`-${run}.js`.length)), state: status == null ? (wrote < cut ? "stopped" : "open") : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed",
+      run, name: str(end?.workflowName) ?? str(script?.slice(0, -`-${run}.js`.length)), state: status == null ? (wrote < cut && !agents.some((a) => a.state === "open") ? "stopped" : "open") : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed",
       count: agents.length, states: statesOf(agents), started: begun.length ? Math.min(...begun) : null, at,
     };
     return { row, agents };

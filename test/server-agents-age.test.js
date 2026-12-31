@@ -76,12 +76,14 @@ test("a workflow run nobody has written in since the program began is stopped, a
   // One agent had its answer in, and the other was cut off.
   S.agent("e", 90, { run: "wf_half" });
   S.agent("f", 90, { run: "wf_half", end: true });
+  // One whose file was written just now, though its last message is old.
+  S.agent("h", 90, { run: "wf_file", touched: 5 });
   // It goes on in the new program, whose agents have not written yet.
   S.agent("g", 90, { run: "wf_again" });
   S.journal("wf_again", 1);
   const runs = async (more) => Object.fromEntries((await S.ask(more)).runs.map((r) => [r.run, [r.state, r.states.open, r.states.stopped]]));
-  expect(await runs()).toEqual({ wf_old: ["open", 1, 0], wf_on: ["open", 2, 0], wf_done: ["done", 0, 0], wf_half: ["open", 1, 0], wf_again: ["open", 1, 0] });
-  expect(await runs({ age: 30 * MIN })).toEqual({ wf_old: ["stopped", 0, 1], wf_on: ["open", 1, 1], wf_done: ["done", 0, 0], wf_half: ["stopped", 0, 1], wf_again: ["open", 0, 1] });
+  expect(await runs()).toEqual({ wf_old: ["open", 1, 0], wf_on: ["open", 2, 0], wf_done: ["done", 0, 0], wf_half: ["open", 1, 0], wf_file: ["open", 1, 0], wf_again: ["open", 1, 0] });
+  expect(await runs({ age: 30 * MIN })).toEqual({ wf_old: ["stopped", 0, 1], wf_on: ["open", 1, 1], wf_done: ["done", 0, 0], wf_half: ["stopped", 0, 1], wf_file: ["open", 1, 0], wf_again: ["open", 0, 1] });
   expect(stands(await S.ask({ run: "wf_on", age: 30 * MIN }))).toEqual({ b: "stopped", c: "open" });
 });
 
@@ -111,8 +113,9 @@ test("a Codex agent stands by the same rule", async () => {
 
 // kinds: 1.x keeps a session in session and message; 2.x in session_v2 and session_message, and
 // runs it in a service of its own.
+let dbs = 0;
 function opencode(two) {
-  const path = join(dir, `oc${two ? 2 : 1}.db`);
+  const path = join(dir, `oc${++dbs}.db`);
   const db = new Database(path);
   const [s, m] = two ? ["session_v2", "session_message"] : ["session", "message"];
   db.run(`create table ${s} (id text primary key, parent_id text, title text, time_created integer, time_updated integer${two ? ", time_busy integer, time_idle integer, idle_outcome text, agent text, model text" : ""})`);
@@ -149,6 +152,26 @@ test("5 s are allowed, and with no age nothing is cut off", () => {
   expect(cutOf(0)).toBeGreaterThan(Date.now() - 5000 - TEST_LIMIT_MS);
   // Nor is a time before 1970 one, for which the shell script has no form.
   expect(cutOf(1e15)).toBe(0);
+});
+
+test("an OpenCode 1.x agent that writes is at work, though its row has the time of its prompt", async () => {
+  const s = opencode(false);
+  const db = new Database(s.db);
+  db.run("alter table message add column time_updated integer");
+  db.run("alter table part add column time_updated integer");
+  const now = Date.now();
+  const row = (id) => db.run("insert into session (id, parent_id, title, time_created, time_updated) values (?, 'ses_main', ?, ?, ?)", [id, id, now - 90 * MIN, now - 90 * MIN]);
+  const say = (id, sid, made, updated) => db.run("insert into message values (?, ?, ?, ?, ?)", [id, sid, now - made * MIN, JSON.stringify({ role: "assistant", time: { created: now - made * MIN } }), now - updated * MIN]);
+  // By its message, by a part of it, and one whose message and part are old too.
+  row("ses_message"); say("m1", "ses_message", 80, 4);
+  row("ses_part"); say("m2", "ses_part", 80, 80);
+  db.run("insert into part values ('p2', 'm2', 'ses_part', '{}', ?)", [now - 3 * MIN]);
+  row("ses_still"); say("m3", "ses_still", 80, 80);
+  db.run("insert into part values ('p3', 'm3', 'ses_still', '{}', ?)", [now - 70 * MIN]);
+  const r = await ask({ ...s, age: 30 * MIN });
+  expect(stands(r)).toMatchObject({ ses_message: "open", ses_part: "open", ses_still: "stopped", ses_old: "stopped" });
+  const at = (id) => now - r.agents.find((x) => x.id === id).at;
+  expect([at("ses_message"), at("ses_part"), at("ses_still")]).toEqual([4 * MIN, 3 * MIN, 70 * MIN]);
 });
 
 test("a line written 3 s before the program began is allowed, one of 10 s before is not", async () => {
