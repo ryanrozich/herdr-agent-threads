@@ -3,99 +3,16 @@
 // the second copies are of the module it has already, and nothing tells the first ones that they go.
 // Each build here is a copy of the mod's folder, so it is evaluated anew as Herdr does it.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { app, setup, draw, fixture, localMachine, makeCx, modDir, unsliced, H } from "./render-harness.js";
+import { setup, fixture } from "./render-harness.js";
 import { session } from "./endwin-harness.js";
-import { sleep, stopServers } from "./local-harness.js";
+import { build, chat, choose, cleanup, endwin, farBack, go, held, oldest, open, place, stop, turnAt, until, world } from "./place-harness.js";
 import { TEST_LIMIT_MS } from "./limits.js";
-import { windowState } from "../mods/agent-threads/budget.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 setup();
 const { anchorOf, keepOver, placeOver } = await import("../mods/agent-threads/place.js");
 const { TALL_TOP, TOP_BAND } = await import("../mods/agent-threads/shared.js");
-let shown = [];
-afterEach(async () => {
-  for (const p of shown) { try { p.v.close(); } catch { /* emptied already */ } }
-  shown = [];
-  windowState().places?.clear();
-  try { windowState().ws?.close(); } catch { /* none */ }
-  await stopServers();
-});
-
-let endwin = null;
-// The mod evaluated again. The timers of the copies shown until now run no more.
-async function build() {
-  const dir = join(mkdtempSync(join(tmpdir(), "threads-build-")), "agent-threads");
-  cpSync(modDir, dir, { recursive: true });
-  const { default: Build } = await import(join(dir, "main.js"));
-  // What a build knows of a session is its own module's.
-  endwin = await import(join(dir, "endwin.js"));
-  stop();
-  return Build;
-}
-function stop() {
-  for (const p of shown) { p.over = true; p.cx.sleepHook = () => new Promise(() => {}); }
-  shown = [];
-}
-function chat(Build, terminal = "t4") {
-  const v = unsliced(new Build());
-  const cx = makeCx();
-  cx.bind_keys = (list) => list.length;
-  cx.timer.after = (ms, fn) => { cx.timers.push({ ms, fn, at: Date.now() + ms }); };
-  const p = { v, cx, beatAt: Date.now(), over: false };
-  const { every } = cx.timer;
-  cx.timer.every = (ms, fn) => { every(ms, fn); return { is_done: () => p.over, cancel() {} }; };
-  shown.push(p);
-  // serverLocal: known before the first read, which else reads the whole file here.
-  Object.assign(v, { width: 700, paneW: 700, serverLocal: true, wsBackoff: [20, 40, 80, 160, 320, 640] });
-  H.state.props = { ...H.state.props, terminal };
-  v.init(H.state.props, cx);
-  return p;
-}
-async function until(f, ms = 20000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) {
-    const at = Date.now();
-    for (const p of shown) {
-      const due = p.cx.timers.filter((t) => t.ms <= 6000 && t.at <= at);
-      p.cx.timers = p.cx.timers.filter((t) => !due.includes(t));
-      for (const t of due) t.fn(p.cx);
-      if (at - p.beatAt >= 1000) { p.beatAt = at; for (const e of p.cx.everies) if (e.ms === 1000) e.fn(p.cx); }
-      draw(p.v, p.cx);
-    }
-    if (f()) return true;
-  }
-  return false;
-}
-function world(transcript) {
-  localMachine();
-  // Its session server holds a window of a long session, as another machine's does.
-  H.recordFiles[join(app, "data/agent-threads/settings.json")] = '{"serverLocal": true}\n';
-  H.state = {
-    terminals: ["t4", "t5"].map((address) => ({ address, status: "idle", name: "claude" })),
-    panes: [{ pane: "a0", tab: "A", terminal: "t4", program: { key: "claude", name: "Claude Code" } }, { pane: "p0", tab: "A", terminal: null, mod: "agent-threads" }],
-    props: { transcript, debug: true },
-    shared: { "threads.byTerminal": { t4: { pane: "p0" } } },
-  };
-}
-const loaded = (p) => p.v.current()?.loaded && p.v.current().turns.length > 0 && !p.v.openActive();
-// The number the pane shows for a turn. Each build counts the turns it does not hold for itself.
-const shownNo = (p, turn) => (turn ? Number(String(p.v.no(turn)).replace(/,/g, "")) : null);
-const oldest = (p) => shownNo(p, p.v.current().turns[0]);
-const turnAt = (p, key) => shownNo(p, p.v.findTurn(key));
-const place = (p) => ({ turn: turnAt(p, p.v.sel), follow: Boolean(p.v.follow) });
-async function open(Build, terminal) { const p = chat(Build, terminal); expect(await until(() => loaded(p))).toBe(true); return p; }
-// Its reader chose the turn so many before the newest, and has its head at the top.
-function choose(p, back) {
-  const s = p.v.current();
-  const key = `${p.v.sessions.indexOf(s)}:${s.turns.length - back}`;
-  p.v.readerMoved();
-  Object.assign(p.v, { sel: key, follow: false, toBottom: false, topKey: key });
-  p.v.open.add(key);
-  return key;
-}
+afterEach(cleanup);
 
 test("the chosen turn, the one at the top and an opened turn are there again after an update", async () => {
   world(fixture("--extra", "12"));
@@ -130,28 +47,6 @@ test.each([["copies of the same module", false], ["another update", true]])("rep
   expect(await until(() => !now.v.follow)).toBe(true);
   expect(place(now)).toEqual(before);
 });
-
-// A build whose Chats ask for no page before until go().
-let holding = false;
-function held(Build) {
-  holding = true;
-  const { olderCheck } = Build.prototype;
-  Build.prototype.olderCheck = function (cx) { return holding ? undefined : olderCheck.call(this, cx); };
-  return Build;
-}
-const go = () => { holding = false; };
-
-// A session of 180 turns, 50 held; its reader loaded back to turn 60, chose it and opened it.
-async function farBack() {
-  world(session(180));
-  const was = await open(await build());
-  expect(oldest(was)).toBe(131);
-  was.v.reachFor(was.v.current(), 60, was.cx);
-  expect(await until(() => oldest(was) <= 60)).toBe(true);
-  choose(was, 120);
-  expect(place(was)).toEqual({ turn: 60, follow: false });
-  return was;
-}
 
 test("a turn the new copy does not hold yet is loaded back to: at the end until then, and open as it was", async () => {
   await farBack();
@@ -277,6 +172,17 @@ test("a dock move's place handed on by an update goes without its height, which 
   was.v.keepBack = { ...k, over: true };
   keepOver(was.v);
   expect(placeOver("t4").anchor).toEqual(k.anchor);
+});
+
+test("a copy from before the height was kept (1.5.0) hands on the height of its reader's turn too", async () => {
+  world(fixture("--extra", "12"));
+  const was = await open(await build());
+  choose(was, 5);
+  const { anchor, ...old } = was.v.keepState();
+  expect(anchor).toBeTruthy();
+  was.v.keepState = () => old;
+  keepOver(was.v);
+  expect(placeOver("t4").anchor).toEqual(anchor);
 });
 
 test("a turn that can no longer be asked for is given up, and the Chat stays at its end", async () => {

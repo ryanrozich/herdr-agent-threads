@@ -19,7 +19,7 @@ import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { goOut, isOut, noteOf } from "./oneout.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { checkSums, restSums, sumsDue, sumsOk } from "./oldsums.js";
-import { apartOf, firstKey, heldBefore } from "./core/held.js";
+import { apartOf, firstKey, heldBefore, turnBy } from "./core/held.js";
 import { answerOf, loadPin, passed, pinnedApart, pinsById, timeless, wantPin } from "./pinload.js";
 // The hidden agent messages among the turns not held.
 import { hiddenDue, rulesSig, setHidden, takeHidden } from "./budget.js";
@@ -419,6 +419,7 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   if (!k || r.turns[k - 1]?.n !== cut || r.turns[0]?.n !== cut - k + 1) return "failed";
   const base = cut - k;
   const vbase = s.vbase ?? 0;
+  const rules = s.senders;
   const older = [];
   for (const w of r.turns) {
     const t = w?.big ? await io.big(w.n, io.live) : fromWire(w);
@@ -429,8 +430,13 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
     io.mark(t);
     older.push(t);
   }
-  // The cursor again, after the waits for a large turn: a read may have moved it meanwhile.
+  // The turns put before and every pane's keys and rows moved with them are one step, and Herdr
+  // stops work that goes on too long since its last wait: it begins with none of that time spent.
+  await io.sleep(0);
+  // The cursor again, after that wait and the ones for a large turn: a read may have moved it meanwhile.
   if (!same() || fits(r)) return "moved";
+  // The senders' rules changed meanwhile: only the turns held were marked by the new ones (remark).
+  if (s.senders !== rules) for (const t of older) io.mark(t);
   if (!growHead(s, older)) return "moved";
   freshSums(s, restSums(r.rest, base));
   takeCount(s, r, c);
@@ -583,6 +589,8 @@ export function pinGo(p, s, pin) {
 async function pullPin(p, s, pin, cx) {
   const got = await loadPin(s, winOf(s), pin, { ...p.endIo(s, cx), win: () => WIN.get(s), waits: p.olderWait ?? OLDER_WAIT, reads: p.current() === s });
   if (p.forgotten) return;
+  // What the server said of it is every pane's: another Pinned pane on s says so too.
+  if (pinHad(s, pin) != null) p.tellSharers(s);
   const go = p.pinGo;
   if (go?.id === pin.id && (pinHad(s, pin) != null || pinsOf(p, s).some((x) => x.pin === pin && x.turn))) {
     p.pinGo = null;
@@ -658,8 +666,10 @@ async function pullHit(p, s, n, cx) {
   if (!p.forgotten && !p.resting) cx.notify();
 }
 // The numbers below 1 whose keys pane p keeps when the turns held of s move: of the turns beside
-// the run, and for a Pinned pane of its pins, which are asked for again after a restart.
+// the run, and for a Pinned pane of its pins, which are asked for again after a restart. None for
+// a Chat, whose list has no row for them, nor its Inspector's (ledgerfeed.js: "old:0:40").
 export function apartKeys(p, s) {
+  if (p.mem?.kind === "chat") return null;
   const apart = apartOf(s?.turns);
   if (!s || !pinsOnly(p) || !pinsById(p.endOpts(s).caps)) return apart;
   const cut = droppedOf(s);
@@ -680,13 +690,25 @@ function pinFloor(p, s) {
   return first;
 }
 // How many of the oldest turns held of s Pinned pane p can do without: the ones before its oldest
-// pin in the run, or the oldest answer there of a pin beside it; none while a pin's turn is not
-// found that does not come by itself.
+// pin that does not come by itself, none while the turn of one of those is not found. One that does
+// is held beside the run when the turns around it go (pinsAt).
 function pinSpare(p, s) {
   if (!pinsOnly(p)) return Infinity;
   const { caps } = p.endOpts(s);
-  const before = (n) => (n >= 1 ? heldBefore(s.turns, n) : Infinity);
-  return Math.min(...pinsOf(p, s).map(({ pin, turn }) => (timeless(pin) || (!turn && !comesAlone(s, caps, pin)) ? 0 : !turn ? Infinity : before(turn.n >= 1 ? turn.n : answerOf(turn)))), Infinity);
+  return Math.min(...pinsOf(p, s).filter((x) => !comesAlone(s, caps, x.pin)).map(({ pin, turn }) => (timeless(pin) || !turn ? 0 : turn.n < 1 ? Infinity : heldBefore(s.turns, turn.n))), Infinity);
+}
+// The turns of the run that stay beside it when the k oldest go: the pins of every Pinned pane on s,
+// and the turns with the answers to them.
+function pinsAt(s, p, k) {
+  const w = winOf(s);
+  const keep = new Set();
+  for (const { pin, turn } of panesOn(s, p).flatMap((x) => pinsOf(x, s))) {
+    if (!turn) continue;
+    for (const t of [turn, turnBy(s.turns, answerOf(turn))]) if (t?.n >= 1 && t.n <= k) keep.add(t);
+    // It is as new as the run is, so the server is not asked for it.
+    if (keep.has(turn)) (w.pins ??= new Map()).set(pin.id, { fails: 0, ...w.pins.get(pin.id), had: true });
+  }
+  return keep;
 }
 // Whether the page before the turns held of s can be asked for at all: a session read through
 // a server whose turns has before, read to its end, with turns counted before the ones held.
@@ -826,8 +848,8 @@ function nearOldest(p, s) {
 // How many of the oldest turns held of s the window lets go of now (budget.js cutHead), 0 for
 // none: every pane on it is a Chat following the newest turn with the end of its list on
 // screen and no search, nothing reaches back, no page is out, and more than WIN_KEEP and a
-// page are held. A Pinned pane's oldest pin in them stays held, and the turns after it. They come back
-// as the reader reaches them, so only a session that can page.
+// page are held. A Pinned pane's pins stay held (pinSpare). They come back as the reader reaches
+// them, so only a session that can page.
 export function letGo(s, caps, pane = null, feed = true) {
   if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !endOk(caps)) return 0;
   let extra = s.turns.length - WIN_KEEP;
@@ -848,8 +870,8 @@ export function letGo(s, caps, pane = null, feed = true) {
   }
   return extra;
 }
-// Lets go of them: how many went (the caller moves the panes' keys, as after a trim).
-export const letGoNow = (s, k) => cutHead(s, k);
+// Lets go of them, for pane p: how many went (the caller moves the panes' keys, as after a trim).
+export const letGoNow = (s, k, p = null) => cutHead(s, k, k ? pinsAt(s, p, k) : null);
 
 // How many of a search's matches (set: turn numbers of the whole session, search.js) are in
 // turns before the ones held, and the newest of those, or 0. Not the ones in less (a Set, or
@@ -1012,7 +1034,7 @@ export async function renewOpen(p, s, t, caps, io) {
   return true;
 }
 // Whether a pane on s looks at turns before the newest: one that wants every turn, a Pinned pane
-// with pins of s in its run, or a reader who is not following.
+// with a pin of s that does not come by itself, or a reader who is not following.
 const stays = (s, p) => sideOn(s, p) || panesOn(s, p).some((x) => (pinsOnly(x) ? pinSpare(x, s) < Infinity : !x.follow));
 
 const clock = () => globalThis.performance?.now?.() ?? Date.now();
@@ -1058,7 +1080,7 @@ export function renewIn(p, s, t) {
   let grew = false;
   if (same) {
     cutHead(t, cut - start);
-    const k = cutHead(s, start - cut);
+    const k = letGoNow(s, Math.max(0, start - cut), p);
     if (k) p.trimmedAll(s, k);
     // Newest first: past the time, it is the older turns that are built again.
     const until = clock() + ALIKE_MS;
@@ -1145,7 +1167,7 @@ function checkOne(p, s, cx) {
     return;
   }
   if (!plan) {
-    const k = o.all ? 0 : cutHead(s, letGo(s, o.caps, p));
+    const k = o.all ? 0 : letGoNow(s, letGo(s, o.caps, p), p);
     if (k) { p.trimmedAll(s, k); for (const x of panesOn(s, p)) if (x.mem) x.mem.bytes = x.heldBytes(); }
     // No page to ask for, which would bring the count.
     if (countDue(s, o)) {
