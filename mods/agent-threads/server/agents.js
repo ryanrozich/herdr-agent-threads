@@ -103,7 +103,7 @@ export const statesOf = (agents) => Object.fromEntries(STATES.map((s) => [s, age
 
 // A program that has run for age ms (null: not known) can only have at work what wrote since it
 // began, 5 s allowed for times written late: before cutOf(age) an agent with no end was cut off.
-export const cutOf = (age) => (age == null ? 0 : Date.now() - age - 5000);
+export const cutOf = (age) => (age == null ? 0 : Math.max(0, Date.now() - age - 5000));
 
 // createAgents(): list(file, { run, limit, age }) answers the op, and find(file, { agent, run }) says
 // where one agent's transcript is and how it is read. Its reads are kept between calls.
@@ -188,7 +188,7 @@ export function createAgents() {
     // an error of the API ends one too, and is no answer. A teammate has no such note: it is
     // done with each turn, until it is written to again. One a person stopped has not finished,
     // and neither has one whose run, or whose program, ended before it did.
-    const state = j?.end === "failed" || t?.end === "failed" ? "failed" : j?.end === "done" ? "done" : t?.end === "stopped" ? "stopped" : m.finished === true || t?.end === "done" ? "done" : over || at < cut ? "stopped" : "open";
+    const state = j?.end === "failed" || t?.end === "failed" ? "failed" : j?.end === "done" ? "done" : t?.end === "stopped" ? "stopped" : m.finished === true || t?.end === "done" ? "done" : over || Math.max(at, st.mtimeMs) < cut ? "stopped" : "open";
     return {
       id, kind: team ? "teammate" : log ? "workflow" : "subagent",
       name: (team ? str(m.name) : null) ?? j?.label ?? str(m.description) ?? str(m.name) ?? str(m.agentType) ?? id,
@@ -218,9 +218,11 @@ export function createAgents() {
     const scripts = kin && !end && await real(kin, "scripts");
     const script = scripts ? (await names(scripts)).find((n) => n.endsWith(`-${run}.js`)) : null;
     const at = Math.max(...agents.map((a) => a.at));
+    // Its journal is written too when it goes on in another program, before any agent of it writes.
+    const wrote = Math.max(at, (await stat(join(dir, "journal.jsonl")))?.mtimeMs ?? 0);
     const begun = agents.map((a) => a.started).filter((t) => t != null);
     const row = {
-      run, name: str(end?.workflowName) ?? str(script?.slice(0, -`-${run}.js`.length)), state: status == null ? (at < cut ? "stopped" : "open") : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed",
+      run, name: str(end?.workflowName) ?? str(script?.slice(0, -`-${run}.js`.length)), state: status == null ? (wrote < cut ? "stopped" : "open") : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed",
       count: agents.length, states: statesOf(agents), started: begun.length ? Math.min(...begun) : null, at,
     };
     return { row, agents };

@@ -652,7 +652,7 @@ An OpenCode subagent is a session of its own too, in the same database, with the
 | --- | --- |
 | `run` | Optional, for `claude` only. A workflow run's name, as `runs` gives it: the reply then has that run's agents and no `runs`. Letters, digits, `-` and `_`, at most 80. |
 | `limit` | Optional. How many agents and how many runs to list, the newest by the last write to their transcripts, from 1 to 500. 200 when not given. |
-| `age` | Optional (revision 4). How long the program that runs the session has run, in milliseconds. An agent with no end on disk that wrote last before that program began, or a workflow run nobody wrote in since, was cut off: it is `stopped` and not `open`. 5 seconds are allowed for a line written late. Only for a program that does the session's work itself, not for a terminal that shows what another process runs. An OpenCode 2.x session is always one of those, so for it `age` changes nothing. |
+| `age` | Optional (revision 4). How long the program that runs the session has run, in milliseconds. An agent with no end on disk that wrote last before that program began, or a workflow run nobody wrote in since, was cut off: it is `stopped` and not `open`. 5 seconds are allowed for a line written late. It is measured anew for each request, and with two programs on one session it is that of the older one. Only for a program that does the session's work itself, not for a terminal that shows what another process runs. An OpenCode 2.x session is always one of those, so for it `age` changes nothing. |
 
 Reply:
 
@@ -677,7 +677,7 @@ An agent:
 | `model`, `effort` | As its newest reply names them. `effort` is `null` when not known. |
 | `up` | The id of the agent that started it, or `null` when the session did. |
 | `call` | The id of the call that started it, or `null`. |
-| `state` | `done`, `failed` (its last message is an error of the API or a refusal, or its run says so), `stopped` (a person stopped it, or its run ended before it did) or `open`: nothing on disk says it ended. An `open` agent is at work only while the session is; in a session that has ended, or whose program was started again since (`age`), it was cut off. A teammate is `done` after each turn, and `open` again once it is written to. |
+| `state` | `done`, `failed` (its last message is an error of the API or a refusal, or its run says so), `stopped` (a person stopped it, or its run, or with `age` its program, ended before it did) or `open`: nothing on disk says it ended. An `open` agent is at work only while the session is; in a session that has ended, or whose program was started again since (`age`), it was cut off. A teammate is `done` after each turn, and `open` again once it is written to. |
 | `started` | When its transcript begins, in milliseconds, or `null` when not known: a fork whose transcript begins with a copy of its caller's has none. |
 | `at` | When its last message was written, in milliseconds. |
 | `last` | What it said last, `{ "kind": "text", "name": null, "text" }`, or the call it made after that, `{ "kind": "call", "name", "text" }`: the first line, at most 200 characters. `null` when it has done nothing yet. |
