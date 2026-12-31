@@ -1,4 +1,4 @@
-// The Inspector's status line: a Cursor turn whose time is only when it was first seen gives
+// The Inspector's status line: a Cursor turn, whose length is only what the pane saw, gives
 // nothing to the time worked, which would be the figure of a part of the session. Made-up
 // sessions only.
 import { expect, setDefaultTimeout, test } from "bun:test";
@@ -27,8 +27,10 @@ function built(harness, turns) {
   if (harness === "cursor") s.clock = {};
   turns.forEach(({ at = null, ts = null, took = 4000 }, i) => {
     apply(s, { k: "p", o: "human", t: `Count shelf ${i}`, ...(ts != null ? { ts: new Date(ts).toISOString() } : {}), ...(at != null ? { at } : {}) });
-    apply(s, { k: "t", t: `Shelf ${i} has 12 boxes.`, ...(ts != null && took != null ? { ts: new Date(ts + took).toISOString() } : {}) });
-    if (took != null) apply(s, { k: "d", ...(at != null ? { at: at + took } : {}), ...(ts != null ? { ts: new Date(ts + took).toISOString() } : {}) });
+    // Cursor's reader gives an end no time (extract-cursor.jq).
+    const end = harness !== "cursor" && ts != null && took != null ? { ts: new Date(ts + took).toISOString() } : {};
+    apply(s, { k: "t", t: `Shelf ${i} has 12 boxes.`, ...end });
+    if (took != null) apply(s, { k: "d", ...(at != null ? { at: at + took } : {}), ...end });
   });
   return ledgerBuild([s]);
 }
@@ -57,10 +59,11 @@ test("a running turn only first seen does not count on either", () => {
   expect(words(t, true, T + 90000)).toEqual(["2 turns · 4 steps"]);
 });
 
-test("a time the agent wrote counts as before", () => {
-  const own = [{ ts: T }, { ts: T + 60000 }];
-  expect(words(built("cursor", own).totals)).toEqual(["2 turns · 4 steps", "8s worked"]);
-  expect(words(built("claude", own).totals)).toEqual(["2 turns · 4 steps", "8s worked"]);
+test("a time the agent wrote counts as before; a Cursor prompt's own time does not, as its end is only what was seen", () => {
+  expect(words(built("claude", [{ ts: T }, { ts: T + 60000 }]).totals)).toEqual(["2 turns · 4 steps", "8s worked"]);
+  const { totals } = built("cursor", [{ ts: T }, { ts: T + 60000, at: T + 80000 }]);
+  expect(totals.heads.map((h) => h.total)).toEqual([null, 4000]);
+  expect(words(totals)).toEqual(["2 turns · 4 steps"]);
 });
 
 test("through the session server the headings say it too", async () => {
