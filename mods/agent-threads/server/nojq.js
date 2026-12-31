@@ -1052,7 +1052,7 @@ const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0
 const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
 const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
 const PI_RESULT = /^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/;
-const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:,"nestedCalls":\{"calls":|\}\}[\r\n]*$)/;
+const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*$)/;
 const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
 const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
 const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
@@ -1081,12 +1081,13 @@ const BYTES = {
   },
   // extract.sh, Pi: a toolResult line becomes a short "_x" line (its time, its call's id, isError,
   // how long the call ran, and the first 600 characters of its text as written), where the
-  // message's role and its end stand as Pi writes them. Another line stays whole.
+  // message's role and its end stand as Pi writes them (extract.sh says when its isError is
+  // surely the message's own). Another line stays whole.
   "pre-pi": () => (l) => {
     if (!PI_RESULT.test(l)) return l;
-    let end = null;
-    for (let i = l.length; !end && (i = l.lastIndexOf('"isError":', i - 1)) > 0;) end = PI_ERR.exec(l.slice(i, i + 200));
-    if (!end) return l;
+    const i = l.lastIndexOf('"isError":');
+    const end = i < 0 ? null : PI_ERR.exec(l.slice(i, i + 200));
+    if (!end || (end[3] && l.indexOf('"isError":') !== i)) return l;
     const id = PI_ID.exec(l);
     if (!id) return "";
     const ts = X_TS.exec(l);
@@ -1164,5 +1165,5 @@ function main() {
   if (out.length) process.stdout.write(`${out.join("\n")}\n`);
 }
 
-module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written };
+module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written, piTyped };
 if (require.main === module) main();

@@ -166,15 +166,16 @@ while :; do
       # writes it. A line in another order goes to jq whole, which reads it the same.
       # A toolResult line becomes a short "_x" line, as Claude Code's does below: its time, its
       # call's id, isError, how long the call ran, and the first 600 characters of its text as
-      # written, so jq never parses a result's text. isError and durationMs are the message's own
-      # when they stand where Pi ends a message: before its time, with only nestedCalls after it.
+      # written, so jq does not parse a result's text. isError and durationMs are the message's own
+      # where they stand as Pi ends a message: the line's last, before its time and the line's end.
+      # With nestedCalls after its time, whose arguments can hold the same words, or with another
+      # result in its details, only the line's one isError is sure: else the line goes whole.
       head -c "$used" "$tmp" \
         | LC_ALL=C grep -E -v '^\{"type":"message",("(id|parentId|timestamp)":(null|"[^"]*"),)*"message":\{"role":"(system|bashExecution)"' \
         | if [ -z "$threads_perl" ]; then prefilter pre-pi; else LC_ALL=C perl -ne 'if (!/^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/) { print; next }
-            my ($i, $err, $ms) = (length $_);
-            while (!defined $err && 0 < ($i = rindex($_, q("isError":), $i - 1))) {
-              ($err, $ms) = ($1, $2) if substr($_, $i, 200) =~ /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:,"nestedCalls":\{"calls":|\}\}[\r\n]*\z)/ }
-            if (!defined $err) { print; next }
+            my $i = rindex($_, q("isError":));
+            my ($err, $ms, $nest) = substr($_, $i, 200) =~ /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*\z)/;
+            if (!defined $err || (defined $nest && index($_, q("isError":)) != $i)) { print; next }
             my ($id) = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/; next unless defined $id;
             my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
             my $o = "";
