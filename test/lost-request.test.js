@@ -5,11 +5,11 @@
 // beginning a request and doing nothing more with it.
 import { afterEach, expect, test } from "bun:test";
 import { setup, fakeMachine } from "./render-harness.js";
-import { claudeOn, cleanup, endServer, idle, paneOn, place, prompts, range, secondPane, session, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, idle, pageUntil, paneOn, place, prompts, range, secondPane, session, waitFor } from "./endwin-harness.js";
 import { droppedOf, growHead, openTail, putApart } from "../mods/agent-threads/budget.js";
 import { WIN_KEEP, canPage, letGo, olderPlan, pageOlder, reach, winOf } from "../mods/agent-threads/endwin.js";
-import { FEED_ANEW, FEED_HALVES, FEED_PAGE, feedAgents, feedGroup, feedList, feedOf, feedPull, feedReady, feedReset, feedStale, feedTidy, feedWants } from "../mods/agent-threads/ledgerfeed.js";
-import { ASK_LOST_MS, GOOD_ENDS, WORK_LOST_MS, goOut, isOut } from "../mods/agent-threads/oneout.js";
+import { FEED_ANEW, FEED_PAGE, feedAgents, feedGroup, feedList, feedOf, feedPull, feedReady, feedReset, feedStale, feedTidy, feedWants } from "../mods/agent-threads/ledgerfeed.js";
+import { ASK_LOST_MS, GOOD_ENDS, LOST_MOST, WORK_LOST_MS, goOut, isOut, noteOf } from "../mods/agent-threads/oneout.js";
 
 setup();
 const realNow = Date.now;
@@ -90,13 +90,18 @@ test("rows are asked for again after a pull that Herdr stopped, in smaller pages
   later(WORK_LOST_MS + 1);
   feedStale(s, 1);
   await feedPull(s, io);
-  expect([feedOf(s).lost, feedOf(s).good]).toEqual([2, 1]);
-  feedOf(s).lost = 1;
+  expect([noteOf(feedOf(s)).lost, noteOf(feedOf(s)).good]).toEqual([2, 1]);
+  noteOf(feedOf(s)).lost = 1;
   for (let i = 1; i < GOOD_ENDS; i++) { feedStale(s, 1); await feedPull(s, io); }
   expect(io.reqs.at(-1).limit).toBe(FEED_PAGE / 2);
   feedStale(s, 1);
   await feedPull(s, io);
-  expect([io.reqs.at(-1).limit, feedOf(s).lost]).toEqual([FEED_PAGE, 0]);
+  expect([io.reqs.at(-1).limit, noteOf(feedOf(s)).lost]).toEqual([FEED_PAGE, 0]);
+  // One less for each GOOD_ENDS of them, not for each one after the first.
+  noteOf(feedOf(s)).lost = 3;
+  for (let i = 0; i < 2 * GOOD_ENDS - 1; i++) { feedStale(s, 1); await feedPull(s, io); }
+  expect(noteOf(feedOf(s)).lost).toBe(2);
+  noteOf(feedOf(s)).lost = 0;
   io.reqs.length = 0;
   // Stopped now and then, for ever: never fewer than a sixteenth.
   for (let i = 0; i < 40; i++) {
@@ -105,7 +110,7 @@ test("rows are asked for again after a pull that Herdr stopped, in smaller pages
     feedStale(s, 1);
     await feedPull(s, io);
   }
-  expect(new Set(io.reqs.slice(4).map((r) => r.limit))).toEqual(new Set([FEED_PAGE >> FEED_HALVES]));
+  expect(new Set(io.reqs.slice(4).map((r) => r.limit))).toEqual(new Set([FEED_PAGE >> LOST_MOST]));
 });
 
 test("rows are asked for at once after the pane that asked has closed, in pages as before", async () => {
@@ -166,10 +171,10 @@ test("a turn that changed while a pull was out is asked for again after that pul
   await feedPull(s, io);
   // A session that starts over while a pull is out keeps the note of who asked.
   stopped(feedOf(s), {});
-  const { lost } = feedOf(s);
-  feedOf(s).again = 2;
+  const { lost } = noteOf(feedOf(s));
+  noteOf(feedOf(s)).again = 2;
   feedReset(s);
-  expect([isOut(feedOf(s)), lost > 0, feedOf(s).lost, feedOf(s).again]).toEqual([true, true, lost, 2]);
+  expect([isOut(feedOf(s)), lost > 0, noteOf(feedOf(s)).lost, noteOf(feedOf(s)).again]).toEqual([true, true, lost, 2]);
   later(WORK_LOST_MS + 1);
   expect(isOut(feedOf(s))).toBe(false);
 });
@@ -203,7 +208,7 @@ test("work that Herdr stops each time is begun again more and more seldom, and t
   const gone = {};
   stopped(f, gone);
   gone.forgotten = true;
-  expect(f.again).toBe(FEED_ANEW);
+  expect(noteOf(f).again).toBe(FEED_ANEW);
   expect(await have(0)).toBe(30);
 });
 
@@ -265,6 +270,25 @@ test("older turns come after a page that Herdr stopped, and the ones far from th
   expect(letGo(s, v.endOpts(s).caps, v)).toBe(0);
   later(WORK_LOST_MS + 1);
   expect(await check([{ v, cx }], () => s.turns.length === WIN_KEEP)).toBe(true);
+  // The same after several pages in a row that Herdr stopped, and the reader's own way back.
+  for (let i = 0; i < 4; i++) { stopped(winOf(s), v); later(ASK_LOST_MS + WORK_LOST_MS * 2 ** i); }
+  place(v, "0:1", "0:1");
+  expect(want()).toEqual({ limit: 50 });
+  expect(await pageUntil(v, cx, () => s.turns.length >= 300, () => place(v, "0:1", "0:1"), 60)).toBe(true);
+  for (let i = 0; i < 4; i++) { stopped(winOf(s), v); later(ASK_LOST_MS + WORK_LOST_MS * 2 ** i); }
+  // Ten turns at least, and no more than were asked for.
+  const asked = [];
+  const io = { ...v.endIo(s, cx), ask: async (f) => { asked.push(f.limit); return null; } };
+  for (const n of [500, 50, 5]) await pageOlder(s, io, n);
+  expect(asked).toEqual([31, 10, 5]);
+  place(v, "0:290", "0:300", true);
+  expect(letGo(s, v.endOpts(s).caps, v)).toBe(s.turns.length - WIN_KEEP);
+  // Nor is a session's opening again, noted at the same place, ended by a page.
+  const by = { pane: v, at: Date.now() };
+  winOf(s).again = by;
+  await pageOlder(s, v.endIo(s, cx), 50);
+  expect(winOf(s).again).toBe(by);
+  winOf(s).again = null;
 }, 60000);
 
 test("a page that comes after it was taken for lost does not put its turns in twice", async () => {

@@ -17,7 +17,7 @@
 import { fmtCount } from "./core/turns.js";
 import { addTotals, dropLast, newTotals } from "./core/ledger.js";
 import { ROWS_MAX, copyBytes, droppedOf, keepRows, rowBytes } from "./budget.js";
-import { goOut, isOut } from "./oneout.js";
+import { goOut, isOut, noteOf } from "./oneout.js";
 import { parseSeq } from "./server/protocol.js";
 
 // How many rows a page asks for (the server's most; a page also ends at the reply's bytes), how
@@ -25,10 +25,8 @@ import { parseSeq } from "./server/protocol.js";
 // while the server still makes the rows, the pause between two of those, and the pauses after a
 // pull that failed (the last one from then on).
 export const FEED_PAGE = 5000;
-// A page after pulls that Herdr stopped has half the rows for each of them, FEED_HALVES times at most.
-// After FEED_ANEW of them in a row the rows here go: with none, each page is kept as it comes, and
-// not all of them at once at the end of the pull.
-export const FEED_HALVES = 4;
+// After so many pulls in a row that Herdr stopped the rows here go: with none, each page is kept as
+// it comes, and not all of them at once at the end of the pull.
 export const FEED_ANEW = 3;
 // The most bytes each of a pull's first pages takes from another machine, in order; the later
 // ones take what a reply holds (1 MiB). Over a slow link a full page takes seconds, and the
@@ -61,7 +59,7 @@ export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(ca
 // each place among a pane's sessions that listed them (make: the first has the group's own, the
 // others copies), or null. lo and hi: every turn from lo to hi has its rows here (0 and 0 for none). redo:
 // the lowest turn whose rows may have changed since (0 for none); they stay shown until a pull brings them again. out: a pull is under way,
-// its last sign (sign), unless it is lost (oneout.js); lost and again: how many were lost, and how many in a row.
+// unless it is lost (oneout.js).
 // loose: up to this turn, rows above hi may still be here (tidy, stopped in the middle).
 // fails and wait: the pause after one that failed. gen: the server run the rows are of. sent:
 // the sender rules the server was last given. ver: counts every change, for a pane's memo.
@@ -76,7 +74,7 @@ const clock = () => globalThis.performance?.now?.() ?? Date.now();
 // the more it holds (16 us with 1,300, 24 us with 2,000; an object takes under 1 us), so a draw
 // that looked up every turn ran past the 50 ms Herdr gives it, and so did each one after it.
 const byTurn = () => Object.create(null);
-const fresh = () => ({ groups: byTurn(), lo: 0, hi: 0, loose: 0, redo: 0, late: 0, out: false, sign: null, lost: 0, again: 0, fails: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, lists: new Map() });
+const fresh = () => ({ groups: byTurn(), lo: 0, hi: 0, loose: 0, redo: 0, late: 0, out: false, fails: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, lists: new Map() });
 export function feedOf(s) {
   let f = FEEDS.get(s);
   if (!f) {
@@ -128,8 +126,8 @@ function fit(f, max) {
 export function feedReset(s) {
   const f = FEEDS.get(s);
   if (!f) return;
-  const { out, sign, lost, again, ver } = f;
-  Object.assign(f, fresh(), { out, sign, lost, again, ver: ver + 1, stop: out });
+  const { out, ver } = f;
+  Object.assign(f, fresh(), { out, ver: ver + 1, stop: out });
 }
 
 // The session's server is another one, on the same file: the rows here stay shown until a pull
@@ -390,10 +388,12 @@ export async function feedPull(s, pane, upto = droppedOf(s)) {
   if (isOut(f)) return "busy";
   // The one before was lost.
   if (f.out) settle(f);
-  const { again } = f;
+  const note = noteOf(f);
+  const { again } = note;
   const { io, end } = goOut(f, pane, ["ask", "sleep"]);
-  const size = FEED_PAGE >> Math.min(f.lost, FEED_HALVES);
-  if (f.again === FEED_ANEW && again < FEED_ANEW) feedReset(s);
+  // Smaller pages after pulls that were lost.
+  const size = FEED_PAGE >> note.lost;
+  if (note.again === FEED_ANEW && again < FEED_ANEW) feedReset(s);
   f.stop = false;
   // The subagent records as they are before the first row is asked for: a change during the
   // pull is one its rows may not have (feedAgents sees it after).

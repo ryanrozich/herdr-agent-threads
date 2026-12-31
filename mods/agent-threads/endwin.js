@@ -16,7 +16,7 @@
 // session. caps: the server's capabilities (hello).
 import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
-import { goOut, isOut } from "./oneout.js";
+import { goOut, isOut, noteOf } from "./oneout.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { firstKey, heldBefore } from "./core/held.js";
 import { apply } from "./core/turns.js";
@@ -433,7 +433,7 @@ export async function pageOlder(s, pane, limit = WIN_PAGE, waits = OLDER_WAIT) {
   const w = winOf(s);
   if (isOut(w)) return { got: "moved", pause: 0, land: null };
   const { io, end } = goOut(w, pane, ["ask", "big"]);
-  const most = Math.min(limit, Math.max(WIN_LEAST, limit >> Math.min(w.lost ?? 0, 5)));
+  const most = Math.min(limit, Math.max(WIN_LEAST, limit >> noteOf(w).lost));
   let got = "failed";
   let own = true;
   try { got = await loadOlder(s, io, most); } catch { got = "failed"; } finally { own = end(); }

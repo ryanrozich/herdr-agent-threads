@@ -12,33 +12,45 @@ import { REOPEN_STALL } from "./budget.js";
 // again more and more seldom: the first limit doubles with each one lost in a row, WORK_TIMES times at most.
 export const WORK_LOST_MS = 5000;
 const WORK_TIMES = 5;
-// So many that end after one was lost, and the next asks for more again (lost goes down by one).
-export const GOOD_ENDS = 8;
 export const ASK_LOST_MS = REOPEN_STALL;
+// How often a lost one makes the next ask for half as much, at most, and how many must end after that
+// for the next to ask for more again.
+export const LOST_MOST = 4;
+export const GOOD_ENDS = 8;
+
+// What is known of each thing's requests, kept here and not on the thing, whose fields are its own.
+// by: the one begun last, until it ends: who asked (pane), when it last gave a sign (at), how many
+// replies it waits for (asks), and how long its work may be silent (room). lost: how many were lost
+// whose pane was still there, LOST_MOST at most, one less after GOOD_ENDS that end (good counts
+// them). again: how many were lost in a row.
+const NOTES = new WeakMap();
+export function noteOf(o) {
+  let n = NOTES.get(o);
+  if (!n) NOTES.set(o, (n = { by: null, lost: 0, again: 0, good: 0 }));
+  return n;
+}
 
 // Whether o has a request under way that is not lost. o.out: one was begun and has not ended.
-// o.sign: who asked (pane), when it last gave a sign (at), how many replies it waits for (asks), and
-// how long its work may be silent (room).
 export function isOut(o) {
   if (!o?.out) return false;
-  const by = o.sign;
+  const { by } = noteOf(o);
   if (!by) return true;
   return !by.pane?.forgotten && Date.now() - by.at <= (by.asks > 0 ? ASK_LOST_MS : by.room);
 }
 // Begins one for o with the pane's calls io. Returns io with a sign of life at each call that
 // waits (waits: their names) and at each live(), which is false once another has taken its place,
-// and end(), which says whether it was still this one's to end. o.lost counts the ones lost whose
-// pane was still there (its caller asks for less then), o.again the ones of them in a row.
+// and end(), which says whether it was still this one's to end.
 export function goOut(o, io, waits) {
-  if (o.out && !o.sign?.pane?.forgotten) {
-    o.lost = (o.lost ?? 0) + 1;
-    o.again = (o.again ?? 0) + 1;
-    o.good = 0;
+  const note = noteOf(o);
+  if (o.out && !note.by?.pane?.forgotten) {
+    note.lost = Math.min(LOST_MOST, note.lost + 1);
+    note.again++;
+    note.good = 0;
   }
-  const by = { pane: io.pane ?? null, at: Date.now(), asks: 0, room: WORK_LOST_MS * 2 ** Math.min(o.again ?? 0, WORK_TIMES) };
+  const by = { pane: io.pane ?? null, at: Date.now(), asks: 0, room: WORK_LOST_MS * 2 ** Math.min(note.again, WORK_TIMES) };
   o.out = true;
-  o.sign = by;
-  const mine = () => o.sign === by;
+  note.by = by;
+  const mine = () => note.by === by;
   const own = { ...io, live: () => { by.at = Date.now(); return mine() && io.live(); } };
   for (const name of waits) {
     if (!io[name]) continue;
@@ -50,8 +62,10 @@ export function goOut(o, io, waits) {
   }
   const end = () => {
     if (!mine()) return false;
-    Object.assign(o, { out: false, sign: null, again: 0, good: o.lost ? (o.good ?? 0) + 1 : 0 });
-    if (o.good >= GOOD_ENDS) { o.lost--; o.good = 0; }
+    o.out = false;
+    note.by = null;
+    note.again = 0;
+    if (note.lost && ++note.good >= GOOD_ENDS) { note.lost--; note.good = 0; }
     return true;
   };
   return { io: own, end };
