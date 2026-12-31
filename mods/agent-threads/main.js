@@ -3226,7 +3226,6 @@ export default class Threads extends View {
       () => [this.button(t, "th-retry", "Retry", (_e, cx) => { forgetMachine(lost.on); this.lostAsked = true; this.lookAnew(cx); const read = this.current()?.lost; if (read) read.since = Date.now(); if (read && !this.reading) this.read(cx); cx.notify(); }, "refresh")]];
   }
 
-  agentsIo(s) { return { caps: capsOn(s.on), ask: (f) => rpcOn(s.on, "agents", { ...serverAddr(s.file), ...f }, this) }; }
   pinnedResult() {
     if (this.terminal && !this.term()) return { kind: "gone" };
     const harness = harnessOfFile(this.pinned);
@@ -11846,7 +11845,7 @@ export default class Threads extends View {
     const me = this.me();
     if (!me?.pane || !("name" in me)) return;
     const s = this.current();
-    const view = this.trajPane ? "trajectory" : this.pinnedPane ? "pinned" : "chat";
+    const view = this.trajPane ? this.agentsPane() : this.pinnedPane ? "pinned" : "chat";
     // The Chat waits for its agent: a pane still finding its session has none to name.
     const known = Boolean(s) || (this.res?.harness && HARNESS[this.res.harness]);
     const want = view !== "chat" || known ? paneTitle({ view, agent: this.agent().name, title: s?.title }) : null;
@@ -12959,7 +12958,7 @@ export default class Threads extends View {
     if (late) late.done = true;
     // The cut this frame lays out (capSpan).
     this.capLaid = this.capSpan;
-    const dim = Boolean(this.res.ended);
+    const dim = this.res.ended && !this.agentIn;
     const sticky = this.stickyDay();
     this.stickyShown = sticky?.key ?? null;
     this.stickyNow = sticky;
@@ -17077,4 +17076,4 @@ export default class Threads extends View {
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
 for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
-agentHooks(Threads.prototype);
+agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr });

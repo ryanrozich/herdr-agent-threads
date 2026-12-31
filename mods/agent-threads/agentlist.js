@@ -8,6 +8,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { ICON } from "./shared.js";
 import { alpha, ratio } from "./ui.js";
 import { fmtCount } from "./core/turns.js";
+import { flattenMd } from "./core/words.js";
 
 // The groups, in the order they are listed, with their titles. How many rows of each show at
 // first: work and faults are what a reader looks for, and of the rest the newest are enough.
@@ -45,7 +46,7 @@ function saidLast(a, stands) {
   const l = a.last;
   if (!l) return stands === "working" ? "Starting" : "";
   // A tool of an MCP server is named by its own last part.
-  return l.kind === "call" ? [String(l.name ?? "").replace(/^mcp__.*__/, ""), l.text].filter(Boolean).join(" ") : l.text ?? "";
+  return l.kind === "call" ? [String(l.name ?? "").replace(/^mcp__.*__/, ""), l.text].filter(Boolean).join(" ") : flattenMd(String(l.text ?? ""));
 }
 
 const agentRow = (a, works, now) => {
@@ -65,7 +66,7 @@ const runRow = (r, works, now) => {
   const n = count(r.count);
   const failed = count(r.states?.failed);
   const stands = agentStands(r.state, works);
-  return { key: `r:${r.run}`, open: { run: r.run }, run: true, name: r.name || "Workflow", tag: `workflow, ${agents(n)}`, short: agents(n), stands, said: `${fmtCount(count(r.states?.done))} of ${fmtCount(n)} done`, bad: failed ? `${fmtCount(failed)} failed` : stands === "failed" ? "failed" : null, ago: agoText(r.at, now), at: r.at ?? 0, up: null, color: null, depth: 0 };
+  return { key: `r:${r.run}`, open: { run: r.run }, run: true, name: r.name || "Workflow", tag: "workflow", stands, said: `${fmtCount(count(r.states?.done))} of ${agents(n)} done`, bad: failed ? `${fmtCount(failed)} failed` : stands === "failed" ? "failed" : null, ago: agoText(r.at, now), at: r.at ?? 0, up: null, color: null, depth: 0 };
 };
 
 // The rows of one group, newest first, each followed by the agents it started that are in the
@@ -173,7 +174,7 @@ function agentTile(t, r) {
   return box.bg(ink.bg).text_color(ink.fg).text_size(10.5).font_semibold().child(([...r.name.trim()][0] ?? "?").toUpperCase());
 }
 
-function agentLine(t, r, { act, narrow, picked }) {
+function agentLine(t, r, { act, picked }) {
   return h_flex().id(`th-agent-${r.key}`).flex_none().ml(r.depth * AGENT_IN).px(6).py(5).gap(8).items_start().min_w(0).rounded(6)
     .when(r.key === picked, (el) => el.bg(t.selected))
     .cursor_pointer().hover((s) => s.bg(t.hover))
@@ -183,7 +184,7 @@ function agentLine(t, r, { act, narrow, picked }) {
       .child(h_flex().gap(6).items_center().min_w(0)
         .child(h_flex().flex_1().min_w(0).gap(6).items_center()
           .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(r.name))
-          .when(Boolean(r.tag), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child((narrow && r.short) || r.tag))))
+          .when(Boolean(r.tag), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.tag))))
         .when(Boolean(r.ago), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.ago))))
       .when(Boolean(r.said || r.bad), (el) => el.child(h_flex().min_w(0).text_size(12).text_color(r.bad === "all" ? t.blocked : t.muted)
         .child(div().min_w(0).truncate().child(r.said || "Failed"))
@@ -201,6 +202,12 @@ export function agentCount(t, sum, { narrow = false, on = false, toggle } = {}) 
     .children(countWords(sum, narrow).map(([text, bad], i) => div().when(bad, (el) => el.text_color(t.blocked)).child(i ? `\u00a0· ${text}` : text)));
 }
 
+// "1 in a workflow run", "2 in workflow runs", with "other" where the group shows a run itself.
+function insideText(g) {
+  const other = g.rows.some((r) => r.run);
+  return g.inside === 1 ? `1 in ${other ? "another" : "a"} workflow run` : `${fmtCount(g.inside)} in ${other ? "other " : ""}workflow runs`;
+}
+
 // The lines of the list, in order: { head }, { row }, { more, stands } and { note }. Each is a
 // child of the scrolling part, so a line's index here is the one its scroll handle takes.
 export function agentItems(sum) {
@@ -211,7 +218,7 @@ export function agentItems(sum) {
     for (const row of g.rows) out.push({ row });
     if (g.left > 0) out.push({ more: Math.min(AGENT_MORE, g.left), stands: g.stands });
     else if (g.unlisted > 0) out.push({ note: `${fmtCount(g.unlisted)} older ${g.unlisted === 1 ? "one is" : "ones are"} not listed` });
-    if (g.inside > 0) out.push({ note: `${fmtCount(g.inside)} in ${g.rows.some((r) => r.run) ? "other " : ""}workflow runs` });
+    if (g.inside > 0) out.push({ note: insideText(g) });
   }
   if (sum?.older) out.push({ note: `${fmtCount(sum.older)} older workflow run${sum.older === 1 ? " is" : "s are"} not listed` });
   return out;
@@ -247,5 +254,5 @@ export function agentPanel(t, sum, { title = "Agents", narrow = false, back = nu
       .when(!narrow, (el) => el.child(button("th-agents-close", "x", "Close", act.close))))
     .child(say != null
       ? body.child(div().px(6).pt(12).text_size(12.5).text_color(t.muted).child(say))
-      : body.children(agentItems(sum).map((x) => agentItem(t, x, { act, narrow, picked }))));
+      : body.children(agentItems(sum).map((x) => agentItem(t, x, { act, picked }))));
 }

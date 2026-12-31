@@ -43,7 +43,7 @@ test("a run is one row, and its agents are counted one by one where they stand",
   const sum = agentGroups(reply([agent("a", "done", 60)], [run("r", "open", 5, { open: 3, done: 4, failed: 2 })]), { works: true });
   expect([sum.total, sum.working, sum.failed, sum.done]).toEqual([10, 3, 2, 5]);
   const [r] = group(sum, "working").rows;
-  expect([r.open, r.name, r.tag, r.said, r.bad]).toEqual([{ run: "r" }, "Run r", "workflow, 9 agents", "4 of 9 done", "2 failed"]);
+  expect([r.open, r.name, r.tag, r.said, r.bad]).toEqual([{ run: "r" }, "Run r", "workflow", "4 of 9 agents done", "2 failed"]);
   // A run that has ended has nobody at work, whatever its files leave open.
   expect(agentGroups(reply([], [run("e", "stopped", 5, { open: 2, done: 1 })]), { works: true }).working).toBe(0);
 });
@@ -54,15 +54,16 @@ test("a group's head says how many of its agents are inside runs listed elsewher
   expect(words(() => agentPanel(theme, sum))).toContain("2 in workflow runs");
   // "other" where the group shows a run of its own.
   expect(words(() => agentPanel(theme, agentGroups(reply([], [run("r", "done", 5, { done: 7 }), run("q", "failed", 6, { done: 2, failed: 1 })]))))).toContain("2 in other workflow runs");
+  expect(words(() => agentPanel(theme, agentGroups(reply([], [run("r", "failed", 5, { done: 1, failed: 1 }), run("q", "done", 6, { done: 2, failed: 1 })]))))).toContain("1 in another workflow run");
   // With no failed agent of its own the group is there still, and leads with nothing else.
   expect(agentGroups(reply([], [run("r", "done", 5, { done: 7, failed: 2 })])).groups.map((g) => [g.stands, g.rows.length, g.inside])).toEqual([["failed", 0, 2], ["done", 1, 0]]);
-  expect(agentItems(agentGroups(reply([], [run("r", "done", 5, { done: 7, stopped: 1 })]))).slice(0, 2)).toEqual([{ head: "Stopped · 1" }, { note: "1 in workflow runs" }]);
+  expect(agentItems(agentGroups(reply([], [run("r", "done", 5, { done: 7, stopped: 1 })]))).slice(0, 2)).toEqual([{ head: "Stopped · 1" }, { note: "1 in a workflow run" }]);
   expect(agentGroups(reply([], [run("r", "open", 5, { open: 1, done: 7 })]), { works: true }).groups.map((g) => g.stands)).toEqual(["working"]);
 });
 
 test("a run with no name on disk, and an agent with none, still have one", () => {
   const sum = agentGroups(reply([agent("a1", "done", 9, { name: null })], [run("r", "done", 5, { done: 1 }, { name: null })]));
-  expect(group(sum, "done").rows.map((r) => [r.name, r.tag])).toEqual([["Workflow", "workflow, 1 agent"], ["a1", ""]]);
+  expect(group(sum, "done").rows.map((r) => [r.name, r.tag])).toEqual([["Workflow", "workflow"], ["a1", ""]]);
 });
 
 test("an agent stands under the one that started it when both are in the same group", () => {
@@ -85,7 +86,7 @@ test("a starter stands where the newest agent it started does", () => {
 test("a run that failed with no failed agent says so, and its head has no zero", () => {
   const sum = agentGroups(reply([], [run("r", "failed", 5, { done: 2 })]));
   expect(agentItems(sum).map((x) => x.head ?? x.row.key)).toEqual(["Failed", "r:r"]);
-  expect([sum.groups[0].rows[0].said, sum.groups[0].rows[0].bad]).toEqual(["2 of 2 done", "failed"]);
+  expect([sum.groups[0].rows[0].said, sum.groups[0].rows[0].bad]).toEqual(["2 of 2 agents done", "failed"]);
 });
 
 test("done shows four, and each press of Show more brings the next ones", () => {
@@ -137,6 +138,9 @@ test("a session without agents has no count, and its list says so", () => {
 test("a row says what the agent said last, or the call it made after that", () => {
   const said = (a) => agentGroups(reply([a]), { works: true }).groups[0].rows[0].said;
   expect(said(agent("a", "done", 1))).toBe("a said this");
+  expect(said(agent("a", "done", 1, { last: { kind: "text", name: null, text: "Two files: **cart/total.ts** and `cart/receipt.ts`" } }))).toBe("Two files: cart/total.ts and cart/receipt.ts");
+  // A call's words are not Markdown.
+  expect(said(agent("a", "open", 1, { last: { kind: "call", name: "Bash", text: "ls **/*.ts" } }))).toBe("Bash ls **/*.ts");
   expect(said(agent("a", "open", 1, { last: { kind: "call", name: "Read", text: "cart/total.ts" } }))).toBe("Read cart/total.ts");
   expect(said(agent("a", "open", 1, { last: { kind: "call", name: "mcp__tracker__get_issue", text: null } }))).toBe("get_issue");
   expect([said(agent("a", "open", 1, { last: null })), said(agent("a", "done", 1, { last: null }))]).toEqual(["Starting", ""]);
@@ -181,12 +185,10 @@ test("a run's own list goes back to the list at both widths, and names an empty 
   }
 });
 
-test("the picked row alone is marked, and a run's tag is short at 300 px", () => {
+test("the picked row alone is marked", () => {
   const sum = agentGroups(reply([agent("a", "done", 1), agent("b", "done", 2)], [run("r", "done", 3, { done: 9 })]));
   const marks = (picked) => calls(() => agentPanel(theme, sum, { picked })).c.filter(([n, x]) => n === "bg" && x === theme.selected).length;
   expect([marks("a:b"), marks("r:r"), marks(null)]).toEqual([1, 1, 0]);
-  expect(words(() => agentPanel(theme, sum))).toContain("workflow, 9 agents");
-  expect(words(() => agentPanel(theme, sum, { narrow: true }))).toContain("9 agents");
 });
 
 test("the count tells all of it when the pointer rests on it, also at 300 px", () => {
