@@ -104,7 +104,7 @@ test("a pane given a transcript of its own takes no other", async () => {
   w.hold();
   const b = open({ transcript: join(w.dir, `${OTHER}.jsonl`), transcriptOn: "m1" });
   await beat();
-  expect(b.v.current()?.id).toBe(OTHER);
+  expect(b.v.sessions.map((x) => x.id)).toEqual([OTHER]);
   w.release();
 });
 
