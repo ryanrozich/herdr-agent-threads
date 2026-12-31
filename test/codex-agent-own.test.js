@@ -76,7 +76,8 @@ test("the first line is read to its end, however long the words Codex starts an 
   const got = read(file);
   expect([said(got), got.find((e) => e.k === "an").t]).toEqual([OWN, "Ada"]);
   // The two in the other order.
-  expect(read(put({ subagent_history_start_ordinal: 10, agent_nickname: "Ada" })).find((e) => e.k === "an").t).toBe("Ada");
+  const turned = read(put({ subagent_history_start_ordinal: 10, agent_nickname: "Ada" }));
+  expect([said(turned), turned.find((e) => e.k === "an").t]).toEqual([OWN, "Ada"]);
 });
 
 test("its turns are its own, counted from its first", () => {
