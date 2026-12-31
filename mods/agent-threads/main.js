@@ -125,7 +125,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, upOrNext, leaveLink, startedLate, lateServer } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, upOrNext, leaveLink, startedLate, lateServer, goOver } from "./localsrv.js";
 import { own, ownTurn } from "./ownpane.js";
 import { HARNESS, NO_WHOLE, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, quotePaste, MARKS, UNREAD, unreadOf } from "./harness.js";
 import {
@@ -2259,7 +2259,10 @@ export default class Threads extends View {
     const was = this.localOn();
     this.serverLocal = on;
     if (wasLocal && !on) this.wsLetGo();
-    if (cx && was !== this.localOn() && this.current() && !this.current().on) this.read(cx);
+    const s = this.current();
+    if (!cx || was === this.localOn() || !s || s.on) return;
+    if (was || !this.reading || s.loaded) this.read(cx);
+    else goOver(this, s, own(this, cx));
   }
 
   // quoteKey, the link rules and the sender rules, compiled once here (never while drawing).
