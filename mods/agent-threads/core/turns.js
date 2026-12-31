@@ -47,7 +47,7 @@
 // an agent message too (ruleSender).
 
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
-import { placeOf, turnBy } from "./held.js";
+import { apartOf, placeOf, turnBy } from "./held.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
@@ -258,6 +258,8 @@ export function remarkSenders(s, rules, from = 0, until = Infinity) {
   const v = s.version + 1;
   let changed = false;
   let i = from;
+  // The turns beside the run (held.js), a few pins, with the first of them.
+  if (!from) for (const t of apartOf(s.turns)?.values() ?? []) if (markTurn(t, rules)) { t.v = v; changed = true; }
   while (i < s.turns.length) {
     if (markTurn(s.turns[i], rules)) { s.turns[i].v = v; changed = true; }
     i++;
@@ -1185,7 +1187,7 @@ export function matchPlace(turns, turn, q) {
   if (matches(turn, q)) return "turn";
   const needle = q.toLowerCase();
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
+  if (n != null && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
   // Work that started by itself answers no other row, and can stand between (linkAnswer).
   if (turn.self) return null;
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--)
@@ -1200,7 +1202,7 @@ export function searchTexts(turns, turn) {
   const out = [turn.prompt, reply(turn)];
   if (turn.sender?.name) out.push(turn.sender.name);
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n) out.push(reply(turnBy(turns, n) ?? { after: [] }));
+  if (n != null) out.push(reply(turnBy(turns, n) ?? { after: [] }));
   if (turn.self) return out;
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) out.push(turns[i].prompt);
   return out;

@@ -8,7 +8,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { countsBefore, cutHead, droppedOf, freshSums, measure, openTail, staleSums, sumsBefore, takeSums } from "../mods/agent-threads/budget.js";
+import { countsBefore, cutHead, droppedOf, freshSums, growHead, measure, openTail, staleSums, sumsBefore, takeSums } from "../mods/agent-threads/budget.js";
 import { addSums, apply, newSession, sumsStats, turnSums } from "../mods/agent-threads/core/turns.js";
 import { loadOlder, openEnd, renewIn } from "../mods/agent-threads/endwin.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
@@ -185,11 +185,17 @@ test("in the other agents a changed turn before the ones held leaves the figures
   expect([sumsBefore(o).tools, countsBefore(p)]).toEqual([3, null]);
   takeSums(o, p);
   expect([sumsBefore(o).tools, countsBefore(o).prompts, countsBefore(o).turns]).toEqual([7, 3, 3]);
+  // And a page after either of the two still takes off the prompts that were counted.
+  for (const [x, sums] of [[o, 7], [s, 9]]) {
+    freshSums(x, { ...sumsBefore(x), tools: sums });
+    expect(growHead(x, [{ ...x.turns[0], sender: { kind: "peer" } }])).toBe(1);
+    expect([countsBefore(x).prompts, countsBefore(x).turns]).toEqual([2, 2]);
+  }
 });
 
 // The pane's own read. Its file is given an OpenCode name once it is open, and its requests are sent
 // for the real one, so that a turn it does not hold can come changed.
-test("a pane told of a changed OpenCode turn it does not hold leaves the figures out, and keeps the turns and the context", async () => {
+test("a pane told of a changed OpenCode turn it does not hold, and given no new sums, leaves the figures out, and keeps the turns and the context", async () => {
   const m = fakeMachine("m1");
   const file = claudeOn(m, fileOf(60));
   endServer("m1");
@@ -205,6 +211,8 @@ test("a pane told of a changed OpenCode turn it does not hold leaves the figures
     delete real.db;
     delete real.oid;
     const r = await hook(on, real);
+    // The older turns' sums, asked for again as such a turn came (oldsums.js): none.
+    if (req.summary && r?.ok?.rest) delete r.ok.rest.sums;
     // A read's own reply, or the page a follow brings, whichever the pane takes.
     const page = r?.ok?.turns ?? r?.ok?.page?.turns;
     if (req.from == null && page?.length) { sent++; page.unshift({ n: 5, v: page.at(-1).v, prompt: "prompt 5", blocks: [] }); }
@@ -216,6 +224,8 @@ test("a pane told of a changed OpenCode turn it does not hold leaves the figures
   expect(line(v).join(" ")).toMatch(/tokens/);
   s.file = `${join(m.root, "opencode.db")}#${SID}`;
   await grow(62);
+  v.olderCheck(cx);
+  expect(await waitFor(() => !/tokens/.test(line(v).join(" ")))).toBe(true);
   expect(line(v)[0]).toBe("62 turns");
   expect(line(v).join(" ")).toMatch(/context/);
   expect(line(v).join(" ")).not.toMatch(/tokens|cache/);

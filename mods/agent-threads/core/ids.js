@@ -7,6 +7,8 @@
 // can be, so a notification's row in the same second keeps its id. Plain JavaScript with no
 // Herdr imports.
 
+import { apartOf } from "./held.js";
+
 export const hash = (x) => {
   let h = 2166136261;
   for (let i = 0; i < x.length; i++) { h ^= x.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -28,13 +30,33 @@ function baseOf(turn) {
   return base;
 }
 
+// The id of a turn held beside its session's run (core/held.js), as it was given with it: its count
+// is among turns that are not held.
+const given = new WeakMap();
+export const giveId = (turn, id) => { if (id) given.set(turn, id); };
+export const givenId = (turn) => given.get(turn) ?? null;
+// The counts turnIds and turnId start from in the run: before, and no less than those of the turns
+// beside it, which all come first. (A session opened at its end does not know the counts before.)
+function countsIn(turns, before) {
+  const apart = apartOf(turns);
+  if (!apart) return before;
+  const seen = new Map(before ?? []);
+  for (const t of apart.values()) {
+    const [, b, k] = /^(.*)\|(\d+)$/.exec(givenId(t) ?? "") ?? [];
+    if (b && Number(k) > (seen.get(b) ?? 0)) seen.set(b, Number(k));
+  }
+  return seen;
+}
+// Whether id can be this turn's: the same time and prompt, whatever its count.
+export const idFits = (id, turn) => String(id).startsWith(`${baseOf(turn)}|`);
+
 // Every turn of a session under its fingerprint; with ids, only the turns from the seconds
 // those ids name (the count for repeats only ever counts turns from the same second). before:
 // the counts of turns no longer in turns that came first (carryIds), so a repeat keeps its count
-// in the whole session.
+// in the whole session. A turn beside the run is under the id it was given.
 export function turnIds(turns, ids = null, before = null) {
   const only = ids ? new Set(Array.from(ids, (id) => String(id).split("|")[0])) : null;
-  const seen = new Map(before ?? []);
+  const seen = new Map(countsIn(turns, before) ?? []);
   const out = new Map();
   for (const t of turns) {
     if (only && !only.has(secOf(t))) continue;
@@ -43,13 +65,15 @@ export function turnIds(turns, ids = null, before = null) {
     seen.set(b, k);
     out.set(`${b}|${k}`, t);
   }
+  for (const t of apartOf(turns)?.values() ?? []) { const id = givenId(t); if (id) out.set(id, t); }
   return out;
 }
 
 export function turnId(turns, turn, before = null) {
   const b = baseOf(turn);
+  if (turn.n < 1) return givenId(turn) ?? `${b}|1`;
   const sec = secOf(turn);
-  let k = before?.get(b) ?? 0;
+  let k = countsIn(turns, before)?.get(b) ?? 0;
   for (const t of turns) { if (t !== turn && secOf(t) !== sec) continue; if (baseOf(t) === b) k++; if (t === turn) break; }
   return `${b}|${k}`;
 }
@@ -68,4 +92,24 @@ export function carryIds(dropped, kept, before = null) {
     out.set(b, (out.get(b) ?? 0) + 1);
   }
   return out.size ? out : null;
+}
+
+// Pi names a session file "<start time>_<id>.jsonl", the time with "-" for ":" and ".".
+export const PI_FILE = /\/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)_([^/]+)\.jsonl$/;
+// Antigravity's CLI writes a conversation to <data>/brain/<id>/.system_generated/logs/
+// transcript_full.jsonl (transcript.jsonl beside it cuts long fields).
+export const AGY_FILE = /\/brain\/([0-9A-Za-z_-]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/;
+// A session's id from its file: a Claude Code file is named for it, a Codex file ends with it
+// (rollout-<time>-<id>.jsonl), a Pi file with it (<time>_<id>.jsonl), and an OpenCode "file"
+// carries it after the "#".
+export function idOfFile(file) {
+  const f = file ?? "";
+  if (f.includes(".db#")) return f.slice(f.lastIndexOf("#") + 1);
+  const pi = PI_FILE.exec(f);
+  if (pi) return pi[2];
+  const other = AGY_FILE.exec(f);
+  if (other) return other[1];
+  const name = f.split("/").pop().replace(/\.jsonl$/, "");
+  const m = /^rollout-.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(name);
+  return m ? m[1] : name;
 }
