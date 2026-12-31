@@ -117,6 +117,8 @@ export const STEPS = [
   ["pins with an on that names nothing: bad_request", req("pins-4", "pins", { ...addr, on: "" })],
   ["agents: the session's subagents and teammates, and its workflow runs", req("agents-1", "agents", addr)],
   ["agents of a workflow run the session does not have: none", req("agents-2", "agents", { ...addr, run: "wf_none" })],
+  ["turns with agent: that agent's own session, its prompt from who started it", req("agents-4", "turns", { ...addr, agent: "a0000000000000001" })],
+  ["turns with an agent that is not there: read_failed", req("agents-5", "turns", { ...addr, agent: "gone" })],
   ["agents of a session of an agent that keeps none beside it: bad_request", req("agents-3", "agents", { ...addr, harness: "codex" })],
   ["a line that is not JSON: bad_json, with a null id", "{not json"],
   ["a request with no id: bad_request, with a null id", j({ v: 1, op: "hello" })],

@@ -1,0 +1,160 @@
+// bun test: one of a session's agents read as a session of its own (docs/protocol.md "One of a
+// session's agents", server/agents.js find): open, turns, turn, calls, detail and follow with
+// agent, and run for one of a workflow run. Everything here is made up, in the shape Claude Code
+// 2.1.358 writes.
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { TEST_LIMIT_MS } from "./limits.js";
+import { reply } from "../mods/agent-threads/core/turns.js";
+import { agentEvent } from "../mods/agent-threads/server/agents.js";
+import { createServer } from "../mods/agent-threads/server/index.js";
+import { AGENT_READS, capabilities, check, fromWire } from "../mods/agent-threads/server/protocol.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
+
+const dir = mkdtempSync(join(tmpdir(), "threads-srv-agent-chat-"));
+const server = createServer({});
+afterAll(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
+const T0 = Date.UTC(2026, 11, 31, 9, 0, 0);
+let made = 0;
+const uuid = () => `00000000-0000-4000-8000-${String(++made).padStart(12, "0")}`;
+const line = (s, type, content, more = {}) => ({ type, uuid: uuid(), parentUuid: null, isSidechain: true, agentId: "a1", timestamp: new Date(T0 + s * 1000).toISOString(), message: { role: type, content, ...(type === "assistant" ? { id: `m${s}`, model: "claude-haiku-5-5", stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 } } : {}) }, ...more });
+const user = (s, text, more) => line(s, "user", text, more);
+const says = (s, text) => line(s, "assistant", [{ type: "text", text }]);
+const call = (s, id, name, input) => { const l = line(s, "assistant", [{ type: "tool_use", id, name, input }]); l.message.stop_reason = "tool_use"; return l; };
+const result = (s, id, text, more = []) => line(s, "user", [{ type: "tool_result", tool_use_id: id, content: text }, ...more]);
+const typed = { origin: { kind: "human" } };
+const put = (path, lines) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join("")); };
+
+let n = 0;
+// A session of one turn, whose agents agent() writes.
+function session(main = [user(0, "Get the checkout ready", { isSidechain: false }), { ...says(1, "I started some agents."), isSidechain: false }]) {
+  const base = join(dir, `s${++n}`);
+  put(`${base}.jsonl`, main);
+  const path = (id, run) => join(base, "subagents", ...(run ? ["workflows", run] : []), `agent-${id}.jsonl`);
+  const sent = async (op, more) => JSON.parse(await server.handle(JSON.stringify({ id: "a", v: 2, op, file: `${base}.jsonl`, harness: "claude", ...more })));
+  return {
+    base, main, path, sent,
+    agent(id, meta, lines, run) { put(path(id, run), lines); writeFileSync(path(id, run).replace(/jsonl$/, "meta.json"), JSON.stringify(meta)); },
+    ask: async (op, more) => { const r = await sent(op, more); expect(r.error).toBeUndefined(); return r.ok; },
+  };
+}
+const sub = (description, more = {}) => ({ agentType: "Explore", description, ...more });
+const list = (r) => r.turns.map((x) => fromWire(x)).map((t) => [t.sender.kind, t.sender.name ?? null, t.prompt, reply(t), Boolean(t.done)]);
+
+test("a teammate's session has the lead's message, what a person typed and both replies", async () => {
+  const S = session();
+  S.agent("areviewer-1", { name: "reviewer", taskKind: "in_process_teammate" }, [
+    user(1, '<teammate-message teammate_id="team-lead" summary="Read it">\nRead src/search.js\n</teammate-message>'), says(3, "One test is missing."),
+    user(5, "Which one?", typed), says(7, "The one for umlauts."),
+  ]);
+  const r = await S.ask("turns", { agent: "areviewer-1" });
+  expect(list(r)).toEqual([["peer", "team-lead", "Read src/search.js", "One test is missing.", true], ["you", null, "Which one?", "The one for umlauts.", true]]);
+  expect([r.turns[1].model, r.turns[1].durationMs]).toEqual(["claude-haiku-5-5", 2000]);
+  const o = await S.ask("open", { agent: "areviewer-1" });
+  expect([o.count, o.loaded, o.missing]).toEqual([2, true, false]);
+  // The session itself is as it was.
+  expect(list(await S.ask("turns"))).toEqual([["you", null, "Get the checkout ready", "I started some agents.", true]]);
+});
+
+test("a subagent's prompt is from whoever started it, not from the person", async () => {
+  const S = session();
+  S.agent("a1", sub("Map the checkout"), [user(1, "Map it"), says(2, "Three files.")]);
+  S.agent("a2", sub("Find the rules", { parentAgentId: "a1" }), [user(1, "Find them"), says(2, "Two places."), user(3, "And in tests?"), says(4, "None.")]);
+  expect(list(await S.ask("turns", { agent: "a1" }))).toEqual([["peer", "main", "Map it", "Three files.", true]]);
+  expect(list(await S.ask("turns", { agent: "a2" })).map((t) => t.slice(0, 3))).toEqual([["peer", "Map the checkout", "Find them"], ["peer", "Map the checkout", "And in tests?"]]);
+});
+
+test("a workflow run's agent is read by the run's name and its own", async () => {
+  const S = session();
+  S.agent("w1", { agentType: "workflow-subagent" }, [user(1, "Look for faults"), says(2, "None found.")], "wf_1");
+  expect(list(await S.ask("turns", { agent: "w1", run: "wf_1" }))).toEqual([["peer", "main", "Look for faults", "None found.", true]]);
+  expect((await S.sent("turns", { agent: "w1" })).error.code).toBe("read_failed");
+});
+
+test("a fork's session starts at its own prompt, with its caller's records copied or only named", async () => {
+  const S = session();
+  const own = (s) => [call(s, "toolu_f", "Agent", { prompt: "Check the tax" }), result(s + 1, "toolu_f", "Fork started", [{ type: "text", text: "Check the tax" }]), says(s + 3, "It is right.")];
+  S.agent("af1", sub("Named", { isFork: true }), [{ type: "fork-context-ref", parentSessionId: "x" }, ...own(5)]);
+  S.agent("af2", sub("Copied", { isFork: true }), [...S.main.map((l) => ({ ...l, isSidechain: true })), ...own(5)]);
+  for (const agent of ["af1", "af2"]) expect(list(await S.ask("turns", { agent }))).toEqual([["peer", "main", "Check the tax", "It is right.", true]]);
+});
+
+test("a subagent a skill started has its first record as its prompt", async () => {
+  const S = session();
+  S.agent("as1", sub("review"), [user(1, "You review changes.", { isMeta: true }), says(2, "Nothing to say.")]);
+  expect(list(await S.ask("turns", { agent: "as1" }))).toEqual([["peer", "main", "You review changes.", "Nothing to say.", true]]);
+});
+
+test("calls, detail and turn read the agent's transcript", async () => {
+  const S = session();
+  S.agent("a1", sub("Read"), [user(1, "Read"), call(2, "toolu_r", "Read", { file_path: "cart/total.ts" }), result(4, "toolu_r", "line one\nline two"), says(5, "Two lines.")]);
+  const c = await S.ask("calls", { agent: "a1", ids: ["toolu_r"] });
+  expect(c.stdout).toContain("line one");
+  expect((await S.ask("calls", { ids: ["toolu_r"] })).stdout).not.toContain("line one");
+  await S.ask("open", { agent: "a1" });
+  const d = await S.ask("detail", { agent: "a1", rev: 2, call: "toolu_r" });
+  expect([d.name, JSON.stringify(d).includes("line two")]).toEqual(["Read", true]);
+  expect((await S.ask("turn", { agent: "a1", n: 1 })).n).toBe(1);
+});
+
+test("follow answers as soon as a running agent writes, and turns since its cursor has the rest", async () => {
+  const S = session();
+  S.agent("a1", sub("Read"), [user(1, "Read"), call(2, "toolu_r", "Read", { file_path: "a.ts" })]);
+  const at = (await S.ask("turns", { agent: "a1" })).cursor;
+  const told = S.ask("follow", { agent: "a1", cursor: at, wait_ms: 20000 });
+  await new Promise((r) => setTimeout(r, 300));
+  // The session's own lines, and another agent's, are none of this one's.
+  S.agent("a2", sub("Other"), [user(1, "Other")]);
+  appendFileSync(S.path("a1"), `${JSON.stringify(result(4, "toolu_r", "ok"))}\n${JSON.stringify(says(5, "Read."))}\n`);
+  const f = await told;
+  expect([f.woke, f.fresh, f.replaced]).toEqual(["change", [], false]);
+  const r = await S.ask("turns", { agent: "a1", since: at });
+  expect([r.replaced, list(r)[0].slice(3)]).toEqual([false, ["Read.", true]]);
+});
+
+test("the file read as an agent's and the same file named as a session are two sessions", async () => {
+  const S = session();
+  S.agent("a1", sub("Read"), [user(1, "Read"), says(2, "Done.")]);
+  const own = async () => JSON.parse(await server.handle(JSON.stringify({ id: 1, v: 1, op: "turns", file: S.path("a1"), harness: "claude" }))).ok.count;
+  expect([await own(), (await S.ask("turns", { agent: "a1" })).count, await own()]).toEqual([0, 1, 0]);
+});
+
+test("an agent that is not there, or is a link, is not read", async () => {
+  const S = session();
+  const other = session();
+  other.agent("b1", sub("Elsewhere"), [user(1, "Not this one's"), says(2, "No.")]);
+  S.agent("a1", sub("Here"), [user(1, "Here")]);
+  symlinkSync(other.path("b1"), S.path("b1"));
+  for (const more of [{ agent: "gone" }, { agent: "b1" }, { agent: "a1", run: "wf_none" }]) {
+    const { error } = await S.sent("turns", more);
+    expect([error.code, error.retry, error.message]).toEqual(["read_failed", "later", "the agent's transcript is not there"]);
+  }
+});
+
+test("a teammate's typed prompt stays the person's, and nothing else does", () => {
+  const p = (t, more = {}) => ({ k: "p", o: "human", t, ...more });
+  const team = agentEvent({ team: true, from: "main" });
+  const subs = agentEvent({ team: false, from: "main" });
+  expect(team(p("Hi"))).toEqual(p("Hi"));
+  expect(team(p('<teammate-message teammate_id="x">Hi</teammate-message>')).o).toBe("peer");
+  expect(subs(p("Hi"))).toEqual(p("Hi", { o: "peer", n: "main" }));
+  for (const e of [p("/compact", { cmd: true }), { k: "p", o: "task-notification", t: null }, { k: "t", t: "x" }]) expect(subs(e)).toBe(e);
+});
+
+test("agent and run are checked, and hello names the ops that take them", () => {
+  const fields = { turn: { n: 1 }, calls: { ids: ["x"] }, detail: { call: "x" }, follow: { cursor: { head: null, offset: 0, seq: "g.0" }, wait_ms: 0 } };
+  const why = (op, x) => check({ id: 1, v: 2, op, file: "/w/s.jsonl", harness: "claude", ...fields[op], ...x })?.message ?? null;
+  for (const op of AGENT_READS) {
+    expect([op, why(op, { agent: "a1" }), why(op, { agent: "a1", run: "wf_1" }), why(op, { agent: null, run: null })]).toEqual([op, null, null, null]);
+    for (const agent of ["", "../x", "a/b", 7]) expect(why(op, { agent })).toContain("agent");
+    expect(why(op, { agent: "a1", run: "../x" })).toContain("run");
+    expect(why(op, { run: "wf_1" })).toContain("run needs agent");
+    expect(why(op, { agent: "a1", harness: "codex" })).toContain("no transcript");
+    expect(why(op, { agent: "a1", file: "/w/s" })).toContain(".jsonl");
+  }
+  expect(why("search", { agent: "a1", q: "x", stream: "s", seq: 1 })).toContain("unknown field");
+  expect(capabilities().agents.reads).toEqual(["open", "turns", "turn", "calls", "detail", "follow"]);
+});

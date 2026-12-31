@@ -8,7 +8,7 @@ Version 2 is for a client that is not the mod. Today it is version 1 with two st
 
 ## The golden file
 
-`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request alone can cause (all but `read_failed` and `internal`, and `cancelled` and `timeout`, which need a request still in flight), first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so a change to what the file covers shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
+`test/fixtures/protocol/v1.golden` holds real request lines and the reply line each one got, for every op and for every error a request alone can cause (all but `internal`, and `cancelled` and `timeout`, which need a request still in flight), first as lines and then over the WebSocket. `test/server-golden.test.js` sends the requests again and fails when a reply or a push differs, so a change to what the file covers shows as a diff of that file. The same test checks that this page has a section for every op and a row for every error code.
 
 To change the protocol: change the code, run `bun test/make-golden.js` to write the file again, read the diff, and change this page to match. The requests are the `STEPS` and `WS_STEPS` lists in `test/make-golden.js`, read against the short made-up transcript `test/fixtures/protocol/session.jsonl`.
 
@@ -86,6 +86,21 @@ Every op but `hello`, `cancel`, `unsubscribe` and `ack` names its session with t
 
 The server reads a session the first time it is named and keeps it in memory. The sessions it holds may take about 256 MiB of memory together. Past that it lets go of the one used longest ago first, but never of one used within the last minute, and never of the one used last. When a request that reads the file (`open`, `turns`, `follow`, a first page of `ledger` or `search`, a `turn` by an id the server does not hold) names a session it still holds, it reads on from where the last read ended, so what the file gained since is in the answer. A cursor from before that is answered as replaced (see "Cursors").
 
+### One of a session's agents
+
+`open`, `turns`, `turn`, `calls`, `detail` and `follow` (the ops in `reads` of the `agents` entry in `capabilities`, revision 2) can read one of a Claude Code session's subagents or teammates as a session of its own. The request names the session as always and adds:
+
+| Field | Value |
+| --- | --- |
+| `agent` | The agent's id, as `agents` gives it. `null` or left out: the session itself. |
+| `run` | For an agent of a workflow run: the run's name. |
+
+The reply is what the op answers for any session, with cursors and tokens that are that agent's own. The first prompt, and any other one another agent sent, has the sender `peer`, with the name of the agent that started it (`main` for the session itself). In a teammate's session a prompt that a person typed to it has the sender `you`. A transcript that is not there, or is a link, answers `read_failed`.
+
+Whether the agent has ended is the `state` that `agents` gives, not its last turn's `done`: an agent of a workflow run mostly ends on a structured answer, with no closing text, and its last turn stays not done.
+
+A server from before revision 2 ignores `agent` in version 1 and answers for the session itself, so a client asks for the capability first.
+
 ## Cursors
 
 A cursor says how far a client has read:
@@ -149,7 +164,7 @@ Reply:
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `pins` | `limit` (the most pins a session has in the pane, 7) |
-| `agents` | `limit_default` and `limit_max` (how many agents, and how many runs, a reply lists: 200, and 500 at most) |
+| `agents` | `limit_default` and `limit_max` (how many agents, and how many runs, a reply lists: 200, and 500 at most); `reads` (revision 2: the ops that take `agent`, see "One of a session's agents") |
 | `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -647,7 +662,7 @@ An agent:
 
 | Field | Value |
 | --- | --- |
-| `id` | Its id, which `steps` takes as `agent` for one that is not in a run. |
+| `id` | Its id. The ops in `reads` take it as `agent`, and so does `steps` for one that is not in a run. |
 | `kind` | `subagent`, `teammate` or `workflow` (an agent of a run). |
 | `name` | A teammate's name, a workflow agent's label, or what a subagent was started for. Its type, then its id, where the files have none. |
 | `type`, `color` | The agent type it was started as, and a teammate's colour by name. `null` when not known. |
@@ -821,7 +836,7 @@ An error reply has a `code` from this list, a `message` for a person, and `retry
 | `bad_version` | `no` | `v`, or every version in hello's `versions`, is not one the server speaks. The error's `versions` field lists those it has. For `ledger`: `lv` is not the server's ledger version. |
 | `unknown_op` | `no` | The server has no such op. |
 | `bad_cursor` | `restart` | A `next` token of `turns` or `ledger` from another server run, or from before the session was read again, or of a `detail` result or an `export` the server no longer keeps. Start the pull over. |
-| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
+| `read_failed` | `later` | The transcript's reader stopped. The message has its exit code and the start of what it said. With `agent`: that agent's transcript is not there. For `pins`: the pins file cannot be read or does not parse, and nothing is guessed from it, or the session's pins are over the reply limit. For `image`: the prompt's line or its images were not found, and `retry` is `no`. For `export`: it is too large for the server, and `retry` is `no`. |
 | `internal` | `later` | A fault in the server. |
 | `bad_token` | `no` | Over the WebSocket: the connection's first message was not hello with the server's token. The connection is closed. |
 | `cancelled` | `no` | The request was ended by `cancel`, or its connection closed, or it was a `search` that a newer search on the same `stream` took the place of. |

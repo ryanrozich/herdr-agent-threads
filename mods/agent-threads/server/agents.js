@@ -79,7 +79,11 @@ export function tailState(lines) {
   return out;
 }
 
-// createAgents(): list(file, { run, limit }) answers the op. Its reads are kept between calls.
+// The head of a transcript: what its first record is.
+const HEAD = 256 * 1024;
+
+// createAgents(): list(file, { run, limit }) answers the op, and find(file, { agent, run }) says
+// where one agent's transcript is and how it is read. Its reads are kept between calls.
 export function createAgents() {
   const kept = new Map();
   // What make gives for a file, again only once the file has changed.
@@ -175,6 +179,28 @@ export function createAgents() {
     return { run, name: str(end?.workflowName), state: status == null ? "open" : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed", count: all.length, done, failed, at: Math.round(all[0].st.mtimeMs) };
   }
 
+  // One agent's own transcript, for a read of it as a session: { path, team, from, caller, skill },
+  // or null when it is not there (a link counts as not there). team: a person can write to it.
+  // from: who started it, by name. caller: for a fork the file of its caller, whose records its
+  // own can begin with; a fork's prompt sits beside the result of the call that made it. skill: the uuid of a first record that is the prompt
+  // though it is marked as bookkeeping (a subagent a skill started).
+  async function find(file, { agent, run = null }) {
+    const session = file.replace(/\.jsonl$/, "");
+    const top = await real(dirname(session), basename(session)).then((s) => s && real(s, "subagents"));
+    const flows = top && run != null ? await real(top, "workflows") : null;
+    const dir = run == null ? top : flows && await real(flows, run);
+    const path = dir && join(dir, `agent-${agent}.jsonl`);
+    const st = path && await stat(path);
+    if (!st) return null;
+    const meta = async (id) => (await whole(join(dir, `agent-${id}.meta.json`), META_MAX)) ?? {};
+    const m = await meta(agent);
+    const up = typeof m.parentAgentId === "string" && ID.test(m.parentAgentId) ? m.parentAgentId : null;
+    const first = parse(((await part(path, 0, Math.min(st.size, HEAD))) ?? "").split("\n")[0]);
+    const skill = first?.type === "user" && first.isMeta === true && typeof first.parentUuid !== "string" && ID.test(first.uuid ?? "") ? first.uuid : null;
+    const upMeta = up ? await meta(up) : null;
+    return { path, team: m.taskKind === "in_process_teammate", from: upMeta ? str(upMeta.name) ?? str(upMeta.description, 80) ?? up : "main", caller: m.isFork === true ? (up ? join(dir, `agent-${up}.jsonl`) : file) : null, skill };
+  }
+
   // The session's own agents and its workflow runs, or with run the agents of that one.
   // limit: how many agents, and how many runs, the newest; count and run_count are of all.
   async function list(file, { run = null, limit }) {
@@ -192,5 +218,11 @@ export function createAgents() {
     runs.sort((a, b) => b.at - a.at || (a.run < b.run ? -1 : 1));
     return { ...await agentsOf(top, limit), runs: runs.slice(0, limit), run_count: runs.length };
   }
-  return { list };
+  return { list, find };
 }
+
+// An event of an agent's own transcript, as its session has it (core/read.js event). Claude Code
+// writes the message an agent was started with, and each one another agent sends it, as if a
+// person had typed it. Only a teammate can be written to by a person, and what an agent sends one
+// is in a tag of its own.
+export const agentEvent = ({ team, from }) => (e) => (e.k !== "p" || e.cmd || (e.o ?? "human") !== "human" || (team && !/^\s*<(teammate|agent)-message\b/.test(e.t ?? "")) ? e : { ...e, o: "peer", n: from });

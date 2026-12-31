@@ -19,17 +19,17 @@ import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
-import { AGENTS_DEFAULT, CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
+import { AGENT_READS, AGENTS_DEFAULT, CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { createSearchPush } from "./searchpush.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
-import { createAgents } from "./agents.js";
+import { agentEvent, createAgents } from "./agents.js";
 import { pinsKey, pinsOf, pinsRead } from "./pins.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
-import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
+import { forkOffset, newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 
 export { CHUNK, READ_CHUNK };
 // An extractor's output is under 6 MiB; this only keeps a runaway from taking the machine.
@@ -191,7 +191,7 @@ function readArgs(e, offset, chunk) {
 // session is whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
-  const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); } });
+  const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); }, event: e.event ?? null });
   try {
     let r = read.next();
     while (!r.done) {
@@ -372,8 +372,9 @@ export function restartSession(e) {
 }
 
 // What one session is held by: its agent, its file and, in OpenCode, its database and id. One
-// path asked for as another agent's is another session.
-const keyOf = (x) => [x.harness, x.file, ...(x.harness === "opencode" ? [x.db ?? "", x.oid ?? ""] : [])].join("\u0000");
+// path asked for as another agent's is another session, and so is one read as a subagent's own
+// (side, server/agents.js find).
+const keyOf = (x) => [x.harness, x.file, ...(x.harness === "opencode" ? [x.db ?? "", x.oid ?? ""] : x.side ? ["agent"] : [])].join("\u0000");
 
 export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, placeMs = PLACE_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null, appHome = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
@@ -451,7 +452,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness, senders.get(key)?.rules ?? null);
       s.version = retired.has(key) ? retired.get(key) + 1 : 0;
-      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
+      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env: req.side ? { ...env, THREADS_SIDECHAIN: "1", ...(req.side.skill ? { THREADS_SKILL: req.side.skill } : {}), ...(req.side.caller ? { THREADS_FORK: "1" } : {}) } : env, side: req.side ?? null, event: req.side ? agentEvent(req.side) : null, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
       sessions.set(key, e);
     }
     e.used = now();
@@ -494,6 +495,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     retired.set(e.key, e.s.version);
   }
 
+  // Where a forked subagent's own records start, after the ones it copied from its caller
+  // (extract.sh forkstart), or 0 when it has only a reference to them (Claude Code 2.1.358).
+  const ownFrom = async (e) => forkOffset((await run([script("extract.sh"), e.file, "0", "0", e.harness, "forkstart", e.side.caller], env, runMs)).stdout);
+
   // Reads what is new, once at a time: a pull asked for while one runs runs again after it.
   function pull(e) {
     if (e.reading) { e.again = true; return e.reading; }
@@ -503,6 +508,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         do {
           e.again = false;
           t = now();
+          if (e.side?.caller && e.s.offset === 0) e.s.offset = await ownFrom(e);
           await readTo(e, { now, restart: restartSession, onChunk: () => { e.failed = false; wake(e); } });
           // From nothing: this file was not read to its end before (done: the base it then had).
           // Its time is that of the tries that failed on the way too (spent).
@@ -726,7 +732,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // that began before the tail: it has no prompt, and takes what the tail holds of that turn
   // (its steps, a notification for it), as the row above would in the whole session.
   function tailOf(e) {
-    if (e.s.loaded || !TAIL_HARNESSES.has(e.harness)) return null;
+    if (e.s.loaded || !TAIL_HARNESSES.has(e.harness) || e.side?.caller) return null;
     let size;
     try { size = statSync(e.file).size; } catch { return null; }
     let tl = e.tail;
@@ -741,7 +747,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     if (tl.dead) return null;
     if (!tl.reading && (!tl.ready || size > tl.s.offset)) {
-      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, run, s: tl.s, script: true };
+      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, run, s: tl.s, script: true, event: e.event };
       // A file replaced while its tail is read has no tail to show, and a tail the session let
       // go of (read to its end, forgotten, the server closed) stops at its next chunk.
       const stop = (why) => { throw new Error(why); };
@@ -920,8 +926,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   };
   // The name of the call in a session this server holds, or null: the transcript's readers
   // give calls.sh no name, and the session's steps have it beside each id.
-  function callName({ file, harness }, id) {
-    const e = [...sessions.values()].find((x) => x.file === file && x.harness === harness);
+  function callName(req, id) {
+    const e = sessions.get(keyOf(req));
     if (!e) return null;
     e.used = now();
     const turns = e.s.turns;
@@ -1184,7 +1190,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (e.follows.size && !closed) pull(e).catch(() => {});
     };
     const stops = [watchSession({ file: e.file, harness: e.harness, db: e.db }, changed)];
-    if (e.harness !== "opencode") {
+    if (e.harness !== "opencode" && !e.side) {
       stops.push(watchFolder(dirname(e.file), (paths) => {
         for (const p of paths) if (p !== e.file && !e.fresh.includes(p)) e.fresh.push(p);
         // Each subscription's own too: a follow that is told empties e.fresh.
@@ -1609,6 +1615,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const counts = req.op !== "follow";
       if (counts) active++;
       const work = (async () => {
+        // One of the session's agents, read as a session of its own from its own transcript.
+        if (AGENT_READS.includes(req.op) && req.agent != null) {
+          const side = await agentLists.find(req.file, { agent: req.agent, run: req.run ?? null });
+          if (!side) return JSON.stringify(failure(id, "read_failed", "the agent's transcript is not there", v));
+          req = { ...req, file: side.path, side };
+        }
         switch (req.op) {
           case "open": return open(req, signal);
           case "turns": return turns(req, signal);

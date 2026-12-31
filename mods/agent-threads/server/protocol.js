@@ -101,6 +101,17 @@ export const IMAGE_PAGE_MAX = 720000;
 // is given, and at most.
 export const AGENTS_DEFAULT = 200;
 export const AGENTS_MAX = 500;
+// The ops that read one of those agents' own transcript as a session, when a request names the
+// session as always and, beside it, the agent (and the run it belongs to).
+export const AGENT_READS = ["open", "turns", "turn", "calls", "detail", "follow"];
+const AGENT_ID = /^[0-9A-Za-z_-]{1,80}$/;
+function agentName(req) {
+  if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
+  if (req.agent == null) return req.run != null ? bad("run needs agent") : null;
+  if (!keepsSteps(req.harness)) return bad("this agent's subagents have no transcript to read");
+  if (!isStr(req.agent) || !AGENT_ID.test(req.agent)) return bad("agent must name the subagent");
+  return subFile(req.file, req.harness, req.agent) ? null : bad("file must be a session's .jsonl");
+}
 
 // The version of the trajectory form an export is in (core/atif.js ATIF_VERSION, which a client
 // has no use for beside it; test/server-export.test.js compares the two).
@@ -207,7 +218,7 @@ export const FIELDS = {
 };
 const COMMON = ["id", "v", "op", "deadline_ms"];
 function unknownField(req) {
-  for (const k of Object.keys(req)) if (!COMMON.includes(k) && !FIELDS[req.op].includes(k)) return bad(`unknown field ${JSON.stringify(k).slice(0, 80)}`);
+  for (const k of Object.keys(req)) if (!COMMON.includes(k) && !FIELDS[req.op].includes(k) && !(AGENT_READS.includes(req.op) && (k === "agent" || k === "run"))) return bad(`unknown field ${JSON.stringify(k).slice(0, 80)}`);
   return null;
 }
 function deadline(req) {
@@ -258,7 +269,7 @@ export function check(req) {
     return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
   }
   if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
-  const a = address(req);
+  const a = address(req) ?? (AGENT_READS.includes(req.op) ? agentName(req) : null);
   if (a) return a;
   switch (req.op) {
     case "open": return ("senders" in req && req.senders != null ? sendersShape(req.senders) : null) ?? waitMs(req);
@@ -354,7 +365,7 @@ export function check(req) {
     case "agents":
       if (!keepsSteps(req.harness)) return bad("this agent's subagents have no transcript to read");
       if (!subFile(req.file, req.harness, "a")) return bad("file must be a session's .jsonl");
-      if (req.run != null && !(isStr(req.run) && /^[0-9A-Za-z_-]{1,80}$/.test(req.run))) return bad("run must name a workflow run");
+      if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
       return req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= AGENTS_MAX) ? bad(`limit must be an integer 1..${AGENTS_MAX}`) : null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
@@ -443,7 +454,7 @@ export function capabilities(ws = false) {
     steps: { rev: 1, steps_max: STEPS_MAX },
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     pins: { rev: 1, limit: PIN_LIMIT },
-    agents: { rev: 1, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX },
+    agents: { rev: 2, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;
