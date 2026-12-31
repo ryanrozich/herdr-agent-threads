@@ -341,7 +341,7 @@ function extract(l, emit, named, env) {
   if (ty === "_x") shortResults(l, emit);
   else if (ty === "user") userEvent(l, emit, env);
   else if (ty === "assistant") assistantEvent(l, emit, named);
-  else if (ty === "system" && get(l, "subtype") === "turn_duration") emit({ k: "d", ms: get(l, "durationMs"), ts: get(l, "timestamp") });
+  else if (ty === "system" && get(l, "subtype") === "turn_duration") emit({ k: "d", ms: get(l, "durationMs"), ts: get(l, "timestamp"), c: 1 });
   else if (ty === "system" && l.subtype === "stop_hook_summary") emit({ k: "s", ts: get(l, "timestamp") });
   else if (ty === "attachment") { const at = opt(() => get(l, "attachment", "type")); if (at !== NONE && at === "queued_command") queuedEvent(l, emit); }
   else if (ty === "system" && l.subtype === "compact_boundary") emit({ k: "c", ts: get(l, "timestamp") });
