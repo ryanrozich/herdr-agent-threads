@@ -631,8 +631,9 @@ test("v in a pane from 480 px splits the Pinned column beside it, 380 px at 700,
   const split = log.find(([, n]) => n === "pane.split");
   expect(split[2]).toMatchObject({ pane: "p2", direction: "right", mod: "agent-threads", props: { terminal: "t4", view: "pinned" } });
   // The split applies: the new pane goes in its own map and gets the column's width. v
-  // asked for it, so the keyboard stays in the column.
+  // asked for it, so the keyboard stays in the column. It is sized at its first width.
   state.panes.push({ pane: "p3", tab: "A", terminal: null, mod: "agent-threads" });
+  state.shared["threads.width"] = { ...state.shared["threads.width"], p3: 300 };
   v.settleSplit();
   expect(state.shared["threads.pinnedByTerminal"]).toEqual({ t4: { pane: "p3" } });
   expect(state.shared["threads.byTerminal"].t4).toEqual({ pane: "p2" });
@@ -1015,8 +1016,9 @@ test("the first pin opens the Pinned column when there is room and keeps the key
   expect(log.filter(([, n]) => n === "pane.split").length).toBe(1);
   state.panes.push({ pane: "p3", tab: "A", terminal: null, mod: "agent-threads" });
   H.log = [];
+  state.shared["threads.width"] = { ...state.shared["threads.width"], p3: 300 };
   v.settleSplit();
-  expect(log.map((x) => x.slice(1))).toEqual([["layout.resize", { id: "p3", px: 424 }], ["pane.focus", { pane: "p2" }]]);
+  expect(log.map((x) => x.slice(1))).toEqual([["pane.focus", { pane: "p2" }], ["layout.resize", { id: "p3", px: 424 }]]);
   draw(v, cx);
   // The owner closes the column: the next pin does not open it again, and v still does.
   state.panes = state.panes.filter((p) => p.pane !== "p3");
@@ -1087,9 +1089,10 @@ test("Threads opening with pins opens the Pinned column once, from 480 px, and n
     expect(log.filter(([, n]) => n === "pane.split").length).toBe(px ? 1 : 0);
     if (!px) { expect(w.view).toBe("all"); continue; }
     state.panes.push({ pane: "p3", tab: "A", terminal: null, mod: "agent-threads" });
+    state.shared["threads.width"] = { ...state.shared["threads.width"], p3: 300 };
     w.settleSplit();
     expect(log.filter(([, n]) => n === "layout.resize").map((x) => x[2])).toEqual([{ id: "p2", px: width + 2 }, { id: "p3", px }]);
-    expect(log.at(-1)).toEqual(["run", "pane.focus", { pane: "p2" }]);
+    expect(log.filter(([, n]) => n === "pane.focus")).toEqual([["run", "pane.focus", { pane: "p2" }]]);
   }
 });
 

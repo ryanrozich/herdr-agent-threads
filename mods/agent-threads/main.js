@@ -29,7 +29,7 @@
 //   (an absolute path, tests and demos only) reads sessions from another folder than
 //   ~/.claude. props().debug shows render timings in the header.
 
-import { aloneIn, columnWaits, fillRow, leftAlone, noRest, restOfRow, splitKeep } from "./alone.js";
+import { aloneIn, fillRow, fillsRow, fitAlone, leftAlone, noRest, settleColumn, splitKeep } from "./alone.js";
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_list, TextView, Editor, EditorState } from "gpui-base";
 // ScrollHandle (a plain scroll area's position, which j and k move in the image viewer's
@@ -6501,9 +6501,9 @@ export default class Threads extends View {
     // back to it when the column closes (autoPinned, with the Chat's width from before).
     const was = back ?? this.chatAt(Math.round(this.pw()) + PANE_FRAME);
     this.pinChatBack = traj && fit.chat != null && fit.chat < was ? { px: was } : null;
-    // The Chat's px: the fit's, else the close's target (its measure may be the close's), else
-    // the width a close last sent it back to when it is within 3 px of that (chatAt).
-    const chat = this.pinPx(fit.chat ?? back ?? (this.chatHome ? this.chatAt(Math.round(this.pw()) + PANE_FRAME) : null));
+    // The Chat's px: the close's target (its measure may be the close's), else the width a close
+    // last sent it back to when it is within 3 px of that (chatAt). The fit's: settleColumn.
+    const chat = this.pinPx(back ?? (this.chatHome ? this.chatAt(Math.round(this.pw()) + PANE_FRAME) : null));
     // The row as this pane knew it: the column's first weight lands at its width (pairBegin).
     if (fit.R > 0 && !traj) {
       const put = () => setShared(PAIR_KEY, { ...(shared(PAIR_KEY) ?? {}), [this.terminal]: { S: fit.S, R: fit.R } });
@@ -6513,7 +6513,7 @@ export default class Threads extends View {
     // With the row's room known, the column goes on weights with the others once it holds its
     // px (rowPlan, from settleSplit).
     const row = fit.T != null ? { T: fit.T, S: fit.S, m: fit.m, chat: fit.chat ?? fit.m, traj: fit.traj, trajPane: traj.pane } : null;
-    this.splitAsk = { before: panes().map((p) => p.pane), px, back: auto ? me.pane : null, until: Date.now() + 4000, row, stack };
+    this.splitAsk = { before: panes().map((p) => p.pane), px, back: auto ? me.pane : null, until: Date.now() + 4000, row, stack, chat: fit.chat, want };
     splitKeep({ pane: traj ? traj.pane : me.pane, direction: "right", mod: MOD, props: { ...this.splitProps(), view: "pinned" } }, me.pane, stack ? null : chat);
     return true;
   }
@@ -6570,7 +6570,7 @@ export default class Threads extends View {
   settleSplit(cx) {
     const a = this.splitAsk;
     if (!a) return;
-    if (a.made) { this.settleTraj(a, cx); return; }
+    if (a.made) { if (a.map) this.settleTraj(a, cx); else settleColumn(this, a, cx); return; }
     const made = panes().find((p) => p.mod === MOD && !a.before.includes(p.pane));
     if (made && a.map === TRAJ_MAP_KEY && a.stack) {
       // Split off a Chat that is one under the column: the halves the split gave, no probe.
@@ -6585,17 +6585,8 @@ export default class Threads extends View {
       run("layout.resize", { id: made.pane, weight: ROOM_WEIGHT });
       this.settleTraj(this.splitAsk, cx);
     } else if (made) {
-      if (columnWaits(this, a, made.pane, cx)) return;
-      this.splitAsk = null;
-      remember(this.terminal, made.pane, a.map ?? PIN_MAP_KEY);
-      if (!a.stack) run("layout.resize", { id: made.pane, px: a.px });
-      if (a.back) run("pane.focus", { pane: a.back });
-      // Split off the Trajectory with the row's room known: the column onto a weight once it
-      // holds its px, the Chat and the Trajectory held where they are. Its weights share the
-      // terminals' room and its own: T, and what the Chat gave.
-      const me = this.me();
-      if (a.alone && me) fillRow(this, me.pane, made.pane, cx);
-      else if (a.row && me) this.rowPlan = { probe: made.pane, t: a.px, S: a.row.S, Rr: a.row.T + (a.row.m - a.row.chat), held: { [me.pane]: a.row.chat, [a.row.trajPane]: a.row.traj }, at: Date.now() };
+      remember(this.terminal, a.made = made.pane, PIN_MAP_KEY);
+      settleColumn(this, a, cx);
     } else if (Date.now() > a.until) { this.splitAsk = null; this.toWeight(); }
   }
 
@@ -6640,6 +6631,7 @@ export default class Threads extends View {
     // A Chat under TRAJ_SPLIT_MIN is not cut in two for one: with no more room, it shows it itself.
     // The probe measures up to a few px less than the row has (its weight beside the terminals').
     const fit = a.want && a.chat < TRAJ_SPLIT_MIN && room - keep < Math.min(a.want, TRAJ_SPLIT_MIN) - 8 ? null : trajFit(a.chat, want, room, keep);
+    if (alone && me) fillRow(this, me.pane, a.made, cx);
     if (!fit) {
       // At a px it gives no weight to its neighbour as it closes (Herdr gives a closed pane's
       // weight to the pane before it, the Chat).
@@ -6648,12 +6640,12 @@ export default class Threads extends View {
       this.trajOpen = false;
       // The Chat at the width it had before the split, which may have taken some of it, and
       // then a weight that keeps it (sizeTo), as after any px of its own.
-      if (me) { if (alone) restOfRow(me.pane); else this.sizeTo(a.chat); run("pane.focus", { pane: me.pane }); }
+      if (me) { if (!alone) this.sizeTo(a.chat); run("pane.focus", { pane: me.pane }); }
       this.enterTraj();
       return;
     }
     run("layout.resize", { id: a.made, px: fit.traj });
-    if (alone && me) { fillRow(this, me.pane, a.made, cx); return; }
+    if (alone) return;
     if (fit.chat < a.chat && me) run("layout.resize", { id: me.pane, px: fit.chat });
     // The Chat's width from before the Trajectory, whether it gave the Trajectory room or only
     // the px its landing may take: the width it goes back to when the Trajectory closes.
@@ -6810,7 +6802,7 @@ export default class Threads extends View {
       // Both at px, as before the pair is made (pairPoll makes it once they are still). A
       // probe's kept px no longer holds.
       run("layout.resize", { id: col.pane, px: next.column });
-      run("layout.resize", { id: main.pane, px: next.main });
+      if (!fillsRow(this, main.pane)) run("layout.resize", { id: main.pane, px: next.main });
       if (pair?.probe) { const rest = { ...pair }; delete rest.probe; setShared(PAIR_KEY, { ...(shared(PAIR_KEY) ?? {}), [this.terminal]: rest }); }
     }
     setShared(WIDTH_KEY, { ...w, [col.pane]: next.column - PANE_FRAME, [main.pane]: next.main - PANE_FRAME });
@@ -11403,9 +11395,10 @@ export default class Threads extends View {
     const main = this.pinnedPane ? this.mainPane() : this.me();
     if (!main) return false;
     if (this.stacked()) { this.say("w sets widths of panes side by side: these are one under the other", "fold-horizontal", cx); return true; }
+    const px = this.readingPx();
+    if (fitAlone(this, main.pane, px, cx)) return true;
     // w sets the Chat's px: the row on weights goes to px for the Trajectory's life.
     this.rowPx(cx, "w");
-    const px = this.readingPx();
     if (this.pinnedPane) run("layout.resize", { id: main.pane, px });
     else { this.trajChatBack = null; this.pinChatBack = null; this.chatHome = null; this.sizeTo(px); }
     const col = this.pinnedPane ? this.me() : this.pinnedPaneOpen();

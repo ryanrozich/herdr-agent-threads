@@ -57,24 +57,29 @@ test("y and v split first, so the Chat's px after it is a width in a column too"
 
 test("the Inspector in a row with no terminal takes its width from the Chat, which fills the rest", async () => {
   await inspector(0);
-  expect(sent()).toEqual([["split", "p2"], ["resize", "p2", 1500], ["resize", "p3", "weight 1000"], ["resize", "p3", 560], ["resize", "p2", "weight 1"]]);
+  expect(sent()).toEqual([["split", "p2"], ["resize", "p2", 1500], ["resize", "p3", "weight 1000"], ["resize", "p2", "weight 1"], ["resize", "p3", 560]]);
+  // A narrower Chat keeps 240 px: the panes in other rows of the tab need nothing of this one.
+  await inspector(0, 698);
+  expect(sent().slice(-2)).toEqual([["resize", "p2", "weight 1"], ["resize", "p3", 460]]);
 });
 
 test("the Pinned column in a row with no terminal does the same, and is not landed on a weight", async () => {
   const { v, cx, tick } = await column(0);
-  const [, , col, rest, ...more] = sent();
-  expect(col).toEqual(["resize", "p3", 440]);
-  expect(rest).toEqual(["resize", "p2", "weight 1"]);
-  expect(more).toEqual([]);
+  // Next to no width is looked at once more, at a weight that would take a terminal's room.
+  expect(sent()).toEqual([["split", "p2"], ["resize", "p2", 1500], ["resize", "p3", "weight 1000"], ["resize", "p3", 440], ["resize", "p2", "weight 1"]]);
   // The column's own poll, long after both stand still.
+  const props = state.props;
+  state.props = { ...props, view: "pinned" };
   const p = new Threads();
   const c = makeCx();
-  p.init({ ...state.props, view: "pinned" }, c);
+  p.init(state.props, c);
   await settle(p);
+  state.props = props;
   p.myPane = "p3";
   state.shared["threads.pinnedByTerminal"] = { t4: { pane: "p3" } };
   measured("p2", 1057);
   p.paneW = 438;
+  p.weightsOk = true;
   p.firstSizeAt = Date.now();
   H.log = [];
   for (let i = 0; i < 60; i++) { tick(100); p.pairPoll(c); }
@@ -87,17 +92,19 @@ test("with a terminal in the row, the Inspector and the column are sized as befo
   // The Chat gives what the other panes of the tab need to keep 200 px each.
   await inspector(810);
   expect(sent()).toEqual([["split", "p2"], ["resize", "p2", 1500], ["resize", "p3", "weight 1000"], ["resize", "p3", 560], ["resize", "p2", 1352]]);
-  await column(120);
-  expect(sent()).toEqual([["split", "p2"], ["resize", "p2", 1500], ["resize", "p3", 440]]);
+  for (const w of [9, 120]) {
+    await column(w);
+    expect(sent()).toEqual([["split", "p2"], ["resize", "p2", 1500], ["resize", "p3", 440]]);
+  }
   expect(state.shared["threads.sideAlone"]).toBe(undefined);
 });
 
-test("a column whose width never comes is sized as before, after 0.6 s", async () => {
+test("a column whose width never comes is sized as before, after 1.5 s", async () => {
   const { v, cx, tick, come } = await chat();
   v.openPinned(cx);
   come("p3");
   v.settleSplit(cx);
-  tick(500);
+  tick(1400);
   v.settleSplit(cx);
   expect(sent().length).toBe(2);
   tick(200);
@@ -122,7 +129,8 @@ test("closed, a side pane of such a row sends the Chat no size: Herdr gives the 
 test("back from the bottom of the tab with no room there, the Inspector shows in the Chat, which keeps its height", async () => {
   const { v } = await inspector(0, 420, "right");
   expect(v.traj).toBe(true);
-  expect(sent().slice(-2)).toEqual([["close", "p3"], ["resize", "p2", "weight 1"]]);
+  // What goes to the Chat goes before the close, which leaves it alone in its column.
+  expect(sent().slice(-3)).toEqual([["resize", "p2", "weight 1"], ["resize", "p3", 200], ["close", "p3"]]);
 });
 
 test("what an earlier Chat of the terminal left behind does not keep a width from the next one", async () => {
@@ -136,4 +144,131 @@ test("what an earlier Chat of the terminal left behind does not keep a width fro
   gone("p3");
   for (let i = 0; i < 40; i++) { v.poll(cx); cx.flush?.(0); tick(50); }
   expect(sent()[0]?.slice(0, 2)).toEqual(["resize", "p2"]);
+});
+
+// A terminal whose own weight is in the hundreds (as a drag may leave it) gives the new column next
+// to nothing at the split's weight.
+test("a column with no width at first, that a second look finds beside a terminal, is sized as before", async () => {
+  const { v, cx, come, settle } = await chat();
+  v.openPinned(cx);
+  come("p3");
+  measured("p3", 0);
+  v.settleSplit(cx);
+  expect(sent().slice(2)).toEqual([["resize", "p3", "weight 1000"]]);
+  settle("p3", 410);
+  expect(sent().slice(3)).toEqual([["resize", "p3", 440]]);
+  expect(state.shared["threads.sideAlone"]).toBe(undefined);
+});
+
+// The Chat found its weight beside a terminal 400 px wide, and was split down after that.
+test("what the Chat knows of its row from before does not hide that no terminal shares it now", async () => {
+  const known = async () => {
+    const t = await chat();
+    t.v.weightNow = 3.75;
+    t.v.weighLine = { a: 1 / 1900, b: 1 / 1900 };
+    t.v.openPinned(t.cx);
+    // The whole width through the split, not the one the old row asks for.
+    expect(sent()).toEqual([["split", "p2"], ["resize", "p2", 1500]]);
+    t.come("p3");
+    return t;
+  };
+  (await known()).settle("p3", 0);
+  expect(sent().slice(-2)).toEqual([["resize", "p3", 440], ["resize", "p2", "weight 1"]]);
+  // With the terminal still there, the Chat gives what it gave before.
+  (await known()).settle("p3", 260);
+  const [, , give, col, ...more] = sent();
+  expect(give[1]).toBe("p2");
+  expect(give[2]).toBeLessThan(1500);
+  expect(col).toEqual(["resize", "p3", 440]);
+  expect(more).toEqual([]);
+});
+
+test("w, - and = in such a row size the side pane, and the Chat keeps filling the rest", async () => {
+  for (const [open, map] of [[inspector, "threads.trajByTerminal"], [column, "threads.pinnedByTerminal"]]) {
+    const { v, cx } = await open(0);
+    state.shared[map] = { t4: { pane: "p3" } };
+    measured("p2", 1057);
+    measured("p3", 438);
+    H.log = [];
+    v.resizeColumn(-1, cx);
+    expect(sent().length).toBe(1);
+    expect(sent()[0][1]).toBe("p3");
+    H.log = [];
+    v.fitToReading(cx);
+    expect(sent()).toEqual([["resize", "p3", state.shared["threads.width"].p2 + state.shared["threads.width"].p3 + 4 - v.readingPx()]]);
+  }
+});
+
+test("a column closed before its first width ends the ask, and the keys work again", async () => {
+  const { v, cx, come, gone } = await chat();
+  v.openPinned(cx);
+  come("p3");
+  v.settleSplit(cx);
+  expect(v.splitAsk).not.toBe(null);
+  gone("p3");
+  v.settleSplit(cx);
+  expect(v.splitAsk).toBe(null);
+  expect(v.weighAt).toBeGreaterThan(0);
+});
+
+test("while it waits, the column is this Chat's at once, and no other pane is taken for it", async () => {
+  const { v, cx, come, settle } = await chat();
+  v.openPinned(cx);
+  come("p3");
+  v.settleSplit(cx);
+  expect(state.shared["threads.pinnedByTerminal"].t4).toEqual({ pane: "p3" });
+  state.panes.unshift({ pane: "p9", tab: "A", terminal: null, mod: "agent-threads" });
+  settle("p3", 0);
+  expect(sent().filter((x) => x[1] === "p9")).toEqual([]);
+  expect(sent().slice(-2)).toEqual([["resize", "p3", 440], ["resize", "p2", "weight 1"]]);
+});
+
+test("y pressed while the column waits does not end the wait", async () => {
+  const { v, cx, come, settle } = await chat();
+  v.openPinned(cx);
+  come("p3");
+  v.settleSplit(cx);
+  v.openTraj(cx);
+  expect(sent().length).toBe(2);
+  settle("p3", 0);
+  expect(sent().at(-1)).toEqual(["resize", "p2", "weight 1"]);
+});
+
+test("a column a pin opened gives the keyboard back at once", async () => {
+  const { v, cx, come } = await chat();
+  v.openPinned(cx, true);
+  come("p3");
+  v.settleSplit(cx);
+  v.settleSplit(cx);
+  expect(log.filter(([, n]) => n === "pane.focus").map((x) => x[2])).toEqual([{ pane: "p2" }]);
+});
+
+test("both side panes in such a row: closed one after the other, neither close sends the Chat a size", async () => {
+  const { v, cx, gone, tick, come, settle } = await column(0);
+  measured("p2", 1057);
+  v.width = v.paneW = 1057;
+  v.openTraj(cx);
+  come("p4");
+  settle("p4", 0);
+  expect(state.shared["threads.sideAlone"].t4.ids).toEqual(["p3", "p4"]);
+  const polls = () => { for (let i = 0; i < 30; i++) { v.poll(cx); cx.flush?.(0); tick(100); } };
+  polls();
+  for (const [id, left] of [["p3", { t4: { chat: "p2", ids: ["p4"] } }], ["p4", {}]]) {
+    H.log = [];
+    gone(id);
+    polls();
+    expect(sent().filter((x) => x[1] === "p2")).toEqual([]);
+    expect(state.shared["threads.sideAlone"]).toEqual(left);
+  }
+});
+
+test("the Inspector moved to the bottom of the tab leaves such a row though its pane is still there", async () => {
+  const { v, cx, tick } = await inspector(0);
+  const polls = () => { for (let i = 0; i < 10; i++) { v.poll(cx); cx.flush?.(0); tick(100); } };
+  polls();
+  H.log = [];
+  state.shared["threads.trajByTerminal"] = { t4: { pane: "p3", dock: "bottom" } };
+  polls();
+  expect(sent().filter((x) => x[1] === "p2")).toEqual([]);
+  expect(state.shared["threads.sideAlone"]).toEqual({});
 });

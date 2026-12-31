@@ -354,6 +354,8 @@ export async function pairPanes(chat = 722, opts = {}) {
   row.order.push("p3");
   row.size.p3 = { weight: 0.5 };
   state.panes.push({ pane: "p3", tab: "A", terminal: null, mod: "agent-threads" });
+  // The new pane's first width, by which the Chat sees that a terminal shares the row (alone.js).
+  state.shared["threads.width"] = { ...state.shared["threads.width"], p3: row.widths().p3 - 2 };
   v.settleSplit(cx);
   row.apply();
   const props = state.props;
