@@ -3,7 +3,7 @@
 // transcript lines only, read by the real scripts.
 import { test, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { frame, modDir, scripted, setup } from "./render-harness.js";
@@ -120,8 +120,8 @@ test("a definition is read only while the tab is shown, one tool at a time, and 
   expect(asked).toEqual(["has", "t1"]);
   const said1 = body(c);
   expect(said1[0]).toBe("Bash");
-  expect([said1[1].startsWith("Runs a command.\nIt says how"), said1[1].includes("THE END"), said1[1].length <= 600]).toEqual([true, false, true]);
-  expect(said1.slice(2)).toEqual([`Showing the first ${said1[1].length} of ${LONG.length.toLocaleString("en-US")} characters`, "Show more", "Parameters",
+  expect([said1[1].startsWith("Runs a command.\nIt says how"), said1[1].includes("THE END"), said1[1].length <= 300]).toEqual([true, false, true]);
+  expect(said1.slice(2)).toEqual([`First ${said1[1].length} of ${LONG.length.toLocaleString("en-US")} characters`, "Show more", "Parameters",
     "command", "string, required", "What to run", "opts", "object", "quiet", "boolean", "Default false"]);
   expect(JSON.stringify([...said1, v.tabReport(v.ledgerRows().find((r) => r.call === "t1"))])).not.toContain("SYSTEM");
   press(c, "th-traj-schema-all", cx);
@@ -129,11 +129,11 @@ test("a definition is read only while the tab is shown, one tool at a time, and 
   expect([body(c)[1], has(c, "th-traj-schema-more")]).toEqual([LONG, false]);
   // Drawn again and again: read once. No buttons, as the other sheets.
   await tick();
-  expect([asked, has(c, "th-traj-detail-buttons"), v.schemaBrief(v.ledgerRows().find((r) => r.call === "t1"))]).toEqual([["has", "t1"], false, { name: "Bash", text: "Runs a command.", params: ["command", "opts"] }]);
+  expect([asked, has(c, "th-traj-detail-buttons"), v.schemaBrief(v.ledgerRows().find((r) => r.call === "t1"))]).toEqual([["has", "t1"], false, { name: "Bash", line: "Runs a command.", takes: ["command", "opts"] }]);
   // The next call keeps the tab and reads its own tool; the one before it is let go.
   call("t2");
   c = await tick();
-  expect([asked, body(c), v.schemaBrief(v.ledgerRows().find((r) => r.call === "t1"))]).toEqual([["has", "t1", "t2"], ["Read", "Reads a file.", "Parameters", "No parameters"], null]);
+  expect([asked, body(c), v.schemaBrief(v.ledgerRows().find((r) => r.call === "t1"))]).toEqual([["has", "t1", "t2"], ["Read", "Reads a file.", "Parameters", "None listed"], null]);
   call("t3");
   c = await tick();
   expect(body(c)).toEqual(["This session keeps no definition of this tool"]);
@@ -159,6 +159,32 @@ test("a read that failed says so, is not tried again by itself, and Retry reads 
   press(c, "th-traj-schema-retry", cx);
   c = await tick();
   expect([body(c)[0], asked]).toEqual(["Bash", ["has", "t1"]]);
+});
+
+test("a session without definitions is looked at again only once it has grown, and only what it grew by; a restart starts over", async () => {
+  const { v, cx, call, tick } = await pane(WITHOUT);
+  const args = [];
+  const real = v.schemaRun;
+  v.schemaRun = function (on, a) { args.push(a); return real.call(this, on, a); };
+  const s = v.sessions[0];
+  call("t1");
+  await tick();
+  const h = v.schemaHas.get(v.cwant.skey);
+  expect([args.map((a) => a[3]), h.has]).toEqual([["0"], false]);
+  h.at -= 100000;
+  frame(v, cx);
+  // Long ago, and nothing new in it: not looked at, and the timer has no work.
+  expect([v.schemaDue(), v.schemaBusy()]).toEqual([null, false]);
+  const size = s.size;
+  appendFileSync(WITHOUT, `${JSON.stringify(TOOLS)}\n`);
+  s.size = size + 10;
+  frame(v, cx);
+  expect(v.schemaDue()).toBe("has");
+  const c = await tick();
+  expect([args.at(-1)[3], tabs(c).includes("Schema")]).toEqual([String(size), true]);
+  v.dschema = { key: v.cwant.key, st: "ok", tool: { none: true } };
+  v.schemaForget(s);
+  expect([v.schemaKept(s), v.dschema]).toEqual([false, null]);
 });
 
 test("an answer that comes after the selection moved on is for no one", async () => {

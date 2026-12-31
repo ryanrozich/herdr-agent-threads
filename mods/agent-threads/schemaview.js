@@ -15,8 +15,8 @@ import { mayKeepSchema, parseHas, parseSchema, schemaView, headOf, DESC_FIRST, D
 
 // How long a call's detail, or its Schema tab, stays shown before anything is read, in ms.
 const SETTLE_MS = 200;
-// A session that kept no definition is asked again after this long, in ms: a session just begun
-// writes its first one with its first request.
+// A session that kept no definition is asked again once it has grown, no sooner than this, in ms,
+// and only what it grew by: a session just begun writes its first one with its first request.
 const HAS_AGAIN_MS = 60000;
 // A read that has not answered in this long is lost (a machine that went away).
 const WAIT_MS = 60000;
@@ -39,8 +39,9 @@ export class SchemaViewMethods {
     const key = `${sessionKey(s)}|${r.call}`;
     const shown = tab === "schema";
     const w = this.cwant;
-    if (w?.key === key && w.shown === shown) return w;
-    return { key, shown, skey: sessionKey(s), file: s.file, on: s.on ?? null, harness, call: r.call, at: Date.now() };
+    const size = s.size ?? 0;
+    if (w?.key === key && w.shown === shown) { w.size = size; return w; }
+    return { key, shown, skey: sessionKey(s), file: s.file, on: s.on ?? null, harness, call: r.call, size, at: Date.now() };
   }
   schemaEntry() {
     const w = this.cwant;
@@ -51,7 +52,7 @@ export class SchemaViewMethods {
     const w = this.traj ? this.cwant : null;
     if (!w) return null;
     const h = this.schemaHas?.get(w.skey);
-    if (!h || (h.busy ? Date.now() - h.at > WAIT_MS : !h.has && Date.now() - h.at >= HAS_AGAIN_MS)) return "has";
+    if (!h || (h.busy ? Date.now() - h.at > WAIT_MS : !h.has && w.size > h.size && Date.now() - h.at >= HAS_AGAIN_MS)) return "has";
     if (!w.shown) return null;
     const e = this.schemaEntry();
     return !e || (e.busy && Date.now() - e.at > WAIT_MS) ? "one" : null;
@@ -73,11 +74,15 @@ export class SchemaViewMethods {
   // A failed ask is kept as "no" for HAS_AGAIN_MS, so a machine that went away is not asked at
   // every tick.
   schemaAsk(cx, w) {
-    const e = { has: false, busy: true, at: Date.now() };
+    const was = this.schemaHas?.get(w.skey);
+    // size: how far the session was looked through. A look that failed or was lost is made again
+    // from where it began.
+    const from = was ? (was.busy ? was.from : was.size) : 0;
+    const e = { has: false, busy: true, at: Date.now(), from, size: w.size };
     (this.schemaHas ??= new Map()).set(w.skey, e);
     cx.spawn(async (cx) => {
       let has = false;
-      try { has = parseHas(await this.schemaRun(w.on, ["has", w.file, w.harness])); } catch { /* no tab */ }
+      try { has = parseHas(await this.schemaRun(w.on, ["has", w.file, w.harness, String(from)])); } catch { e.size = from; }
       if (this.forgotten || this.schemaHas?.get(w.skey) !== e) return;
       Object.assign(e, { has, busy: false, at: Date.now() });
       if (has) cx.notify();
@@ -94,14 +99,20 @@ export class SchemaViewMethods {
       cx.notify();
     });
   }
-  // The definition already read for row r's call, in short, for another tab to name: { name,
-  // text, params }, the description's first line and the parameters' names. Null when none is
-  // read. It starts no read.
+  // What was read of session s is let go (main.js restartView): its file may be another one.
+  schemaForget(s) {
+    if (!s?.file) return;
+    this.schemaHas?.delete(sessionKey(s));
+    if (this.dschema?.key.startsWith(`${sessionKey(s)}|`)) this.dschema = null;
+  }
+  // The definition already read for row r's call, in short, for the Summary tab: { name, line,
+  // takes }, the description's first line and the parameters' names. Null when none is read. It
+  // starts no read.
   schemaBrief(r) {
     const s = r?.call ? this.sessions[r.si] : null;
     const e = s?.file && this.dschema?.key === `${sessionKey(s)}|${r.call}` ? this.dschema : null;
     if (e?.st !== "ok" || e.tool.none) return null;
-    return { name: e.tool.name, text: e.tool.text.split("\n")[0], params: e.tool.params.filter((p) => !p.depth).map((p) => p.name) };
+    return { name: e.tool.name, line: e.tool.text.split("\n")[0], takes: e.tool.params.filter((p) => !p.depth).map((p) => p.name) };
   }
   // The tab's lines: the tool's name, its description (DESC_FIRST characters, then Show more),
   // and its parameters, each with its type, whether it is required, its own description and its
@@ -124,8 +135,8 @@ export class SchemaViewMethods {
       .when(Boolean(ns), (el) => el.child(div().max_w(inner).font_family(mono).text_size(11.5).text_color(t.dim).child(ns)))];
     for (const [i, line] of v.lines.entries()) out.push(dim(`th-traj-schema-line-${i}`, line));
     if (head) out.push(div().id("th-traj-schema-text").w(inner).text_size(12).text_color(t.foreground).child(head));
-    if (head.length < text.length) out.push(h_flex().id("th-traj-schema-more").w(inner).gap(8).items_center()
-      .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${num(head.length)} of ${num(text.length)} characters`))
+    if (head.length < text.length) out.push(h_flex().id("th-traj-schema-more").w(inner).gap(8).items_center().flex_wrap()
+      .child(div().text_size(11.5).text_color(t.dim).child(`First ${num(head.length)} of ${num(text.length)} characters`))
       .child(press("th-traj-schema-all", "Show more", () => { page.n = page.n < DESC_PAGE ? DESC_PAGE : page.n * 4; })));
     out.push(div().id("th-traj-schema-heading").w(inner).pt(8).text_size(11.5).font_semibold().text_color(t.muted).child(v.heading));
     if (v.none) out.push(dim("th-traj-schema-none", v.none));

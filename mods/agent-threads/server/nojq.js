@@ -874,11 +874,10 @@ function findSchema(text, parts) {
       const key = `${p.ns ?? ""}\0${p.n}`;
       if (p.call) {
         call = p;
-        const any = seen.get(`\0${p.n}`);
-        const hit = seen.get(key) ?? (any && (p.ns === null || any.ns === null) ? any : null);
+        const hit = seen.get(key) ?? seen.get(`\0${p.n}`) ?? (p.ns === null ? seen.get(`*\0${p.n}`) : null);
         if (hit) return schemaOut(hit, false);
-      } else if (!call) seen.set(key, p).set(`\0${p.n}`, p);
-      else if (p.n === call.n && (call.ns === null || p.ns === call.ns)) return schemaOut(p, true);
+      } else if (!call) seen.set(key, p).set(`*\0${p.n}`, p);
+      else if (p.n === call.n && (call.ns === null || p.ns === null || p.ns === call.ns)) return schemaOut(p, true);
     }
   }
   return { k: "none" };

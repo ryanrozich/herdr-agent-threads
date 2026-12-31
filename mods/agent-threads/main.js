@@ -4499,6 +4499,7 @@ export default class Threads extends View {
     // The thinking read for a turn of the session is of the old transcript (tabview.js): it
     // goes, shown or not (its entry names its session), and a read still out answers no one.
     if (this.dthink?.of === s) this.thinkAgain();
+    this.schemaForget(s);
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();

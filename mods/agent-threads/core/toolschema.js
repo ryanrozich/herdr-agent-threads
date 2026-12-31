@@ -9,15 +9,20 @@ export const mayKeepSchema = (harness) => KEEPS.has(harness ?? "claude");
 
 // How many characters of the description are drawn at first (Show more draws the rest, up to
 // DESC_PAGE and then four times as many), so the parameters are in view under a long one.
-export const DESC_FIRST = 600;
+export const DESC_FIRST = 300;
 export const DESC_PAGE = 24000;
 // How many parameters are listed, how deep, and how many of a parameter's allowed values.
 export const PARAMS_MAX = 200;
 const DEPTH_MAX = 4;
 const VALUES_MAX = 12;
+// How much of one parameter's own description is drawn, and of a custom tool's input format.
+const PARAM_TEXT = 1000;
+const FORMAT_TEXT = 8000;
 
 const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 const list = (x) => (Array.isArray(x) ? x : []);
+// A number as the schema has it (num alone rounds).
+const figure = (n) => (Number.isInteger(n) ? num(n) : String(n));
 const short = (x) => { const s = JSON.stringify(x) ?? ""; return s.length > 80 ? `${s.slice(0, 79)}…` : s; };
 
 // What toolschema.sh printed, or an error where it is not one of its answers.
@@ -30,97 +35,162 @@ export function parseSchema(out) {
 }
 export const parseHas = (out) => JSON.parse(String(out).trim())?.has === true;
 
-// A reference inside the schema ("#/$defs/Item") followed to what it names, with the words
-// beside the reference kept.
-function deref(node, root) {
+// A schema comes from whoever wrote the tool, so reading one has a budget: how many of its parts
+// are looked at in all. A few hundred bytes that refer to themselves over and over could
+// otherwise take minutes. Past it, what is left out is said (cut).
+const PARTS_MAX = 20000;
+const reader = (root) => ({ root, left: PARTS_MAX, cut: false });
+
+// A part with its references followed ("#/$defs/Item") and what allOf adds joined in, the words
+// beside them kept. Its properties stay where they are (fieldsOf reads them). null for what is no
+// schema object, or past the budget.
+function part(node, rd, depth = 0) {
+  if (!isObj(node)) return null;
+  if (rd.left <= 0 || depth > 8) { rd.cut = true; return null; }
+  rd.left--;
   let n = node;
-  for (let i = 0; i < 8 && isObj(n) && typeof n.$ref === "string"; i++) {
-    let to = n.$ref.startsWith("#/") ? root : null;
-    if (to) for (const k of n.$ref.slice(2).split("/")) { const key = k.replace(/~1/g, "/").replace(/~0/g, "~"); to = isObj(to) && Object.hasOwn(to, key) ? to[key] : null; }
-    if (!isObj(to)) return n;
+  for (let i = 0; i < 8 && typeof n.$ref === "string"; i++) {
+    let to = n.$ref.startsWith("#") ? rd.root : null;
+    for (const k of n.$ref.split("/").slice(1)) { const key = k.replace(/~1/g, "/").replace(/~0/g, "~"); to = isObj(to) && Object.hasOwn(to, key) ? to[key] : null; }
+    if (!isObj(to)) break;
     const { $ref: _ref, ...beside } = n;
     n = { ...to, ...beside };
   }
-  return n;
+  // Its ways count too: whoever reads this part looks at each of them.
+  rd.left -= list(n.allOf).length + list(n.anyOf).length + list(n.oneOf).length;
+  if (!list(n.allOf).length) return n;
+  const out = {};
+  for (const x of n.allOf) {
+    const { properties: _p, required: _r, allOf: _a, ...rest } = part(x, rd, depth + 1) ?? {};
+    Object.assign(out, rest);
+  }
+  return { ...out, ...n };
 }
 // The ways a value may be, where the schema gives a choice (anyOf, oneOf).
-const choices = (n, root) => [...list(n.anyOf), ...list(n.oneOf)].map((x) => deref(x, root)).filter(isObj);
+const choices = (n, rd) => [...list(n.anyOf), ...list(n.oneOf)].map((x) => part(x, rd)).filter(Boolean);
+const isNull = (n) => n.type === "null" || (Object.hasOwn(n, "const") && n.const === null);
+const kindOf = (v) => (v === null ? "null" : Array.isArray(v) ? "list" : typeof v);
+
 // A parameter's type in words: "string", "string or null", "list of objects".
-export function typeOf(node, root = node, depth = 0) {
-  const n = deref(node, root);
-  if (!isObj(n) || depth > DEPTH_MAX) return "any";
-  const kinds = Array.isArray(n.type) ? n.type : typeof n.type === "string" ? [n.type] : [];
+function wordsOf(node, rd, depth = 0) {
+  const n = part(node, rd);
+  if (!n || depth > DEPTH_MAX) return "any";
+  const kinds = Array.isArray(n.type) ? n.type.filter((x) => typeof x === "string") : typeof n.type === "string" ? [n.type] : [];
   const one = (k) => {
     if (k !== "array") return k;
-    const of = isObj(n.items) ? typeOf(n.items, root, depth + 1) : "any";
+    const of = isObj(n.items) ? wordsOf(n.items, rd, depth + 1) : "any";
     return of === "any" ? "list" : `list of ${of.includes(" or ") ? `(${of})` : of.replace(/^(\w+)/, (w) => (w === "list" ? "lists" : `${w}s`))}`;
   };
   if (kinds.length) return [...new Set(kinds.map(one))].join(" or ");
-  const some = choices(n, root);
-  if (some.length) return [...new Set(some.map((x) => typeOf(x, root, depth + 1)))].join(" or ");
+  const some = choices(n, rd);
+  if (some.length) {
+    const words = new Set(some.flatMap((x) => wordsOf(x, rd, depth + 1).split(" or ")));
+    return words.has("any") ? "any" : [...words].join(" or ");
+  }
   if (isObj(n.properties)) return "object";
-  if (list(n.enum).length) return [...new Set(n.enum.map((v) => (v === null ? "null" : Array.isArray(v) ? "list" : typeof v)))].join(" or ");
-  if (Object.hasOwn(n, "const")) return n.const === null ? "null" : typeof n.const;
-  return "any";
+  if (list(n.enum).length) return [...new Set(n.enum.map(kindOf))].join(" or ");
+  return Object.hasOwn(n, "const") ? kindOf(n.const) : "any";
 }
-// The object whose own parameters a parameter has: itself, a list's items, or the only choice
-// that is one.
-function inner(node, root, depth = 0) {
-  const n = deref(node, root);
-  if (!isObj(n) || depth > DEPTH_MAX) return null;
-  if (isObj(n.properties)) return n;
-  if (isObj(n.items)) return inner(n.items, root, depth + 1);
-  const some = choices(n, root).map((x) => inner(x, root, depth + 1)).filter(Boolean);
-  return some.length === 1 ? some[0] : null;
+export const typeOf = (node, root = node) => wordsOf(node, reader(root));
+
+// The parameters an object has: { props: name to schema, need: the required names, from: the
+// properties read }, or null for what has none. A list has its items' ones. allOf adds up. Of a
+// choice every way's are listed, and only a name every way requires is required; one that
+// several ways have is any of theirs.
+function fieldsOf(node, rd, depth = 0) {
+  const n = part(node, rd);
+  if (!n || depth > DEPTH_MAX) return null;
+  const props = new Map();
+  const need = new Set(list(n.required));
+  const from = [];
+  if (isObj(n.properties)) { from.push(n.properties); for (const [k, v] of Object.entries(n.properties)) props.set(k, v); }
+  for (const x of list(n.allOf)) {
+    const f = fieldsOf(x, rd, depth + 1);
+    if (!f) continue;
+    from.push(...f.from);
+    for (const [k, v] of f.props) if (!props.has(k)) props.set(k, v);
+    for (const k of f.need) need.add(k);
+  }
+  const ways = [...list(n.anyOf), ...list(n.oneOf)].map((x) => fieldsOf(x, rd, depth + 1)).filter(Boolean);
+  if (ways.length) {
+    const seen = new Map();
+    for (const w of ways) { from.push(...w.from); for (const [k, v] of w.props) seen.set(k, [...(seen.get(k) ?? []), v]); }
+    for (const [k, vs] of seen) if (!props.has(k)) props.set(k, vs.length > 1 ? { anyOf: vs, ...(typeof vs[0]?.description === "string" ? { description: vs[0].description } : {}) } : vs[0]);
+    for (const k of ways[0].need) if (ways.every((w) => w.need.has(k))) need.add(k);
+  }
+  if (from.length) return { props, need, from };
+  return isObj(n.items) ? fieldsOf(n.items, rd, depth + 1) : null;
+}
+// The values a parameter is held to, or null where any other is allowed too: its enum or const,
+// or those of every way it may be (null aside, which the type says).
+function valuesOf(n, rd, depth = 0) {
+  if (list(n.enum).length) return n.enum;
+  if (Object.hasOwn(n, "const")) return [n.const];
+  if (depth > DEPTH_MAX) return null;
+  const ways = choices(n, rd).filter((x) => !isNull(x)).map((x) => valuesOf(x, rd, depth + 1));
+  if (ways.length) return ways.every(Boolean) ? [...new Set(ways.flat())] : null;
+  const item = isObj(n.items) ? part(n.items, rd) : null;
+  return item ? valuesOf(item, rd, depth + 1) : null;
 }
 // What else holds for a value, in one line: its allowed values, its default, its limits.
-function limits(n, root) {
-  const at = isObj(n.items) && !list(n.enum).length ? deref(n.items, root) : n;
+function limits(n, rd) {
   const out = [];
-  const some = [n, at, ...choices(n, root)].map((x) => list(x?.enum)).find((x) => x.length) ?? [];
-  if (some.length) out.push(`One of ${some.slice(0, VALUES_MAX).map(short).join(", ")}${some.length > VALUES_MAX ? ` and ${num(some.length - VALUES_MAX)} more` : ""}`);
-  if (Object.hasOwn(n, "const")) out.push(`Always ${short(n.const)}`);
-  if (Object.hasOwn(n, "default")) out.push(`Default ${short(n.default)}`);
-  const span = (lo, hi, unit) => {
-    const a = typeof lo === "number" ? num(lo) : null;
-    const b = typeof hi === "number" && hi < Number.MAX_SAFE_INTEGER ? num(hi) : null;
-    if (a && b) out.push(a === b ? `Exactly ${a}${unit}` : `${a} to ${b}${unit}`);
-    else if (a && lo > 0) out.push(`At least ${a}${unit}`);
-    else if (b) out.push(`At most ${b}${unit}`);
+  const some = valuesOf(n, rd);
+  if (some?.length === 1) out.push(`Always ${short(some[0])}`);
+  else if (some) out.push(`One of ${some.slice(0, VALUES_MAX).map(short).join(", ")}${some.length > VALUES_MAX ? ` and ${num(some.length - VALUES_MAX)} more` : ""}`);
+  if (Object.hasOwn(n, "default")) out.push(`Default ${typeof n.default === "number" ? figure(n.default) : short(n.default)}`);
+  // unit: "character" or "item", whose least is worth a word only from 1 on. A whole number's
+  // own largest and smallest are no limits.
+  const span = (lo, hi, unit = "") => {
+    const a = typeof lo === "number" && lo > Number.MIN_SAFE_INTEGER && (!unit || lo > 0) ? lo : null;
+    const b = typeof hi === "number" && hi < Number.MAX_SAFE_INTEGER ? hi : null;
+    const of = (v) => (unit ? ` ${unit}${v === 1 ? "" : "s"}` : "");
+    if (a !== null && b !== null) out.push(a === b ? `Exactly ${figure(a)}${of(a)}` : `${figure(a)} to ${figure(b)}${of(b)}`);
+    else if (a !== null) out.push(`At least ${figure(a)}${of(a)}`);
+    else if (b !== null) out.push(`At most ${figure(b)}${of(b)}`);
   };
-  span(n.minimum, n.maximum, "");
-  if (typeof n.exclusiveMinimum === "number" && n.exclusiveMinimum > Number.MIN_SAFE_INTEGER) out.push(`More than ${num(n.exclusiveMinimum)}`);
-  if (typeof n.exclusiveMaximum === "number" && n.exclusiveMaximum < Number.MAX_SAFE_INTEGER) out.push(`Less than ${num(n.exclusiveMaximum)}`);
-  span(n.minLength, n.maxLength, " characters");
-  span(n.minItems, n.maxItems, " items");
+  span(n.minimum, n.maximum);
+  if (typeof n.exclusiveMinimum === "number" && n.exclusiveMinimum > Number.MIN_SAFE_INTEGER) out.push(`More than ${figure(n.exclusiveMinimum)}`);
+  if (typeof n.exclusiveMaximum === "number" && n.exclusiveMaximum < Number.MAX_SAFE_INTEGER) out.push(`Less than ${figure(n.exclusiveMaximum)}`);
+  span(n.minLength, n.maxLength, "character");
+  span(n.minItems, n.maxItems, "item");
   return out.join(" · ");
 }
 // The parameters of a JSON Schema as rows, in the schema's order, those of an object right
-// under it: { params: [{ name, type, need, text, limits, depth }], more, open }. more: how many
-// were left out past PARAMS_MAX. open: the tool takes parameters of any name.
+// under it: { params: [{ name, type, need, text, limits, depth }], more, open, deep }. more: how
+// many were left out past PARAMS_MAX. open: the tool takes parameters of any name. deep: some
+// were left out for standing too deep, or past the budget.
 export function paramRows(schema) {
+  const rd = reader(schema);
   const params = [];
   let more = 0;
-  const walk = (node, depth, path) => {
-    const o = inner(node, schema);
-    if (!o || depth > DEPTH_MAX || path.includes(o.properties)) return;
-    const need = new Set(list(o.required));
-    for (const [name, raw] of Object.entries(o.properties)) {
+  let deep = false;
+  const walk = (f, depth, path) => {
+    for (const [name, raw] of f.props) {
       if (params.length >= PARAMS_MAX) { more++; continue; }
-      const n = deref(raw, schema);
-      const p = isObj(n) ? n : {};
-      params.push({ name, type: typeOf(p, schema), need: need.has(name), text: typeof p.description === "string" ? p.description.trim() : "", limits: limits(p, schema), depth });
-      walk(p, depth + 1, [...path, o.properties]);
+      const p = part(raw, rd) ?? {};
+      const text = typeof p.description === "string" ? p.description.trim() : "";
+      const head = headOf(text, PARAM_TEXT);
+      params.push({ name, type: wordsOf(p, rd), need: f.need.has(name), text: head.length < text.length ? `${head}…` : text, limits: limits(p, rd), depth });
+      const own = fieldsOf(p, rd);
+      // A schema that holds itself is listed once.
+      if (!own?.props.size || own.from.some((x) => path.includes(x))) continue;
+      if (depth >= DEPTH_MAX) deep = true;
+      else walk(own, depth + 1, [...path, ...own.from]);
     }
   };
-  if (isObj(schema)) walk(schema, 0, []);
-  return { params, more, open: isObj(schema) && !params.length && schema.additionalProperties !== false && schema.additionalProperties !== undefined };
+  const top = fieldsOf(schema, rd);
+  if (top) walk(top, 0, top.from);
+  const o = part(schema, rd) ?? {};
+  return { params, more, deep: deep || rd.cut, open: !params.length && (o.additionalProperties === true || isObj(o.additionalProperties) || isObj(o.patternProperties)) };
 }
 // A Codex custom tool takes one text, not parameters: how that text is written.
 function formatOf(f) {
   if (!isObj(f)) return null;
   const kind = [f.type, f.syntax].filter((x) => typeof x === "string").join(", ");
-  return { kind: kind || "text", text: typeof f.definition === "string" ? f.definition.trim() : "" };
+  const text = typeof f.definition === "string" ? f.definition.trim() : "";
+  const head = headOf(text, FORMAT_TEXT);
+  return { kind: kind || "text", text: head.length < text.length ? `${head}…` : text };
 }
 
 // The description's first `n` characters, ended at a line or a word where one is near.
@@ -145,6 +215,7 @@ export function schemaView(e, on = null) {
   if (v.cut) lines.push("Only the start of the description was read");
   if (v.big) lines.push("The definition is too large to show");
   if (v.more) lines.push(`${num(v.more)} more parameters are not listed`);
-  const none = v.params.length || v.format || v.big ? null : v.open ? "Takes parameters of any name" : "No parameters";
+  if (v.deep) lines.push("Some parameters stand too deep to list");
+  const none = v.params.length || v.format || v.big ? null : v.open ? "Any name is allowed" : "None listed";
   return { tool: v, heading: v.format ? "Input format" : "Parameters", none, lines };
 }

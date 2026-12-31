@@ -3,7 +3,7 @@
 // sessions only.
 import { test, expect, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modDir } from "./render-harness.js";
@@ -95,9 +95,50 @@ test("a Codex call is matched by its namespace, and a custom tool has its format
   ]);
   expect(one(f, "codex", "c1")).toEqual({ k: "schema", name: "exec", ns: null, d: "runs a script", dlen: 13, s: null, f: { type: "grammar", syntax: "lark", definition: "start: X" }, after: false });
   expect(one(f, "codex", "c2")).toMatchObject({ ns: "mail", d: "sends a mail", s: schema("to") });
-  // Another namespace's tool of the same name is not this one.
+  // Another namespace's tool of the same name is not this one (c3), but one with none is (below).
   expect(one(f, "codex", "c3")).toEqual({ k: "none" });
   expect(one(f, "codex", "c4")).toMatchObject({ ns: "chat", d: "sends a message" });
+});
+
+test("a Codex tool that has no namespace is found beside one of the same name that has one, before the call and after it", () => {
+  const plain = item({ type: "additional_tools", tools: [fn("send", "plain", schema("p"))] });
+  const chat = item({ type: "additional_tools", tools: [{ type: "namespace", name: "chat", tools: [fn("send", "chat", schema("room"))] }] });
+  const sent = (namespace) => item({ type: "function_call", call_id: "c1", name: "send", arguments: "{}", ...(namespace ? { namespace } : {}) });
+  const got = (...lines) => { const r = one(session(lines), "codex", "c1"); return [r.d, r.after]; };
+  expect([got(plain, chat, sent()), got(chat, plain, sent()), got(plain, chat, sent("mail")), got(chat, plain, sent("chat")), got(sent("mail"), chat, plain)])
+    .toEqual([["plain", false], ["plain", false], ["plain", false], ["chat", false], ["plain", true]]);
+});
+
+test("lines that only name a tool do not push out the one that defines it, in Codex and in Claude Code, with perl and without", () => {
+  const old = { timestamp: "t", type: "compacted", payload: { message: "", replacement_history: [{ type: "additional_tools", tools: [] }, { type: "custom_tool_call", call_id: "c0", name: "exec", input: "x" }] } };
+  const c = session([item({ type: "additional_tools", tools: [{ type: "namespace", name: "n", tools: [{ type: "custom", name: "exec", description: "runs" }] }] }), ...Array(9).fill(old), item({ type: "custom_tool_call", call_id: "c1", name: "exec", input: "x" })]);
+  expect(one(c, "codex", "c1")).toMatchObject({ ns: "n", d: "runs" });
+  const copies = { type: "attachment", attachment: { type: "deferred_tools_record", entries: [], toolInputCopies: [{ name: "Fetch" }] } };
+  const f = session([{ type: "attachment", attachment: { type: "deferred_tools_record", entries: [def("Fetch", "gets", schema("url"))] } }, ...Array(9).fill(copies), ...Array(9).fill(snap([def("Fetch", "a subagent's", schema("s"))], { agentId: "a1" })), call("t1", "Fetch")]);
+  expect(one(f, "claude", "t1")).toMatchObject({ d: "gets" });
+});
+
+test("a line with half an emoji in it counts, and a backslash before such letters is left alone", () => {
+  const f = session([snap([def("Bash", "old", schema("a"))]),
+    JSON.stringify(snap([def("Bash", "new CUT \\\\ud83d end 😀", schema("b"))])).replace("CUT", "\\ud83d cut"), call("t1", "Bash")]);
+  expect(one(f, "claude", "t1").d).toBe("new \ufffd cut \\\\ud83d end 😀");
+});
+
+// jq 1.6 (Debian 12, Ubuntu 22.04) prints a second answer after first() or a break under "?".
+test("one answer is printed, and the programs end by no break", () => {
+  const f = session([snap([def("Bash", "one", schema("a"))]), call("t1", "Bash"), snap([def("Bash", "two", schema("b"))]), call("t1", "Bash")]);
+  for (const env of [{}, { THREADS_NOJQ: "1" }]) expect(sh(["one", f, "claude", "t1"], env).out.trim().split("\n").length).toBe(1);
+  const code = readFileSync(SCRIPT, "utf8").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  expect(code).not.toMatch(/\b(first|limit|until)\(|\b(label|break) \$/);
+});
+
+test("has: from an offset on only what comes after it counts, a mark cut in two there too", () => {
+  const line = `${JSON.stringify(snap([def("Bash", "runs", schema("a"))]))}\n`;
+  const f = join(dir, "grown.jsonl");
+  writeFileSync(f, line + JSON.stringify(call("t1", "Bash")).repeat(20));
+  const has = (from) => parseHas(sh(["has", f, "claude", String(from)]).out);
+  expect([has(0), has(line.indexOf("prompt_snapshot") + 4), has(line.length + 200), has(10 ** 9)]).toEqual([true, true, false, false]);
+  expect(sh(["has", f, "claude", "1x"]).code).toBe(2);
 });
 
 test("a definition too large to show, and a long description, are cut and say so", () => {
@@ -124,15 +165,15 @@ test("parameters: types, required ones, limits, and an object's own parameters u
     properties: {
       path: { type: "string", description: " The file " },
       edits: { type: "array", minItems: 1, maxItems: 64, items: { $ref: "#/$defs/Edit" } },
-      mode: { enum: ["a", "b", 3] }, limit: { type: "integer", minimum: 1, maximum: 9007199254740991 }, tags: { type: "array", items: { type: "string", enum: ["x", "y"] } },
-      who: { anyOf: [{ type: "string" }, { type: "null" }], default: null }, any: {}, fixed: { const: "v" },
+      mode: { enum: ["a", "b", 3] }, limit: { type: "integer", minimum: 1, maximum: 9007199254740991, default: 120000 }, tags: { type: "array", items: { type: "string", enum: ["x", "y"] } },
+      who: { anyOf: [{ type: "string" }, { type: "null" }], default: null }, any: {}, fixed: { const: "v" }, heat: { type: "number", minimum: 0.1, maximum: 1.5, default: 0.7 },
     },
   };
   const rows = paramRows(s).params.map((p) => [p.depth, p.name, p.type, p.need, p.limits]);
   expect(rows).toEqual([
-    [0, "path", "string", true, ""], [0, "edits", "list of objects", true, "1 to 64 items"], [1, "old", "string", true, "At least 1 characters"], [1, "all", "boolean", false, "Default false"],
-    [0, "mode", "string or number", false, 'One of "a", "b", 3'], [0, "limit", "integer", false, "At least 1"], [0, "tags", "list of strings", false, 'One of "x", "y"'],
-    [0, "who", "string or null", false, "Default null"], [0, "any", "any", false, ""], [0, "fixed", "string", false, 'Always "v"'],
+    [0, "path", "string", true, ""], [0, "edits", "list of objects", true, "1 to 64 items"], [1, "old", "string", true, "At least 1 character"], [1, "all", "boolean", false, "Default false"],
+    [0, "mode", "string or number", false, 'One of "a", "b", 3'], [0, "limit", "integer", false, "Default 120,000 · At least 1"], [0, "tags", "list of strings", false, 'One of "x", "y"'],
+    [0, "who", "string or null", false, "Default null"], [0, "any", "any", false, ""], [0, "fixed", "string", false, 'Always "v"'], [0, "heat", "number", false, "Default 0.7 · 0.1 to 1.5"],
   ]);
   expect(paramRows(s).params[0].text).toBe("The file");
   expect([typeOf({ type: ["string", "null"] }), typeOf({ type: "array" }), typeOf({ type: "array", items: { type: "array", items: { type: "number" } } }), typeOf(null)]).toEqual(["string or null", "list", "list of lists of numbers", "any"]);
@@ -148,12 +189,55 @@ test("parameters: a schema that holds itself ends, a very long list is cut and c
   for (const s of [null, undefined, true, [], "x", {}, { properties: null }, { properties: { a: null, b: true } }, { type: "object", properties: { a: { $ref: 5, enum: "x", anyOf: {} } }, required: "a" }]) expect(() => paramRows(s)).not.toThrow();
 });
 
+const rowsOf = (props, more = {}) => paramRows({ type: "object", properties: props, ...more }).params.map((p) => [p.name, p.type, p.limits]);
+test("parameters: a choice says only what holds for every way it may go", () => {
+  expect(rowsOf({
+    open: { anyOf: [{ enum: ["x", "y"] }, { type: "string" }] }, both: { anyOf: [{ enum: ["x"] }, { enum: ["y"] }] }, consts: { oneOf: [{ const: "x" }, { const: "y" }, { type: "null" }] },
+    ref: { allOf: [{ $ref: "#/$defs/E" }], description: "d" }, zero: { type: "number", minimum: 0 }, below: { type: "number", minimum: -90 }, one: { type: "string", maxLength: 1 }, free: { anyOf: [{ type: "string" }, {}] },
+  }, { $defs: { E: { type: "string", enum: ["p", "q"] } } })).toEqual([
+    ["open", "string", ""], ["both", "string", 'One of "x", "y"'], ["consts", "string or null", 'One of "x", "y"'],
+    ["ref", "string", 'One of "p", "q"'], ["zero", "number", "At least 0"], ["below", "number", "At least -90"], ["one", "string", "At most 1 character"], ["free", "any", ""],
+  ]);
+});
+
+test("parameters: those of a choice of objects and of allOf are listed, and required only where every way requires them", () => {
+  const way = (kind, more, required) => ({ type: "object", required, properties: { kind: { const: kind, description: "Which" }, ...more } });
+  const s = { type: "object", oneOf: [way("a", { path: { type: "string" } }, ["kind", "path"]), way("b", { url: { type: "string" } }, ["kind"])] };
+  expect(paramRows(s).params.map((p) => [p.name, p.type, p.need, p.limits, p.text])).toEqual([["kind", "string", true, 'One of "a", "b"', "Which"], ["path", "string", false, "", ""], ["url", "string", false, "", ""]]);
+  const all = { allOf: [way("a", {}, ["kind"]), { $ref: "#/$defs/More" }], $defs: { More: { type: "object", required: ["n"], properties: { n: { type: "integer" } } } } };
+  expect(paramRows(all).params.map((p) => [p.name, p.need])).toEqual([["kind", true], ["n", true]]);
+  expect([paramRows({ type: "object", patternProperties: { "^x": {} } }).open, paramRows({ type: "object" }).open, paramRows(true).open]).toEqual([true, false, false]);
+});
+
+test("parameters: a schema that refers to itself many times over is read in moments, and what is left out is said", () => {
+  for (const key of ["anyOf", "oneOf", "allOf"]) for (const b of [2, 25, 400]) {
+    const V = { [key]: Array.from({ length: b }, () => ({ $ref: "#/$defs/V" })) };
+    for (const v of [V, { ...V, items: { $ref: "#/$defs/V" } }, { type: "object", properties: { a: V, b: V, c: V } }]) {
+      const t = performance.now();
+      paramRows({ type: "object", properties: { v: { $ref: "#/$defs/V" }, w: v }, $defs: { V: v } });
+      expect(performance.now() - t).toBeLessThan(1000);
+    }
+  }
+  let deep = { type: "string" };
+  for (let i = 9; i > 0; i--) deep = { type: "object", properties: { [`l${i}`]: deep } };
+  const got = paramRows(deep);
+  expect([got.params.map((p) => p.name), got.deep]).toEqual([["l1", "l2", "l3", "l4", "l5"], true]);
+  expect(schemaView({ st: "ok", tool: { ...got, name: "T" } }).lines).toEqual(["Some parameters stand too deep to list"]);
+  expect(paramRows({ type: "object", properties: { a: { type: "string" } } }).deep).toBe(false);
+});
+
+test("a parameter's own long text and a long input format are cut, and end so", () => {
+  const long = "word ".repeat(5000).trim();
+  const t = parseSchema(JSON.stringify({ k: "schema", name: "T", ns: null, d: "", dlen: 0, s: { type: "object", properties: { a: { description: long } } }, f: { type: "grammar", definition: long }, after: false }));
+  expect([t.params[0].text.length < 1005, t.params[0].text.endsWith("word…"), t.format.text.length < 8005, t.format.text.endsWith("word…")]).toEqual([true, true, true, true]);
+});
+
 test("the words with nothing to show, with no parameters, and for one written after the call", () => {
   const ok = (x) => schemaView({ st: "ok", tool: parseSchema(JSON.stringify({ k: "schema", name: "T", ns: null, d: "d", dlen: 1, s: null, f: null, after: false, ...x })) });
   expect(schemaView(null)).toEqual({ note: "Reading…" });
   expect(schemaView({ st: "ok", tool: parseSchema('{"k":"none"}') })).toEqual({ note: "This session keeps no definition of this tool" });
   expect([schemaView({ st: "err" }).note, schemaView({ st: "err" }, "m1").note]).toEqual(["The tool's definition could not be read", "The tool's definition could not be read on m1"]);
-  expect([ok({ s: { type: "object", properties: {} } }).none, ok({ s: { type: "object", additionalProperties: {} } }).none, ok({ s: schema("a") }).none]).toEqual(["No parameters", "Takes parameters of any name", null]);
+  expect([ok({ s: { type: "object", properties: {} } }).none, ok({ s: { type: "object", additionalProperties: {} } }).none, ok({ s: schema("a") }).none]).toEqual(["None listed", "Any name is allowed", null]);
   expect([ok({ after: true }).lines, ok({ f: { type: "text" } }).heading]).toEqual([["Written to the session after this call"], "Input format"]);
   expect(() => parseSchema("{}")).toThrow();
 });
