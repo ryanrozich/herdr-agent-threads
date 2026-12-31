@@ -149,6 +149,7 @@ Reply:
 | `steps` | `steps_max` |
 | `export` | `atif` (the version of the trajectory form, `ATIF-v1.7`), `max_min`, `max_max` |
 | `pins` | `limit` (the most pins a session has in the pane, 7) |
+| `agents` | `limit_default` and `limit_max` (how many agents, and how many runs, a reply lists: 200, and 500 at most) |
 | `subscribe` | `credits_default`, `credits_max`; `sv`, `max_q` (revision 2, which has `search`) |
 
 A server from before `capabilities` answers the fields above it only. A client that finds no `capabilities` treats every op in `ops` as revision 1, and sends neither `cancel` nor `deadline_ms`.
@@ -623,6 +624,39 @@ A pin:
 | `at` | When it was pinned, in milliseconds. |
 | `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
 | `anchor` | Where in the turn they were reading, in the pane's own names: `[part, place]`, or `["head"]` for the turn's heading. `place` may be `null`. Left out when the pane has no place for it, and then it is the turn's top. |
+
+### `agents`
+
+Answers a session's subagents and teammates, and its workflow runs, from the files Claude Code keeps beside the transcript (`<session>/subagents`). For `claude` only: any other `harness` answers `bad_request`. It asks nothing of the session the server holds, reads only the end of each agent's transcript, and reads a file again only once it has changed. A link in place of a transcript or of one of the folders is left out.
+
+| Request field | Value |
+| --- | --- |
+| `run` | Optional. A workflow run's name, as `runs` gives it: the reply then has that run's agents and no `runs`. Letters, digits, `-` and `_`, at most 80. |
+| `limit` | Optional. How many agents and how many runs to list, the newest by the last write to their transcripts, from 1 to 500. 200 when not given. |
+
+Reply:
+
+| Field | Value |
+| --- | --- |
+| `agents` | The agents, newest first. A workflow run's are not among them. A reply that would be over the limit in bytes has fewer. |
+| `count` | How many there are in all. |
+| `runs` | The workflow runs, newest first: `{ "run", "name", "state", "count", "done", "failed", "at" }`. `name` is `null` until the run has ended. `state` is `open`, `done`, `failed` or `stopped`; `count` is the run's agents, `done` and `failed` how many of them ended so. |
+| `run_count` | How many runs there are in all. |
+
+An agent:
+
+| Field | Value |
+| --- | --- |
+| `id` | Its id, which `steps` takes as `agent` for one that is not in a run. |
+| `kind` | `subagent`, `teammate` or `workflow` (an agent of a run). |
+| `name` | A teammate's name, a workflow agent's label, or what a subagent was started for. Its type, then its id, where the files have none. |
+| `type`, `color` | The agent type it was started as, and a teammate's colour by name. `null` when not known. |
+| `model`, `effort` | As its newest reply names them. `effort` is `null` when not known. |
+| `up` | The id of the agent that started it, or `null` when the session did. |
+| `call` | The id of the call that started it, or `null`. |
+| `state` | `done`, `failed` (its last message is an error of the API, or its run says so) or `open`: nothing on disk says it ended. An `open` agent is at work only while the session is; in a session that has ended it was cut off. A teammate is `done` after each turn, and `open` again once it is written to. |
+| `at` | When its last message was written, in milliseconds. |
+| `last` | What it said last, `{ "kind": "text", "name": null, "text" }`, or the call it made after that, `{ "kind": "call", "name", "text" }`: the first line, at most 200 characters. `null` when it has done nothing yet. |
 
 ## Sender rules
 

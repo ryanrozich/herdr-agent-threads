@@ -44,7 +44,7 @@ import { keepsSteps, subFile, STEPS_MAX } from "../core/steps.js";
 import { PIN_LIMIT } from "../core/pinfile.js";
 
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "pins"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "pins", "agents"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -96,6 +96,11 @@ export const LEDGER_LISTS = 4;
 // An image request's page, in bytes of the image before base64 (server/image.js keeps to them).
 export const IMAGE_PAGE_MIN = 3072;
 export const IMAGE_PAGE_MAX = 720000;
+
+// agents: how many agents, and how many workflow runs, one reply lists (the newest) when no limit
+// is given, and at most.
+export const AGENTS_DEFAULT = 200;
+export const AGENTS_MAX = 500;
 
 // The version of the trajectory form an export is in (core/atif.js ATIF_VERSION, which a client
 // has no use for beside it; test/server-export.test.js compares the two).
@@ -195,6 +200,7 @@ export const FIELDS = {
   steps: [...ADDR, "agent"],
   export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
   pins: [...ADDR, "on"],
+  agents: [...ADDR, "run", "limit"],
   subscribe: [...ADDR, "cursor", "credits", "search"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -345,6 +351,11 @@ export function check(req) {
       return null;
     case "pins":
       return onName(req);
+    case "agents":
+      if (!keepsSteps(req.harness)) return bad("this agent's subagents have no transcript to read");
+      if (!subFile(req.file, req.harness, "a")) return bad("file must be a session's .jsonl");
+      if (req.run != null && !(isStr(req.run) && /^[0-9A-Za-z_-]{1,80}$/.test(req.run))) return bad("run must name a workflow run");
+      return req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= AGENTS_MAX) ? bad(`limit must be an integer 1..${AGENTS_MAX}`) : null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
       if (req.page != null && !(isInt(req.page) && req.page >= MAX_MIN && req.page <= CAP - PAGE_ROOM)) return bad(`page must be an integer ${MAX_MIN}..${CAP - PAGE_ROOM}`);
@@ -432,6 +443,7 @@ export function capabilities(ws = false) {
     steps: { rev: 1, steps_max: STEPS_MAX },
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     pins: { rev: 1, limit: PIN_LIMIT },
+    agents: { rev: 1, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;

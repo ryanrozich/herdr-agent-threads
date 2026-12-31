@@ -19,13 +19,14 @@ import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
-import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
+import { AGENTS_DEFAULT, CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { createSearchPush } from "./searchpush.js";
 import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
+import { createAgents } from "./agents.js";
 import { pinsKey, pinsOf, pinsRead } from "./pins.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
@@ -1123,6 +1124,19 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return Buffer.byteLength(line) + 1 <= CAP ? line : JSON.stringify(failure(req.id, "read_failed", "the session's pins are over the reply limit", req.v));
   }
 
+  // The session's subagents, teammates and workflow runs (agents.js), of its files alone: it asks
+  // nothing of the session the server holds. A list over the reply limit is cut to its newest.
+  const agentLists = createAgents();
+  async function agents(req) {
+    const got = await agentLists.list(req.file, { run: req.run ?? null, limit: req.limit ?? AGENTS_DEFAULT });
+    for (;;) {
+      const line = JSON.stringify(reply(req.id, got, req.v));
+      if (Buffer.byteLength(line) + 1 <= CAP) return line;
+      const k = got.agents.length >= got.runs.length ? "agents" : "runs";
+      got[k] = got[k].slice(0, Math.floor(got[k].length / 2));
+    }
+  }
+
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.
   async function steps(req, signal) {
@@ -1610,6 +1624,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "steps": return steps(req, signal);
           case "export": return exports.answer(req, signal);
           case "pins": return pins(req);
+          case "agents": return agents(req);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
