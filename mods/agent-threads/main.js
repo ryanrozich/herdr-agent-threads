@@ -125,7 +125,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink, startedLate, lateServer } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, upOrNext, leaveLink, startedLate, lateServer } from "./localsrv.js";
 import { own, ownTurn } from "./ownpane.js";
 import { HARNESS, NO_WHOLE, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, quotePaste, MARKS, UNREAD, unreadOf } from "./harness.js";
 import {
@@ -4054,7 +4054,10 @@ export default class Threads extends View {
   localOn() { return this.serverLocal === true && !localNo(); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // Never when localOn is false: no link is opened, and no server started here.
-  wsUp(cx) { return linkTurn(this, () => this.wsUp(cx)) ?? (this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false)); }
+  wsUp(cx) {
+    const again = () => this.wsUp(cx);
+    return linkTurn(this, again) ?? (this.localOn() ? upOrNext(localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }), again) : Promise.resolve(false));
+  }
   // The switch turned off: this pane no longer follows through the link, and once no pane
   // does, the window lets it go. Left open, a link with nothing to follow would see the server
   // end after its idle time, and reconnecting would start the server here again, switch off.
