@@ -3,7 +3,7 @@
 // sessions only.
 import { test, expect, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modDir } from "./render-harness.js";
@@ -118,10 +118,86 @@ test("lines that only name a tool do not push out the one that defines it, in Co
   expect(one(f, "claude", "t1")).toMatchObject({ d: "gets" });
 });
 
+// A PATH with the tools the script uses and no perl.
+const bare = join(dir, "bare");
+mkdirSync(bare);
+for (const t of ["sh", "awk", "cat", "dirname", "grep", "head", "od", "tail", "tr", "wc", "node", "jq"]) {
+  const at = spawnSync("sh", ["-c", `command -v ${t}`], { encoding: "utf8" }).stdout.trim();
+  if (at) symlinkSync(at, join(bare, t));
+}
+// The answer with perl, which must be the one without it.
+const both = (f, harness, id) => {
+  expect(spawnSync("/bin/sh", ["-c", "command -v perl"], { env: { PATH: bare } }).status).not.toBe(0);
+  const got = one(f, harness, id);
+  for (const env of [{ PATH: bare }, { PATH: bare, THREADS_NOJQ: "1" }]) {
+    const r = sh(["one", f, harness, id], env);
+    expect([r.err, JSON.parse(r.out)]).toEqual(["", got]);
+  }
+  return got;
+};
+test("Codex: many other namespaces with a tool of the same name do not hide the call's own, before the call or after it", () => {
+  const ns = (name) => item({ type: "additional_tools", tools: [{ type: "namespace", name, tools: [fn("search", name, schema(name))] }] });
+  const others = Array.from({ length: 9 }, (_, i) => ns(`s${i}`));
+  const plain = item({ type: "additional_tools", tools: [fn("search", "plain", schema("p"))] });
+  const sent = (namespace) => item({ type: "function_call", call_id: "c1", name: "search", arguments: "{}", ...(namespace ? { namespace } : {}) });
+  const got = (...lines) => { const r = both(session(lines), "codex", "c1"); return [r.d, r.after]; };
+  expect([got(ns("mail"), ...others, sent("mail")), got(plain, ...others, sent()), got(sent("mail"), ...others, ns("mail"))]).toEqual([["mail", false], ["plain", false], ["mail", true]]);
+});
+
+test("Claude Code: the newest of many versions before the call counts, else the first after it", () => {
+  const v = (from, n) => Array.from({ length: n }, (_, i) => snap([def("Bash", `v${from + i}`, schema("a"))]));
+  const got = (...lines) => { const r = both(session(lines), "claude", "t1"); return [r.d, r.after]; };
+  expect([got(...v(0, 9), call("t1", "Bash"), ...v(9, 9)), got(call("t1", "Bash"), ...v(0, 9))]).toEqual([["v8", false], ["v0", true]]);
+});
+
+test("Claude Code: a subagent's many definitions, a schema that has the word agentId, a mark in the call's own input, and lines cut off", () => {
+  const good = snap([def("Bash", "own", schema("a"))]);
+  const subs = Array(9).fill(snap([def("Bash", "a subagent's", schema("s"))], { agentId: "a1" }));
+  expect(both(session([good, ...subs, call("t1", "Bash")]), "claude", "t1").d).toBe("own");
+  const word = snap([def("Bash", "newer", schema("a")), def("Other", "o", { type: "object", properties: {}, examples: [{ agentId: "a1" }] })]);
+  expect(both(session([good, word, call("t1", "Bash")]), "claude", "t1").d).toBe("newer");
+  const marked = JSON.parse(JSON.stringify(call("t1", "Bash")));
+  marked.message.content.find((b) => b.type === "tool_use").input = { filter: { type: "prompt_snapshot" }, name: "x" };
+  expect(both(session([good, marked]), "claude", "t1").d).toBe("own");
+  expect(both(session([good, ...Array(9).fill(JSON.stringify(good).slice(0, -20)), call("t1", "Bash")]), "claude", "t1").d).toBe("own");
+});
+
+test("a call with many names in its input hands on no other tool's lines", () => {
+  const c = JSON.parse(JSON.stringify(call("t1", "Bash")));
+  c.message.content.find((b) => b.type === "tool_use").input = { rows: Array.from({ length: 500 }, (_, i) => ({ name: `T${i}` })) };
+  const f = session([...Array.from({ length: 30 }, (_, i) => snap([def(`T${i}`, "other", schema("a"))])), snap([def("Bash", "own", schema("a"))]), c]);
+  const r = spawnSync("perl", [join(modDir, "core/toolschema.pl"), f, "t1"], { env: { ...process.env, IDS: '"type":"prompt_snapshot"' }, encoding: "utf8" });
+  expect(r.stdout.trim().split("\n").length).toBe(2);
+  // Of a hundred versions the newest few, and no compaction.
+  const long = session([...Array.from({ length: 100 }, (_, i) => snap([def("Bash", `v${i}`, schema("a"))])), call("t1", "Bash")]);
+  const got = spawnSync("perl", [join(modDir, "core/toolschema.pl"), long, "t1"], { env: { ...process.env, IDS: '"type":"prompt_snapshot"' }, encoding: "utf8" });
+  expect(got.stdout.trim().split("\n").length).toBe(5);
+  const old = { timestamp: "t", type: "compacted", payload: { replacement_history: [{ type: "additional_tools", tools: [fn("send", "old", schema("a"))] }] } };
+  const codex = session([item({ type: "additional_tools", tools: [fn("send", "d", schema("a"))] }), old, item({ type: "function_call", call_id: "c1", name: "send", arguments: "{}" })]);
+  const few = spawnSync("perl", [join(modDir, "core/toolschema.pl"), codex, "c1"], { env: { ...process.env, IDS: '"type":"additional_tools"' }, encoding: "utf8" });
+  expect(few.stdout.trim().split("\n").length).toBe(2);
+});
+
+test("a transcript that cannot be read is an error, not a tool without a definition", () => {
+  for (const env of [{}, { THREADS_NOJQ: "1" }]) expect(sh(["one", join(dir, "gone.jsonl"), "claude", "t1"], env).code).not.toBe(0);
+  // Read in part, then lost.
+  const lost = join(dir, "lost");
+  mkdirSync(lost);
+  const perl = spawnSync("sh", ["-c", "command -v perl"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(lost, "perl"), `#!/bin/sh\ncase $1 in *toolschema.pl) exit 3 ;; esac\nexec ${perl} "$@"\n`, { mode: 0o755 });
+  const f = session([snap([def("Bash", "d", schema("a"))]), call("t1", "Bash")]);
+  for (const env of [{}, { THREADS_NOJQ: "1" }]) expect(sh(["one", f, "claude", "t1"], { ...env, PATH: `${lost}:${process.env.PATH}` }).code).not.toBe(0);
+});
+
 test("a line with half an emoji in it counts, and a backslash before such letters is left alone", () => {
   const f = session([snap([def("Bash", "old", schema("a"))]),
     JSON.stringify(snap([def("Bash", "new CUT \\\\ud83d end 😀", schema("b"))])).replace("CUT", "\\ud83d cut"), call("t1", "Bash")]);
   expect(one(f, "claude", "t1").d).toBe("new \ufffd cut \\\\ud83d end 😀");
+});
+
+test("an emoji written as two escapes stays whole beside a half one", () => {
+  const line = JSON.stringify(snap([def("Bash", "HALF then PAIR", schema("a"))])).replace(/HALF/g, "\\ud83d").replace(/PAIR/g, "\\ud83d\\ude00");
+  expect(one(session([line, call("t1", "Bash")]), "claude", "t1").d).toBe("\ufffd then 😀");
 });
 
 // jq 1.6 (Debian 12, Ubuntu 22.04) prints a second answer after first() or a break under "?".
@@ -172,7 +248,7 @@ test("parameters: types, required ones, limits, and an object's own parameters u
   const rows = paramRows(s).params.map((p) => [p.depth, p.name, p.type, p.need, p.limits]);
   expect(rows).toEqual([
     [0, "path", "string", true, ""], [0, "edits", "list of objects", true, "1 to 64 items"], [1, "old", "string", true, "At least 1 character"], [1, "all", "boolean", false, "Default false"],
-    [0, "mode", "string or number", false, 'One of "a", "b", 3'], [0, "limit", "integer", false, "Default 120,000 · At least 1"], [0, "tags", "list of strings", false, 'One of "x", "y"'],
+    [0, "mode", "string or number", false, 'One of "a", "b", 3'], [0, "limit", "integer", false, "Default 120,000 · At least 1"], [0, "tags", "list of strings", false, 'Each one of "x", "y"'],
     [0, "who", "string or null", false, "Default null"], [0, "any", "any", false, ""], [0, "fixed", "string", false, 'Always "v"'], [0, "heat", "number", false, "Default 0.7 · 0.1 to 1.5"],
   ]);
   expect(paramRows(s).params[0].text).toBe("The file");
@@ -200,6 +276,26 @@ test("parameters: a choice says only what holds for every way it may go", () => 
   ]);
 });
 
+test("parameters: parts that hold together give the narrower limit, a list's items speak of each, and true is any value", () => {
+  expect(rowsOf({
+    min: { allOf: [{ type: "integer", minimum: 5 }, { minimum: 1 }] }, common: { allOf: [{ enum: ["a", "b"] }, { enum: ["b", "c"] }] }, any: { anyOf: [{ enum: ["x"] }, true] },
+    each: { type: "array", items: { enum: ["x"] } }, mixed: { type: ["string", "array"], items: { enum: ["b"] } }, sole: { anyOf: [{ type: "string", maxLength: 9 }, { type: "null" }] },
+    when: { type: "string", format: "date-time" }, code: { type: "string", pattern: "^[a-z]+$" }, map: { type: "object", additionalProperties: { type: "string" } },
+  })).toEqual([
+    ["min", "integer", "At least 5"], ["common", "string", 'Always "b"'], ["any", "any", ""], ["each", "list of strings", 'Each "x"'], ["mixed", "string or list of strings", ""],
+    ["sole", "string or null", "At most 9 characters"], ["when", "string", "Format date-time"], ["code", "string", "Pattern ^[a-z]+$"], ["map", "object", "Any names, each with string"],
+  ]);
+});
+
+test("parameters: a way that lists nothing still counts for what is required, and a required name nowhere described is listed", () => {
+  const need = (s) => paramRows(s).params.map((p) => [p.name, p.need]);
+  const a = { type: "object", required: ["a"], properties: { a: { type: "string" } } };
+  expect(need({ type: "object", properties: { b: {} }, anyOf: [{ properties: { a: {} }, required: ["a"] }, { required: ["b"] }] })).toEqual([["b", false], ["a", false]]);
+  expect(need({ oneOf: [a, { type: "object" }] })).toEqual([["a", false]]);
+  expect(need({ anyOf: [a, { type: "null" }] })).toEqual([["a", true]]);
+  expect(need({ type: "object", required: ["a", "z"], properties: { a: {} } })).toEqual([["a", true], ["z", true]]);
+});
+
 test("parameters: those of a choice of objects and of allOf are listed, and required only where every way requires them", () => {
   const way = (kind, more, required) => ({ type: "object", required, properties: { kind: { const: kind, description: "Which" }, ...more } });
   const s = { type: "object", oneOf: [way("a", { path: { type: "string" } }, ["kind", "path"]), way("b", { url: { type: "string" } }, ["kind"])] };
@@ -218,6 +314,11 @@ test("parameters: a schema that refers to itself many times over is read in mome
       expect(performance.now() - t).toBeLessThan(1000);
     }
   }
+  // Many references to one object with thousands of names.
+  const Big = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`k${i}`, 1]));
+  const t = performance.now();
+  paramRows({ type: "object", properties: Object.fromEntries(Array.from({ length: 190 }, (_, i) => [`p${i}`, { oneOf: Array(80).fill({ $ref: "#/$defs/Big" }) }])), $defs: { Big } });
+  expect(performance.now() - t).toBeLessThan(1000);
   let deep = { type: "string" };
   for (let i = 9; i > 0; i--) deep = { type: "object", properties: { [`l${i}`]: deep } };
   const got = paramRows(deep);

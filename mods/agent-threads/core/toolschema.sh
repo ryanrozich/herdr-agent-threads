@@ -64,12 +64,13 @@ fi
 # The programs under Node on a machine without jq: server/nojq.js, toolschema-claude and -codex.
 # The lines that can be the call, and the definitions near it that name its tool, before jq parses
 # anything (toolschema.pl). Without perl every line that holds definitions or names the call: the
-# same answer, slower.
+# same answer, slower, but that jq then leaves out a line with half a surrogate pair. A file that
+# could not be read is said with a line "!", which ends the programs with an error.
 pick() {
   if [ -n "$threads_perl" ]; then
-    IDS="$kinds $more" perl "$threads_core/toolschema.pl" "$file" "$id"
+    IDS="$kinds $more" perl "$threads_core/toolschema.pl" "$file" "$id" || echo "!"
   else
-    IDS="$kinds $more $id" prefilter pick-ids < "$file"
+    IDS="$kinds $more $id" prefilter pick-ids < "$file" || echo "!"
   fi
 }
 # out: the answer from a definition {n, ns, d, s, f}. find: state {c: the call's {n, ns}, d: the
@@ -82,7 +83,7 @@ def out($after): ((.d // "") | tostring) as $t
     + (if (.s != null and (.s | fit) == null) or (.f != null and (.f | fit) == null) then {big: true} else {} end);
 def key: "\(.ns // "")\u0000\(.n)";
 def find: reduce inputs as $line ({c: null, d: {}, out: null};
-    if .out then . else reduce ($line | (fromjson? // empty) | select(type == "object") | parts) as $p (.;
+    if $line == "!" then error("the transcript could not be read") elif .out then . else reduce ($line | (fromjson? // empty) | select(type == "object") | parts) as $p (.;
       if .out then .
       elif $p.call then .c = $p | (.d[$p | key] // .d["\u0000" + $p.n] // (if $p.ns == null then .d["*\u0000" + $p.n] else null end)) as $hit
         | (if $hit then .out = ($hit | out(false)) else . end)

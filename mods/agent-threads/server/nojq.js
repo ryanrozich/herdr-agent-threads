@@ -858,6 +858,11 @@ function codexSchemaParts(l, id) {
   if (p.type === "additional_tools") return codexTools(p.tools, null);
   return (p.type === "function_call" || p.type === "custom_tool_call") && p.call_id === id && named1(p) ? [{ call: true, n: p.name, ns: nil(p.namespace) }] : [];
 }
+// The answer as JSON. Half of a surrogate pair, which stringify writes as an escape, is U+FFFD.
+function schemaJson(stdin, parts) {
+  if (/(^|\n)"!"\n?$/.test(stdin.slice(-6))) throw new Error("the transcript could not be read");
+  return JSON.stringify(findSchema(stdin, parts)).replace(/(\\\\)|\\ud[89a-f][0-9a-f]{2}/g, (_m, two) => two ?? "\ufffd");
+}
 function schemaOut(p, after) {
   const fits = (x) => x === null || len(JSON.stringify(x)) <= SCHEMA_MAX;
   const t = truthy(p.d) ? tostr(p.d) : "";
@@ -973,8 +978,8 @@ const OTHER = {
   // extract.sh's Codex agent name line: {k: "an", t: $t[0:80]}.
   an: ({ named }) => [JSON.stringify({ k: "an", t: slice(named.t ?? "", 0, 80) })],
   // toolschema.sh: one line, the definition of the tool the call $id used.
-  "toolschema-claude": ({ named, stdin }) => [JSON.stringify(findSchema(stdin, (l) => claudeSchemaParts(l, named.id)))],
-  "toolschema-codex": ({ named, stdin }) => [JSON.stringify(findSchema(stdin, (l) => codexSchemaParts(l, named.id)))],
+  "toolschema-claude": ({ named, stdin }) => [schemaJson(stdin, (l) => claudeSchemaParts(l, named.id))],
+  "toolschema-codex": ({ named, stdin }) => [schemaJson(stdin, (l) => codexSchemaParts(l, named.id))],
   // locate.sh held: each record's sessionId (paths on stdin), as jq -r '.sessionId // empty'.
   // Its paths come NUL-separated, so a folder name with a newline stays one path.
   "session-ids": ({ stdin }) => stdin.split("\0").filter((f) => f !== "").flatMap((f) => {
