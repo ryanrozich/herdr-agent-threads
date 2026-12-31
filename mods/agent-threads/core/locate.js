@@ -654,7 +654,7 @@ async function findPi(io, f) {
     return { kind: "pending", id, via: "argv", tried, watch: file.startsWith("/") ? dirname(file) || "/" : root };
   }
   if (named.path)
-    return { kind: "found", id: named.id, file: named.path, via: "argv", guess: false, tried: [] };
+    return { kind: "found", id: named.id, file: named.path.startsWith("/") || !cwd ? named.path : `${cwd}/${named.path}`, via: "argv", guess: false, tried: [] };
   let dir = null;
   let files = [];
   for (const c of cwds) {
