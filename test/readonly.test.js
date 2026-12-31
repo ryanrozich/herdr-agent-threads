@@ -11,7 +11,7 @@
 // RECIPE.md, or a write under the Claude home.
 import { test, expect, setDefaultTimeout } from "bun:test";
 import { TEST_LIMIT_MS } from "./limits.js";
-import { readFileSync, readdirSync, mkdtempSync, cpSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, cpSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -204,14 +204,20 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
     });
   }
   if (qt && pastes !== 1) out.push(`${QUOTE.file} ${QUOTE.method}() pastes ${pastes} times; exactly one paste is allowed`);
-  // OpenCode's database is opened read-only, always, and its SQL only selects.
-  for (const f of readdirSync(modDir).filter((n) => n.endsWith(".sh"))) {
+  // OpenCode's database is opened read-only, always, and its SQL only selects. Every folder of
+  // the mod is read, since the scripts and the SQL are in core/. A name in a for loop's word list
+  // (core/remote.sh asks which tools a machine has) is no call; every other sqlite3 counts as one.
+  const under = (end) => readdirSync(modDir, { recursive: true }).filter((n) => n.endsWith(end));
+  for (const f of under(".sh")) {
     readFileSync(join(modDir, f), "utf8").split("\n").forEach((raw, i) => {
-      const line = raw.replace(/^\s*#.*$/, "");
-      if (/\bsqlite3\b/.test(line) && !/\bsqlite3 -readonly\b/.test(line)) out.push(`${f}:${i + 1} sqlite3 without -readonly`);
+      const line = raw.replace(/^\s*#.*$/, "").replace(/\bfor \w+ in [\w ]+;/, "");
+      const calls = line.match(/\bsqlite3\b/g)?.length ?? 0;
+      if (calls !== (line.match(/\bsqlite3 -readonly\b/g)?.length ?? 0)) out.push(`${f}:${i + 1} sqlite3 without -readonly`);
     });
   }
-  for (const f of readdirSync(modDir).filter((n) => n.endsWith(".sql"))) {
+  const sqlFiles = under(".sql");
+  if (!sqlFiles.length) out.push("no SQL file was read: has it moved?");
+  for (const f of sqlFiles) {
     const sql = readFileSync(join(modDir, f), "utf8").replace(/--.*$/gm, "");
     if (/\b(insert|update|delete|drop|alter|create|replace\s+into|attach|pragma|vacuum)\b/i.test(sql)) out.push(`${f} changes the database`);
   }
@@ -288,6 +294,25 @@ test("the check catches an injected terminal.send", () => {
   writeFileSync(st, readFileSync(join(mod, "settings.js"), "utf8"));
   writeFileSync(join(dir, "core/extract.sh"), `${readFileSync(join(mod, "core/extract.sh"), "utf8")}\necho x > "$HOME/.claude/sessions/1.json"\n`);
   expect(violations(dir, join(root, "install.sh")).some((x) => x.includes("writes"))).toBe(true);
+});
+
+test("the check catches a writable open and a write in OpenCode's database, in core/ too", () => {
+  const dir = mkdtempSync(join(tmpdir(), "threads-ro-"));
+  cpSync(mod, dir, { recursive: true });
+  const found = () => violations(dir, join(root, "install.sh")).filter((x) => /sqlite3 without|changes the database|no SQL file/.test(x)).map((x) => x.replace(/:\d+/, "")).sort();
+  const add = (f, text) => writeFileSync(join(dir, f), `${readFileSync(join(mod, f), "utf8")}\n${text}\n`);
+  // One reading of the mod with every fault in it, since each reading takes time. The last
+  // line names the program once in a word list, which is no call, and calls it once.
+  const lines = ['sqlite3 "$file" "select 1"', 'x=$(sqlite3 -batch "$file" "select 1")', 'sqlite3 -readonly "$file" "select 1" | sqlite3 "$out"', 'for t in jq sqlite3; do sqlite3 "$t"; done'];
+  const scripts = ["core/opencode.sh", "image.sh"];
+  for (const f of scripts) add(f, lines.join("\n"));
+  const sqls = readdirSync(mod, { recursive: true }).filter((f) => f.endsWith(".sql"));
+  for (const f of sqls) add(f, "update session set title = '';");
+  expect(found()).toEqual([...scripts.flatMap((f) => lines.map(() => `${f} sqlite3 without -readonly`)), ...sqls.map((f) => `${f} changes the database`)].sort());
+  // The files moved once and the check went on without them.
+  for (const f of sqls) rmSync(join(dir, f));
+  for (const f of scripts) writeFileSync(join(dir, f), readFileSync(join(mod, f), "utf8"));
+  expect(found()).toEqual(["no SQL file was read: has it moved?"]);
 });
 
 test("the one write on another machine is remote.js BOOT, into .cache/agent-threads/core-<hash> there, as allowed", () => {
