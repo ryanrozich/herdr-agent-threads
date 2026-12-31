@@ -279,6 +279,17 @@ test("a dock move's place handed on by an update goes without its height, which 
   expect(placeOver("t4").anchor).toEqual(k.anchor);
 });
 
+test("a copy from before the height was kept (1.5.0) hands on the height of its reader's turn too", async () => {
+  world(fixture("--extra", "12"));
+  const was = await open(await build());
+  choose(was, 5);
+  const { anchor, ...old } = was.v.keepState();
+  expect(anchor).toBeTruthy();
+  was.v.keepState = () => old;
+  keepOver(was.v);
+  expect(placeOver("t4").anchor).toEqual(anchor);
+});
+
 test("a turn that can no longer be asked for is given up, and the Chat stays at its end", async () => {
   await farBack();
   const Build = await build();
