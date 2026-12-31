@@ -29,6 +29,7 @@
 //   (an absolute path, tests and demos only) reads sessions from another folder than
 //   ~/.claude. props().debug shows render timings in the header.
 
+import { aloneIn, columnWaits, fillRow, leftAlone, noRest, restOfRow, splitKeep } from "./alone.js";
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, VirtualListScrollHandle, v_virtual_list, TextView, Editor, EditorState } from "gpui-base";
 // ScrollHandle (a plain scroll area's position, which j and k move in the image viewer's
@@ -6502,7 +6503,7 @@ export default class Threads extends View {
     this.pinChatBack = traj && fit.chat != null && fit.chat < was ? { px: was } : null;
     // The Chat's px: the fit's, else the close's target (its measure may be the close's), else
     // the width a close last sent it back to when it is within 3 px of that (chatAt).
-    this.pinPx(me, fit.chat ?? back ?? (this.chatHome ? this.chatAt(Math.round(this.pw()) + PANE_FRAME) : null), !stack);
+    const chat = this.pinPx(fit.chat ?? back ?? (this.chatHome ? this.chatAt(Math.round(this.pw()) + PANE_FRAME) : null));
     // The row as this pane knew it: the column's first weight lands at its width (pairBegin).
     if (fit.R > 0 && !traj) {
       const put = () => setShared(PAIR_KEY, { ...(shared(PAIR_KEY) ?? {}), [this.terminal]: { S: fit.S, R: fit.R } });
@@ -6513,7 +6514,7 @@ export default class Threads extends View {
     // px (rowPlan, from settleSplit).
     const row = fit.T != null ? { T: fit.T, S: fit.S, m: fit.m, chat: fit.chat ?? fit.m, traj: fit.traj, trajPane: traj.pane } : null;
     this.splitAsk = { before: panes().map((p) => p.pane), px, back: auto ? me.pane : null, until: Date.now() + 4000, row, stack };
-    run("pane.split", { pane: traj ? traj.pane : me.pane, direction: "right", mod: MOD, props: { ...this.splitProps(), view: "pinned" } });
+    splitKeep({ pane: traj ? traj.pane : me.pane, direction: "right", mod: MOD, props: { ...this.splitProps(), view: "pinned" } }, me.pane, stack ? null : chat);
     return true;
   }
   // The column's opening with the Trajectory open. With the row on weights the terminals hold
@@ -6538,10 +6539,9 @@ export default class Threads extends View {
   // so the new pane's room comes from the terminal. A split takes half its target's weight,
   // so at a weight this pane would lose half its room. A px of its own still applying
   // (sizeTo), or the width a probe under way keeps, is the width it keeps, not a weight's
-  // trial width. Returns that px.
-  pinPx(me, at = null, send = true) {
+  // trial width. Returns that px (splitKeep sends it).
+  pinPx(at = null) {
     const px = at ?? this.weighAfter?.px ?? this.weighing?.n0 ?? Math.round(this.pw()) + PANE_FRAME;
-    if (send) run("layout.resize", { id: me.pane, px });
     this.weighing = null;
     this.weighAfter = null;
     this.weightNow = null;
@@ -6585,6 +6585,7 @@ export default class Threads extends View {
       run("layout.resize", { id: made.pane, weight: ROOM_WEIGHT });
       this.settleTraj(this.splitAsk, cx);
     } else if (made) {
+      if (columnWaits(this, a, made.pane, cx)) return;
       this.splitAsk = null;
       remember(this.terminal, made.pane, a.map ?? PIN_MAP_KEY);
       if (!a.stack) run("layout.resize", { id: made.pane, px: a.px });
@@ -6593,7 +6594,8 @@ export default class Threads extends View {
       // holds its px, the Chat and the Trajectory held where they are. Its weights share the
       // terminals' room and its own: T, and what the Chat gave.
       const me = this.me();
-      if (a.row && me) this.rowPlan = { probe: made.pane, t: a.px, S: a.row.S, Rr: a.row.T + (a.row.m - a.row.chat), held: { [me.pane]: a.row.chat, [a.row.trajPane]: a.row.traj }, at: Date.now() };
+      if (a.alone && me) fillRow(this, me.pane, made.pane, cx);
+      else if (a.row && me) this.rowPlan = { probe: made.pane, t: a.px, S: a.row.S, Rr: a.row.T + (a.row.m - a.row.chat), held: { [me.pane]: a.row.chat, [a.row.trajPane]: a.row.traj }, at: Date.now() };
     } else if (Date.now() > a.until) { this.splitAsk = null; this.toWeight(); }
   }
 
@@ -6630,7 +6632,8 @@ export default class Threads extends View {
     if (!a.seen) { run("layout.resize", { id: a.made, px: a.px }); return; }
     const me = this.me();
     const room = a.seen.w + PANE_FRAME;
-    const keep = this.trajKeep(me, a.made);
+    const alone = noRest(a.seen.w);
+    const keep = alone ? 0 : this.trajKeep(me, a.made);
     // Back from the bottom of the tab (openTraj): the width it had, as far as the terminals have
     // it to give. The Chat gives no more for it than for any other Inspector.
     const want = a.want ? Math.max(a.px, Math.min(a.want, room - keep)) : a.px;
@@ -6645,11 +6648,12 @@ export default class Threads extends View {
       this.trajOpen = false;
       // The Chat at the width it had before the split, which may have taken some of it, and
       // then a weight that keeps it (sizeTo), as after any px of its own.
-      if (me) { this.sizeTo(a.chat); run("pane.focus", { pane: me.pane }); }
+      if (me) { if (alone) restOfRow(me.pane); else this.sizeTo(a.chat); run("pane.focus", { pane: me.pane }); }
       this.enterTraj();
       return;
     }
     run("layout.resize", { id: a.made, px: fit.traj });
+    if (alone && me) { fillRow(this, me.pane, a.made, cx); return; }
     if (fit.chat < a.chat && me) run("layout.resize", { id: me.pane, px: fit.chat });
     // The Chat's width from before the Trajectory, whether it gave the Trajectory room or only
     // the px its landing may take: the width it goes back to when the Trajectory closes.
@@ -6696,6 +6700,7 @@ export default class Threads extends View {
     const side = !this.pinnedPane && !this.trajPane;
     // The column's give was against the row with the Trajectory: gone with it.
     if (closed) this.pinChatBack = null;
+    if (closed && side && leftAlone(this, cx)) { this.trajChatBack = null; return; }
     // Closed from where it was not beside the Chat: no width is given back, and no weights.
     if ((closed || gone) && side && this.leftApart(cx)) { this.trajChatBack = null; return; }
     // The column's close still under way: both side panes closed together (rowCloseBoth).
@@ -6909,7 +6914,7 @@ export default class Threads extends View {
     }
     if (ent?.k > 0) { this.pairTrack(ent, m, p, cx); return; }
     if (now - (this.firstSizeAt ?? now) < 1500 || (this.pairTries ?? 0) >= 3) return;
-    if (this.mayPx()) this.pairBegin(me, main, m, p, ent, cx);
+    if (this.mayPx() && !aloneIn(this, me.pane)) this.pairBegin(me, main, m, p, ent, cx);
   }
   // The Chat at px m (where it is), and the column to a weight that lands it at its width p:
   // then the column and the other weight panes get the same px a unit of weight, p / w, and
@@ -7634,7 +7639,7 @@ export default class Threads extends View {
       const closing = this.rowClosing();
       const back = this.pinChatBack;
       this.pinChatBack = null;
-      if (this.leftApart(cx)) this.weighAt = null;
+      if (leftAlone(this, cx) || this.leftApart(cx)) this.weighAt = null;
       else if (closing) this.rowCloseBoth(closing.targets[this.me()?.pane], cx);
       else if (ent?.k > 0 && ent.ids?.pin) {
         const targets = Object.fromEntries(Object.values(ent.ids).filter((id) => id !== ent.ids.pin).map((id) => [id, ent.n[id]]));
@@ -15800,7 +15805,7 @@ export default class Threads extends View {
     // The Chat and the column one under the other: neither gets a px (stacked).
     const stack = this.stacked();
     this.pairPx(5000, !stack);
-    const chat = this.pinPx(me, back, !stack);
+    const chat = this.pinPx(back);
     if (stack) this.rowForget(null);
     const px = trajColumn(chat, this.keptTrajWidth() ?? TRAJ_COL);
     this.splitAsk = { before: panes().map((p) => p.pane), px, chat, back: null, map: TRAJ_MAP_KEY, until: Date.now() + 4000, stack, ...(aside ? { want: this.keptTrajWidth() ?? (chat < TRAJ_SPLIT_MIN ? TRAJ_COL : px) } : {}) };
@@ -15809,7 +15814,7 @@ export default class Threads extends View {
     this.trajOpen = true;
     // The selected turn goes with it (syncSel), so the new pane opens on it.
     this.selSent = null;
-    run("pane.split", { pane: me.pane, direction: "right", mod: MOD, props: { ...this.splitProps(), view: "trajectory" } });
+    splitKeep({ pane: me.pane, direction: "right", mod: MOD, props: { ...this.splitProps(), view: "trajectory" } }, me.pane, stack ? null : chat);
     return true;
   }
   // The Inspector's pane closes itself (the "inspector" command on it, keys.json's
