@@ -54,7 +54,8 @@ export class TabViewMethods {
     // Steps: on a call that started a subagent, for an agent that writes the subagent's own
     // transcript where the session names it (core/steps.js keepsSteps).
     const steps = kind === "call" && Boolean(r.sub) && Boolean(s?.file) && keepsSteps(harnessOfFile(s.file));
-    const tabs = rowTabs(kind, { usage: sessionCounted(s), thinking, steps });
+    // Schema: on a call, once the session is known to keep its tools' definitions (schemaview.js).
+    const tabs = rowTabs(kind, { usage: sessionCounted(s), thinking, steps, schema: kind === "call" && this.schemaKept(s) });
     const picked = kind === "call" ? this.dtab : this.dtabs?.[kind];
     return { kind, tabs, tab: tabNow(tabs, picked, TAB_FIRST[kind]) };
   }
@@ -128,7 +129,7 @@ export class TabViewMethods {
   // sheet a figures tab shows.
   tabReport(r) {
     const { kind, tabs, tab } = this.rowTabs(r);
-    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null, thinking: tab === "thinking" ? this.thinkReport() : null, steps: tab === "steps" ? this.stepsReport() : null };
+    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null, thinking: tab === "thinking" ? this.thinkReport() : null, steps: tab === "steps" ? this.stepsReport() : null, schema: tab === "schema" ? this.schemaReport() : null };
   }
   // The tab buttons of a detail, in a row's chain: each takes a press, and the one shown is
   // raised. labels: each tab's words (detail.js tabLabels).
@@ -206,7 +207,7 @@ export class TabViewMethods {
   sheetBody(t, r, tab, inner, inks = null) {
     return v_flex().id("th-traj-detail-body").flex_1().min_h(0)
       .child(v_flex().id(`th-traj-detail-scroll:${r.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(tab === "steps" ? 2 : 6)
-        .children(tab === "summary" ? summaryLines(this, t, r, inner) : tab === "thinking" ? this.thinkLines(t, r, inner) : tab === "steps" ? this.stepLines(t, r, inner, inks) : this.sheetLines(t, this.tabSheet(r, tab), inner)));
+        .children(tab === "summary" ? summaryLines(this, t, r, inner) : tab === "thinking" ? this.thinkLines(t, r, inner) : tab === "steps" ? this.stepLines(t, r, inner, inks) : tab === "schema" ? this.schemaLines(t, r, inner) : this.sheetLines(t, this.tabSheet(r, tab), inner)));
   }
 
   // ---- Steps: what a subagent did, read from its own transcript when its tab is picked ----

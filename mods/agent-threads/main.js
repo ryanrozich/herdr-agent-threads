@@ -138,6 +138,7 @@ import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
+import { SchemaViewMethods } from "./schemaview.js";
 import { RailMethods } from "./rail.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
@@ -2061,6 +2062,7 @@ export default class Threads extends View {
     this.detailTick(cx);
     this.thinkTick(cx);
     this.stepsTick(cx);
+    this.schemaTick(cx);
     return asked;
   }
   // A draw Herdr stopped is asked for again, in the render or, after it, in the list's rows. From
@@ -2080,7 +2082,7 @@ export default class Threads extends View {
   // stopped draw, or a Trajectory detail still settling or being read.
   fastBusy() {
     if (this.renderOpen || this.listOpen || this.scrollSeenAt || this.stickyDue || this.shareDue) return true;
-    if (this.thinkBusy() || this.stepsBusy()) return true;
+    if (this.thinkBusy() || this.stepsBusy() || this.schemaBusy()) return true;
     const w = this.traj ? this.dwant : null;
     if (!w) return false;
     if (now() - w.at < DETAIL_SETTLE_MS + FAST_MS) return true;
@@ -4547,6 +4549,7 @@ export default class Threads extends View {
     // The thinking read for a turn of the session is of the old transcript (tabview.js): it
     // goes, shown or not (its entry names its session), and a read still out answers no one.
     if (this.dthink?.of === s) this.thinkAgain();
+    this.schemaForget(s);
     // A Select view of the session holds its old reply's text: it ends, as on a refusal.
     const si = this.sessions.indexOf(s);
     if (si >= 0 && (this.selEditor?.key?.startsWith(`${si}:`) || this.selecting?.startsWith(`${si}:`))) this.endSelect();
@@ -6535,6 +6538,13 @@ export default class Threads extends View {
     const args = [file, "0", "0", "claude", "forkstart", caller];
     const r = on ? await shOn(await atOf(on), "core/extract.sh", args) : await exec("sh", [SCRIPT("core/extract.sh"), ...args]);
     if (r.code !== 0) throw new Error(clean(r.stderr) || `extract.sh exit ${r.code}`);
+    return r.stdout;
+  }
+
+  // One answer of core/toolschema.sh, run on the session's machine (schemaview.js).
+  async schemaRun(on, args) {
+    const r = on ? await shOn(await atOf(on), "core/toolschema.sh", args) : await exec("sh", [SCRIPT("core/toolschema.sh"), ...args]);
+    if (r.code !== 0) throw new Error(clean(r.stderr) || `toolschema.sh exit ${r.code}`);
     return r.stdout;
   }
 
@@ -16647,6 +16657,8 @@ export default class Threads extends View {
     this.twant = detail ? this.thinkWant(selRow) : null;
     // The subagent whose steps the detail shows (tabview.js stepsWant).
     this.swant = detail ? this.stepsWant(selRow) : null;
+    // The call whose tool the detail can show (schemaview.js schemaWant).
+    this.cwant = detail ? this.schemaWant(selRow) : null;
     if (!detail) this.dmsg = null;
     const panel = detail ? this.ledgerDetail(t, detail, inks, right, shape.detailW, selRow) : null;
     // The bars go with the area they were drawn for (callDetail).
@@ -17125,4 +17137,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, SchemaViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
