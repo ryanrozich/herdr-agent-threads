@@ -52,7 +52,8 @@ export class TabViewMethods {
     // Steps: on a call that started a subagent, for an agent that writes the subagent's own
     // transcript where the session names it (core/steps.js keepsSteps).
     const steps = kind === "call" && Boolean(r.sub) && Boolean(s?.file) && keepsSteps(harnessOfFile(s.file));
-    const tabs = rowTabs(kind, { usage: sessionCounted(s), thinking, steps });
+    // Schema: on a call, once the session is known to keep its tools' definitions (schemaview.js).
+    const tabs = rowTabs(kind, { usage: sessionCounted(s), thinking, steps, schema: kind === "call" && this.schemaKept(s) });
     const picked = kind === "call" ? this.dtab : this.dtabs?.[kind];
     return { kind, tabs, tab: tabNow(tabs, picked, TAB_FIRST[kind]) };
   }
@@ -79,7 +80,7 @@ export class TabViewMethods {
   // until the session, its turns, the turn's counts or the row itself change (a turn's rows are
   // made again when the turn moves on). null for a tab that is no sheet.
   tabSheet(r, tab) {
-    if (!sheetTab(tab) || tab === "thinking" || tab === "steps") return null;
+    if (!sheetTab(tab) || tab === "thinking" || tab === "steps" || tab === "schema") return null;
     const s = this.sessions[r.si];
     const turn = r.turn;
     // A row of a turn the pane does not hold (ledgerfeed.js, r.old) has no turn: its times are
@@ -125,7 +126,7 @@ export class TabViewMethods {
   // sheet a figures tab shows.
   tabReport(r) {
     const { kind, tabs, tab } = this.rowTabs(r);
-    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null, thinking: tab === "thinking" ? this.thinkReport() : null, steps: tab === "steps" ? this.stepsReport() : null };
+    return { kind, list: tabs, tab, sheet: tab ? this.tabSheet(r, tab) : null, thinking: tab === "thinking" ? this.thinkReport() : null, steps: tab === "steps" ? this.stepsReport() : null, schema: tab === "schema" ? this.schemaReport() : null };
   }
   // The tab buttons of a detail, in a row's chain: each takes a press, and the one shown is
   // raised. labels: each tab's words (detail.js tabLabels).
@@ -170,7 +171,7 @@ export class TabViewMethods {
   sheetBody(t, r, tab, inner, inks = null) {
     return v_flex().id("th-traj-detail-body").flex_1().min_h(0)
       .child(v_flex().id(`th-traj-detail-scroll:${r.key}:${tab}`).flex_1().min_h(0).overflow_y_scrollbar().px(12).py(8).gap(tab === "steps" ? 2 : 6)
-        .children(tab === "thinking" ? this.thinkLines(t, r, inner) : tab === "steps" ? this.stepLines(t, r, inner, inks) : this.sheetLines(t, this.tabSheet(r, tab), inner)));
+        .children(tab === "thinking" ? this.thinkLines(t, r, inner) : tab === "steps" ? this.stepLines(t, r, inner, inks) : tab === "schema" ? this.schemaLines(t, r, inner) : this.sheetLines(t, this.tabSheet(r, tab), inner)));
   }
 
   // ---- Steps: what a subagent did, read from its own transcript when its tab is picked ----

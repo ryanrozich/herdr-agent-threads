@@ -9,7 +9,7 @@
 // input's output, goes to stderr and makes the exit code 5, as jq's does.
 // The programs: extract, extract-codex, extract-pi, extract-cursor, extract-agy (core/*.jq),
 // calls-claude, calls-codex, calls-pi, calls-agy (core/calls.sh), raw (jq -R .), an (the Codex
-// agent name line), and locate.sh's session-ids, codex-meta, claude-bg, pi-name, pi-first and
+// agent name line), toolschema-claude and toolschema-codex (core/toolschema.sh), and locate.sh's session-ids, codex-meta, claude-bg, pi-name, pi-first and
 // cursor-title. test/nojq.test.js runs each against jq on the same input.
 // Plain CommonJS for Node 18 or later, the version core/lines.sh asks for.
 const fs = require("node:fs");
@@ -827,6 +827,63 @@ function callsAgy(l, emit, named, env, state) {
   }
 }
 
+// ---- toolschema.sh ----
+// A line's parts: each definition it holds {n, ns, d, s, f}, and the call itself {call, n, ns}.
+const SCHEMA_MAX = 1000000;
+const arr = (x) => (Array.isArray(x) ? x.filter(isObj) : []);
+const named1 = (x) => isObj(x) && typeof x.name === "string";
+const nil = (x) => x ?? null;
+function claudeTool(x) {
+  if (!named1(x)) return [];
+  const w = isObj(x.schema) ? (truthy(x.schema.input_schema) ? x.schema.input_schema : typeof x.schema.name === "string" ? null : x.schema) : null;
+  const d = { n: x.name, ns: null, d: nil(x.description), s: w ?? nil(x.input_schema), f: null };
+  return d.d !== null || d.s !== null ? [d] : [];
+}
+function claudeSchemaParts(l, id) {
+  if (l.type === "attachment" && nil(l.agentId) === null && isObj(l.attachment)) {
+    const a = l.attachment;
+    if (a.type === "prompt_snapshot") return arr(a.tools).flatMap(claudeTool);
+    if (a.type === "deferred_tools_delta") return arr(a.surfacedDefinitions).flatMap((x) => claudeTool(x.definition));
+    return a.type === "deferred_tools_record" ? arr(a.entries).flatMap(claudeTool) : [];
+  }
+  if (l.type === "api-request-shape" && nil(l.agentId) === null) return isObj(l.shape) ? arr(l.shape.tools).flatMap(claudeTool) : [];
+  if (l.type !== "assistant" || !isObj(l.message)) return [];
+  return arr(l.message.content).filter((b) => b.type === "tool_use" && b.id === id && named1(b)).map((b) => ({ call: true, n: b.name, ns: null }));
+}
+const codexTools = (list, ns) => arr(list).filter(named1).flatMap((x) => (Array.isArray(x.tools) ? codexTools(x.tools, x.name)
+  : [{ n: x.name, ns, d: nil(x.description), s: nil(x.parameters), f: nil(x.format) }]));
+function codexSchemaParts(l, id) {
+  const p = l.type === "response_item" ? l.payload : null;
+  if (!isObj(p)) return [];
+  if (p.type === "additional_tools") return codexTools(p.tools, null);
+  return (p.type === "function_call" || p.type === "custom_tool_call") && p.call_id === id && named1(p) ? [{ call: true, n: p.name, ns: nil(p.namespace) }] : [];
+}
+function schemaOut(p, after) {
+  const fits = (x) => x === null || len(JSON.stringify(x)) <= SCHEMA_MAX;
+  const t = truthy(p.d) ? tostr(p.d) : "";
+  return { k: "schema", name: p.n, ns: p.ns, d: slice(t, 0, 200000), dlen: len(t), s: fits(p.s) ? p.s : null, f: fits(p.f) ? p.f : null, after, ...(fits(p.s) && fits(p.f) ? {} : { big: true }) };
+}
+function findSchema(text, parts) {
+  const seen = new Map();
+  let call = null;
+  for (const raw of inputLines(text)) {
+    let l;
+    try { l = JSON.parse(JSON.parse(raw)); } catch { continue; }
+    if (!isObj(l)) continue;
+    for (const p of parts(l)) {
+      const key = `${p.ns ?? ""}\0${p.n}`;
+      if (p.call) {
+        call = p;
+        const any = seen.get(`\0${p.n}`);
+        const hit = seen.get(key) ?? (any && (p.ns === null || any.ns === null) ? any : null);
+        if (hit) return schemaOut(hit, false);
+      } else if (!call) seen.set(key, p).set(`\0${p.n}`, p);
+      else if (p.n === call.n && (call.ns === null || p.ns === call.ns)) return schemaOut(p, true);
+    }
+  }
+  return { k: "none" };
+}
+
 // ---- the programs ----
 
 // Each reads lines.sh's output (one JSON string a line) and runs on every line that parses to
@@ -916,6 +973,9 @@ const OTHER = {
   raw: ({ stdin }) => inputLines(stdin).map((l) => JSON.stringify(l)),
   // extract.sh's Codex agent name line: {k: "an", t: $t[0:80]}.
   an: ({ named }) => [JSON.stringify({ k: "an", t: slice(named.t ?? "", 0, 80) })],
+  // toolschema.sh: one line, the definition of the tool the call $id used.
+  "toolschema-claude": ({ named, stdin }) => [JSON.stringify(findSchema(stdin, (l) => claudeSchemaParts(l, named.id)))],
+  "toolschema-codex": ({ named, stdin }) => [JSON.stringify(findSchema(stdin, (l) => codexSchemaParts(l, named.id)))],
   // locate.sh held: each record's sessionId (paths on stdin), as jq -r '.sessionId // empty'.
   // Its paths come NUL-separated, so a folder name with a newline stays one path.
   "session-ids": ({ stdin }) => stdin.split("\0").filter((f) => f !== "").flatMap((f) => {
@@ -1119,7 +1179,7 @@ function main() {
   const [name, ...argv] = process.argv.slice(2);
   if (BYTES[name]) return runBytes(name, argv, process.env);
   const { named, rest } = argsOf(argv);
-  const needsStdin = PER_LINE[name] || ["raw", "session-ids", "pi-name", "pi-first", "cursor-title"].includes(name);
+  const needsStdin = PER_LINE[name] || ["raw", "session-ids", "pi-name", "pi-first", "cursor-title", "toolschema-claude", "toolschema-codex"].includes(name);
   if (!PER_LINE[name] && !OTHER[name]) { process.stderr.write(`nojq: no program ${name}\n`); process.exit(2); }
   const stdin = needsStdin ? fs.readFileSync(0, "utf8") : "";
   if (PER_LINE[name]) {
