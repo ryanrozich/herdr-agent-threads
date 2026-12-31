@@ -123,11 +123,14 @@ export function startedLate() {
 export function lateServer(pane, s, cx) {
   if (windowState().wsLate === "due" && pane.localOn()) pane.after(cx, WS_LATE_MS + 100, (cx) => goOver(pane, s, cx));
 }
-// The pane goes over with session s once the link is up.
-async function goOver(pane, s, cx) {
+// The pane goes over with session s once the link is up. Also from main.js serverSet, for settings that come
+// after a first read began without them, which in a long session goes on for long: there the server can be late.
+export async function goOver(pane, s, cx) {
   if (pane.current() !== s || !pane.localOn()) return;
-  if (!(await pane.wsUp(cx)) || pane.forgotten || pane.current() !== s || s.srv) return;
-  if (s.loaded) pane.read(cx);
+  const up = await pane.wsUp(cx);
+  if (pane.forgotten || pane.current() !== s || s.srv) return;
+  if (!up) lateServer(pane, s, cx);
+  else if (s.loaded) pane.read(cx);
   else pane.retryRead(cx);
 }
 const NO_LINK = { request: () => Promise.reject(Object.assign(new Error("No connection to this computer's session server"), { lost: true })), up: false, ready: () => Promise.resolve(false) };
