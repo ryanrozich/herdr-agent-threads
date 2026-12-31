@@ -53,6 +53,8 @@ export const STEPS = [
   ["turns from the end with that token: the page before", (r) => req("turns-7", "turns", { ...addr, from: "end", limit: 1, next: r["turns-6"].ok.next })],
   ["turns from the end before a turn's number: the page that ends just before it", req("turns-10", "turns", { ...addr, from: "end", limit: 1, before: 2 })],
   ["turns from the end held to a fill of bytes: as many turns as come under it", req("turns-12", "turns", { ...addr, from: "end", limit: 50, fill: 65536 })],
+  ["turns from the end with a client's sender rules: how many of the turns left out they hide", req("turns-14", "turns", { ...addr, from: "end", limit: 1, summary: true, senders: [{ prefix: "[{name}] " }] })],
+  ["sender rules with no from: bad_request", req("turns-15", "turns", { ...addr, senders: [] })],
   ["a fill with no from: bad_request", req("turns-13", "turns", { ...addr, fill: 65536 })],
   ["turns before a number with no from: bad_request", req("turns-11", "turns", { ...addr, before: 2 })],
   ["turns as summaries: no reply text and no steps", req("turns-8", "turns", { ...addr, since: null, next: null, summary: true })],

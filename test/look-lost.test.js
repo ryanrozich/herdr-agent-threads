@@ -132,14 +132,15 @@ test("the pane whose question was late looks again on its next tick, also when a
   const other = open();
   await settle();
   later(ASK_MS + 20000);
+  // Two asks: p's own once more (early.js), and then the other pane's, which stays the last one.
   other.tick();
-  expect(await waitFor(() => asked === 2 && !p.v.resolving)).toBe(true);
+  expect(await waitFor(() => asked === 3 && !p.v.resolving)).toBe(true);
   // Herdr has ended p's lookup with its question: nothing of it runs to its end.
   p.v.resolving = true;
   p.v.lookAt = Date.now();
   const no = p.v.lookNo;
   p.tick();
-  expect([p.v.lookNo > no, p.v.res.unreachable, asked]).toEqual([true, true, 2]);
+  expect([p.v.lookNo > no, p.v.res.unreachable, asked]).toEqual([true, true, 3]);
   dead = false;
 });
 

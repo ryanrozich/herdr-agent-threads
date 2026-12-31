@@ -97,7 +97,7 @@ export class TabViewMethods {
       // session's own number.
       const h = this.headOf(r);
       const hn = h ? { ...h, n: h.old ? h.n : h.n + dropped } : null;
-      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read);
+      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read, harnessOfFile(s.file ?? "") === "pi");
     } else sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
     this.dsheet = { k, r, sheet };
     return sheet;
@@ -187,7 +187,8 @@ export class TabViewMethods {
     let id = null;
     // The subagent's record under its id is the call's own record; in a session that came from
     // a session server the two are copies, told by the call's id on the record.
-    if (a) for (const [k, v] of s.agentIds ?? []) if (v === a || (v?.id != null && v.id === r.call)) { id = k; break; }
+    if (a?.of) id = a.of;
+    else if (a) for (const [k, v] of s.agentIds ?? []) if (v === a || (v?.id != null && v.id === r.call)) { id = k; break; }
     const file = subFile(s.file, harnessOfFile(s.file), id);
     const key = `${s.on ?? ""}|${file ?? `${s.file}#${r.call}`}`;
     // Running by the row's own words, which follow the running rule (core/ledger.js): a

@@ -56,6 +56,8 @@ export const BACKOFF = [250, 1000, 2000, 5000, 10000];
 export const IN_FLIGHT = 3;
 export const REPLY_SLACK_MS = 8000;
 export const OPEN_MS = 15000;
+// How long past its moment a timer that has not run is taken for one that will not.
+const LOST_TIMER_MS = 2000;
 // What open() gives for a try that ran out of time.
 export const LATE = "late";
 
@@ -303,9 +305,19 @@ export class WsLink {
     if (this.watches.some((t) => t <= at)) return;
     this.watches.push(at);
     this.after(at - now, () => {
-      this.watches.splice(this.watches.indexOf(at), 1);
+      const i = this.watches.indexOf(at);
+      if (i >= 0) this.watches.splice(i, 1);
       this.watch();
     });
+  }
+
+  // On the 1 s timer of the pane that opened the link: a timer whose moment is past and that never
+  // ran went with another pane, in whose callback it was asked for. It is asked for again.
+  tend() {
+    const late = this.now() - LOST_TIMER_MS;
+    if (!this.watches.some((t) => t < late)) return;
+    this.watches = this.watches.filter((t) => t >= late);
+    this.watch();
   }
 
   // The socket is gone: every request out fails, and an up link tries again (retry).

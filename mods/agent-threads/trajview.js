@@ -42,6 +42,9 @@ function fillPath(kit, spans, cw, h) {
 }
 // A colour as a key for a kept path: a string as it is, else its JSON.
 const colorKey = (c) => (typeof c === "string" ? c : JSON.stringify(c));
+// The place of the newest turn's heading in a list's rows, or -1.
+const newestHead = (list) => { let k = list.length - 1; while (k >= 0 && list[k]?.kind !== "trh") k--; return k; };
+
 export class TrajViewMethods {
   // ---- the timeline (TRD-23 slice 1; round 7 and round 8) ----
   // Across the top of the pane from TL_MIN_W px wide, on the right and along the bottom, above
@@ -497,6 +500,25 @@ export class TrajViewMethods {
       const at = this.ledgerAt(list, key);
       return at >= 0 ? at : this.ledgerAt(list, this.turnOfRow(key));
     };
+    // The newest turn's heading in the middle of a short list left the turn's last rows under the
+    // edge: where the pane itself goes to that heading (the opening, a follow) and the turn fits
+    // whole, it is shown to its last row. Not where the reader moved to it (trajMoved), nor in the
+    // draw that shows or hides the detail: the list's height is the last layout's.
+    const own = (!this.tmoved || this.tfollow !== false) && (this.tdetailSized === undefined || this.tdetailSized === this.detailOpen());
+    const fits = (at, list) => own && at >= 0 && list[at]?.kind === "trh" && at === newestHead(list) && (list.length - at) * LEDGER_ROW <= (this.tlistH ?? 0);
+    const askRow = (at, list) => {
+      this.tfit = fits(at, list) ? { moves: this.tmoves, n: list.length, h: this.tlistH, turn: list[at].turn, key: list[at].key } : null;
+      this.tAsk(this.tfit ? list.length - 1 : at, "center");
+    };
+    // Shown so (tfit), and since then that turn got a row, or the list another height, with no move of the
+    // reader's: again, or its heading alone once the list is too short for it.
+    const fit = this.tfit;
+    if (fit && built && (this.tend || fit.cut) && !this.tback && this.tscrollTo == null && fit.moves === this.tmoves && (fit.n !== shown.length || fit.h !== this.tlistH)) {
+      const k = newestHead(shown);
+      const same = k >= 0 && (shown[k].turn === fit.turn || shown[k].key === fit.key);
+      if (same && (fits(k, shown) || fit.h > this.tlistH)) this.tscrollTo = shown[k].key;
+      Object.assign(fit, { n: shown.length, h: this.tlistH, cut: false });
+    }
     const cut = this.tcut;
     const moves = this.tmoves;
     // The transcript these rows are of: after a pick, the one before's stay drawn while the new
@@ -554,13 +576,14 @@ export class TrajViewMethods {
       // before the list is laid out at a new width).
       if (j >= 0) {
         this.tasking = true;
-        this.tAsk(j, "center");
+        askRow(j, shown);
         this.after(cx, 16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
           // another turn. Nor over the reader's move since.
           if (cut !== this.tcut || moves !== this.tmoves) return;
-          const at = place(goTo, this.ledgerShown?.shown ?? []);
-          if (at >= 0) this.tAsk(at, "center");
+          const now = this.ledgerShown?.shown ?? [];
+          const at = place(goTo, now);
+          if (at >= 0) askRow(at, now);
           cx.notify();
         });
       }
@@ -599,7 +622,11 @@ export class TrajViewMethods {
         // off. Nor by tfollow, which stays on while the pane shows an older row (the detail
         // opened under the list on the selected one). Not when the detail opens under it: that
         // asks for the selected row, which wins.
-        if (h < (this.tlistH ?? 0) - 1 && this.tatEnd === true && !opened && !this.tscrollTo) this.tAsk("end");
+        // Nor where the newest turn is shown whole (tfit): the next draw asks for what now fits.
+        if (h < (this.tlistH ?? 0) - 1 && this.tatEnd === true && !opened && !this.tscrollTo) {
+          if (this.tfit && this.tfit.moves === this.tmoves) this.tfit.cut = true;
+          else this.tAsk("end");
+        }
         this.tlistH = h;
         if (takes) this.tlBase = base;
         cx.notify();

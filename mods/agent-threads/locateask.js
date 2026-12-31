@@ -2,6 +2,7 @@
 // session server where the terminal is, its op locate.
 import { askEarly } from "./early.js";
 import { windowState } from "./budget.js";
+import { noteBusy } from "./busy.js";
 import { V, check, isText } from "./server/protocol.js";
 
 // Whether the pane's own lookup names an agent's choices.
@@ -66,7 +67,11 @@ export async function askLocate(at, rev, q, send) {
   const go = () => send({ ...ask, deadline_ms: LOCATE_MS }, LOCATE_CALL_MS);
   let ok = null;
   if (at && !at.lost) at.sign?.();
-  try { ok = on ? JSON.parse((await askEarly(go)).stdout).ok : await go(); } catch { /* no answer */ }
+  try { ok = on ? JSON.parse((await askEarly(go)).stdout).ok : await go(); } catch (e) {
+    // No room there for one more command (busy.js) says nothing of the server: it is asked next time,
+    // and the lookup ends here (at.busy).
+    if (at && noteBusy(at, e)) return null;
+  }
   const r = locateAnswer(ok, q);
   if (!r) off.set(ok ? its : on, Date.now() + LOCATE_AGAIN_MS);
   return r;

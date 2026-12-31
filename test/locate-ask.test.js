@@ -12,6 +12,7 @@ import { daemonPaths } from "./server-harness.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { REMOTE_FILES, coreHash } from "../mods/agent-threads/remote.js";
 import { EARLY_MS, askAgain } from "../mods/agent-threads/early.js";
+import { BUSY_MS, askFree } from "../mods/agent-threads/busy.js";
 import { askLocate, locateAnswer, locateAsk } from "../mods/agent-threads/locateask.js";
 import { antigravity, claude, codex, cursor, CWD, ID, opencode, pi, record } from "./locate-homes.js";
 
@@ -236,4 +237,64 @@ test("one lost answer of another machine's server is asked for again after 5 s, 
     // Each with an end of its own, well before Herdr's 30 s.
     expect(sent).toEqual([[4000, 8000], [4000, 8000], [4000, 8000]]);
   } finally { Date.now = real; windowState().locateOff?.clear(); }
+});
+
+test("on a machine with no room for one more command the request waits, and the pane starts no lookup of its own", async () => {
+  const m = machine();
+  claude(m.root, 1);
+  record(m.root, PID, 1);
+  const { v, cx } = await open("m1/t1", { name: "claude", argv: ["claude"], pid: PID });
+  expect([v.res.kind, v.res.id]).toEqual(["found", ID(1)]);
+  const none = { current: () => null };
+  const look = async (room) => {
+    m.full = true;
+    const n = requests("locate").length;
+    v.resolve(cx);
+    const quick = setInterval(() => askFree(none, null, Date.now() + BUSY_MS), 20);
+    try {
+      await until(() => requests("locate").length > n + 2, "the request made again", 2000);
+      if (room) m.full = false;
+      await until(() => !v.resolving, "the pane's lookup", 2000);
+    } finally { clearInterval(quick); m.full = false; }
+  };
+  // Room after a moment; none in all that time; and the next lookup, which asks the server again.
+  await look(true);
+  expect([v.res.kind, v.res.unsure, lookups()]).toEqual(["found", false, []]);
+  await look(false);
+  expect([v.res.kind, v.res.unsure, lookups()]).toEqual(["found", true, []]);
+  const n = requests("locate").length;
+  v.resolve(cx);
+  await until(() => !v.resolving, "the pane's lookup", 2000);
+  expect([v.res.kind, v.res.unsure, requests("locate").length - n, lookups()]).toEqual(["found", false, 1, []]);
+});
+
+test("a refusal of the early second request, after the first one failed, does not undo what the pane's own lookup finds", async () => {
+  const m = machine();
+  claude(m.root, 1);
+  record(m.root, PID, 1);
+  const { v, cx } = await open("m1/t1", { name: "zsh", argv: ["-zsh"], pid: PID + 5 });
+  H.hcBy = { "m1/t1": JSON.stringify({ foreground: { cwd: CWD, name: "claude", argv: ["claude"], pid: PID }, cwd: CWD }) };
+  const none = { current: () => null };
+  const again = () => askFree(none, null, Date.now() + BUSY_MS);
+  let n = 0;
+  let fail;
+  H.rpcHook = (_on, req) => {
+    if (req?.op !== "locate") return null;
+    if (++n === 1) return new Promise((_, no) => { fail = no; });
+    throw new Error("`herdr.exec`: 16 execs are running already");
+  };
+  try {
+    H.log = [];
+    v.resolve(cx);
+    await until(() => n === 1, "the first request", 2000);
+    askAgain(Date.now() + EARLY_MS);
+    await until(() => n === 2, "the second request", 2000);
+    // Refused each time but the last, which comes while the pane's own lookup runs.
+    while (n < 10) { const k = n; again(); await until(() => n > k, "the second request made again", 2000); }
+    fail(new Error("timed out after 8 s"));
+    await until(() => lookups().length > 0, "the pane's own lookup", 2000);
+    again();
+    await until(() => !v.resolving, "the end of the lookup", 3000);
+    expect([v.res.kind, v.res.id, v.res.unsure]).toEqual(["found", ID(1), false]);
+  } finally { H.rpcHook = null; windowState().locateOff?.clear(); }
 });
