@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { frame, localMachine } from "./render-harness.js";
-import { localPane, settled, sleep } from "./local-harness.js";
+import { localPane, newWindow, settled, sleep } from "./local-harness.js";
 
 const at = (s) => new Date(Date.now() - 60000 + s * 1000).toISOString();
 export const lines = (...l) => l.map((x) => `${JSON.stringify(x)}\n`).join("");
@@ -42,6 +42,8 @@ export async function until(p, f, what, s = 40) {
 }
 export async function open(file, prep = null) {
   localMachine();
+  // The one before can still hold the server that its test stopped as lost.
+  newWindow();
   const p = localPane(file, prep);
   p.v.width = p.v.paneW = 400;
   await until(p, () => settled(p.v) && p.v.agv?.all, "the session and its agents");

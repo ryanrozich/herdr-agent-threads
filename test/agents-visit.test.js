@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { click, has, open, session, shows, until, words } from "./agents-harness.js";
 import { frame, H, keyEv, localMachine, setup } from "./render-harness.js";
-import { cleanup, localPane, settled, sleep, turnText, written } from "./local-harness.js";
+import { cleanup, localPane, newWindow, settled, sleep, turnText, written } from "./local-harness.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 setup();
@@ -158,6 +158,7 @@ test("a pane with nothing new to say of its agents is not drawn again", async ()
 test("an Inspector on its own does not show a list its Chat left behind", async () => {
   const S = session();
   localMachine();
+  newWindow();
   const p = localPane(S.file, () => { H.state.props.view = "trajectory"; H.state.shared["threads.agentsByTerminal"] = { t4: { at: Date.now() - 3600000, own: true } }; });
   const { v, cx } = p;
   v.width = v.paneW = 500;
