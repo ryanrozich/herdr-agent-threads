@@ -415,6 +415,7 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   if (!k || r.turns[k - 1]?.n !== cut || r.turns[0]?.n !== cut - k + 1) return "failed";
   const base = cut - k;
   const vbase = s.vbase ?? 0;
+  const rules = s.senders;
   const older = [];
   for (const w of r.turns) {
     const t = w?.big ? await io.big(w.n, io.live) : fromWire(w);
@@ -425,8 +426,13 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
     io.mark(t);
     older.push(t);
   }
-  // The cursor again, after the waits for a large turn: a read may have moved it meanwhile.
+  // The turns put before and every pane's keys and rows moved with them are one step, and Herdr
+  // stops work that goes on too long since its last wait: it begins with none of that time spent.
+  await io.sleep(0);
+  // The cursor again, after that wait and the ones for a large turn: a read may have moved it meanwhile.
   if (!same() || fits(r)) return "moved";
+  // The senders' rules changed meanwhile: only the turns held were marked by the new ones (remark).
+  if (s.senders !== rules) for (const t of older) io.mark(t);
   if (!growHead(s, older)) return "moved";
   freshSums(s, restSums(r.rest, base));
   takeCount(s, r, c);
