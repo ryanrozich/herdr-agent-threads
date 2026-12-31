@@ -154,10 +154,10 @@ test("a step whose summary is missing in a turn that has others is told apart, a
   let c = await read();
   expect([body(c)[0], has(c, "th-traj-think-empty-fix"), has(c, "th-traj-think-text")]).toEqual(["No summary for this step", false, false]);
   // The Read came straight after its step's text, so what the model thought there is the
-  // text's: the call has no Thinking tab, and a pick of it made on another call shows Output.
+  // text's: the call has no Thinking tab, and a pick of it made on another call shows Summary.
   v.dtab = "thinking";
   c = call(rows().find((x) => x.tool === "Read"));
-  expect([tabs(c), v.twant, v.trajReport().tabs.tab]).toEqual([["Summary", "Input", "Output 1", "Timing"], null, "result"]);
+  expect([tabs(c), v.twant, v.trajReport().tabs.tab]).toEqual([["Summary", "Input", "Output 1", "Timing"], null, "summary"]);
 });
 
 test("no thinking is read until the tab is picked, one read serves every row of the turn, and another turn is read on its own", async () => {

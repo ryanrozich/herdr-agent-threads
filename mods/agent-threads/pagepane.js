@@ -5,17 +5,17 @@
 // and its pageRead, say and copy. Tested through a pane (test/detail-pages.test.js).
 import { Pager, readAll, MSG_PAGE } from "./pages.js";
 import { scrollPos } from "./ui.js";
+import { TAB_FIRST } from "./detail.js";
 import { rowWhole } from "./core/ledger.js";
 
-// The pages belong to Input and Output. Any other pick (Timing, Thinking, or one a call does
-// not have, where the detail shows Output) goes with Output's.
+// The pages belong to Input and Output.
 // The text the detail shows: "input" or "result", or null on a tab that shows neither (a tab
-// of figures, Thinking), where no page is read. The frame notes the tab shown on the want
+// of figures, Summary, Thinking), where no page is read. The frame notes the tab shown on the want
 // (main.js trajFrame, with the pick it was found for); with none noted for the pick as it is
-// now, it is the tab picked.
+// now, it is the tab picked, or the one a call opens on.
 export const tabOf = (pane) => {
   const w = pane.dwant;
-  const t = (w?.tab && w.tabFor === pane.dtab ? w.tab : pane.dtab) ?? "result";
+  const t = (w?.tab && w.tabFor === pane.dtab ? w.tab : pane.dtab) ?? TAB_FIRST.call;
   return t === "input" || t === "result" ? t : null;
 };
 

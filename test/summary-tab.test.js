@@ -4,6 +4,7 @@ import { test, expect } from "bun:test";
 import { frame, frameTree, scripted, setup, theme } from "./render-harness.js";
 import { callView, rowTabs, tabFit, TAB_NAMES } from "../mods/agent-threads/detail.js";
 import { clockText } from "../mods/agent-threads/core/timing.js";
+import { tabOf } from "../mods/agent-threads/pagepane.js";
 import { messageOf, peek, summaryOf, SUM_INPUT, SUM_OUTPUT } from "../mods/agent-threads/summary.js";
 
 setup();
@@ -46,6 +47,32 @@ test("Summary has the message before the call, its result, and the start of its 
     "Output", "30 lines", lines(SUM_OUTPUT), `${30 - SUM_OUTPUT} more lines`,
     "Timing", "Started", `${clockText(Date.parse(at(2)))}, 0:02 into the turn`, "Took", "3.0s", "Waited", "1.0s",
   ]);
+});
+
+test("a call opens on Summary at every width, a tab picked stays for the next call, and a text opens as before", async () => {
+  for (const width of [420, 600, 960, 1300]) {
+    const { v, cx, draw } = await pane(0, { width, entry: null });
+    const tab = () => { draw(); return v.trajReport().tabs.tab; };
+    const calls = v.ledgerRows().filter((r) => r.tool);
+    v.dtab = undefined;
+    expect([width, tab(), has(draw(), "th-traj-sum-result")]).toEqual([width, "summary", true]);
+    // No page of the output is read for it, not between two draws either, when the next call has not been drawn.
+    expect([width, tabOf(v), tabOf({ dtab: undefined, dwant: { key: "x" } })]).toEqual([width, null, null]);
+    // A tab picked on a call that has it, and the next call has not: Summary there too.
+    v.dtab = "steps";
+    expect([width, tab()]).toEqual([width, "summary"]);
+    v.dtab = undefined;
+    expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
+    expect([width, tab()]).toEqual([width, "timing"]);
+    v.dtab = undefined;
+    v.calls.set(v.dwant.key, read());
+    press(draw(), "th-traj-sum-result", cx);
+    expect([width, tab()]).toEqual([width, "result"]);
+    v.tsel = calls[1].key;
+    expect([width, tab()]).toEqual([width, "result"]);
+    v.tsel = v.ledgerRows().find((r) => r.lk === "text").key;
+    expect([width, tab()]).toEqual([width, "message"]);
+  }
 });
 
 test("a failed call says so first, with its output before its input", async () => {

@@ -70,6 +70,8 @@ async function pagePane(i = 0) {
   v.trajPane = false;
   v.trajDock = "right";
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   cx.pending = [];
   frame(v, cx);
   const calls = () => v.ledgerRows().filter((r) => r.tool);
@@ -84,7 +86,7 @@ function drive(v, cx) {
   const got = [];
   const real = v.pageRead;
   v.pageRead = async function (w, part, key, max) { reads.push([part, key, max]); const r = await real.call(this, w, part, key, max); got.push(r.text); return r; };
-  const pager = () => v.dpage?.[v.dtab ?? "result"]?.pager ?? null;
+  const pager = () => v.dpage?.[v.dtab]?.pager ?? null;
   // The detail's first read alone: a frame, then ticks until the call's texts are there. No
   // tick comes after that, so no page is asked for yet.
   const firstRead = async () => {
@@ -103,13 +105,13 @@ function drive(v, cx) {
   };
   // A Herdr that says where the scroll area is: the view of 400 px at y() of the rows read.
   const scrolled = (y) => {
-    const p = v.dpage[v.dtab ?? "result"];
+    const p = v.dpage[v.dtab];
     Object.assign(p.handle, { offset: () => ({ x: 0, y: y(p.pager) }), viewport_size: () => ({ width: 500, height: 400 }), content_size: () => ({ width: 500, height: p.pager.rows * p.pager.rowH + 80 }) });
   };
   // Ticks, and the frames the pane asks for, until the pager wants nothing where the view is.
   const rest = (n = 1600) => waitFor(() => {
     tick(cx);
-    const d = v.dpage?.[v.dtab ?? "result"];
+    const d = v.dpage?.[v.dtab];
     if (!d || d.pager.busy) return false;
     const pos = scrollPos(d.handle);
     if (d.pager.moved(pos)) frame(v, cx);
@@ -129,6 +131,8 @@ async function handPane(e, texts = {}) {
   v.trajPane = false;
   v.trajDock = "right";
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   frame(v, cx);
   v.tsel = v.ledgerRows().find((r) => r.tool).key;
   frame(v, cx);
@@ -739,6 +743,8 @@ async function serverPane({ rev2 = true } = {}) {
   v.trajPane = false;
   v.trajDock = "right";
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   frame(v, cx);
   v.tsel = v.ledgerRows().find((r) => r.tool).key;
   return { v, cx, file, asked, srv, ...drive(v, cx) };

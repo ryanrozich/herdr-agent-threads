@@ -193,7 +193,7 @@ test("a turn with no count in a session that has some says so, and the session b
 });
 
 test("the tab shown is the one picked for that kind of row where the row has it, and [ and ] go round its tabs", () => {
-  expect(TAB_FIRST).toEqual({ turn: "turn", model: "message", call: "result" });
+  expect(TAB_FIRST).toEqual({ turn: "turn", model: "message", call: "summary" });
   expect(tabNow(["turn", "usage"], "usage", "turn")).toBe("usage");
   // A pick this row does not have: the kind's opening tab.
   expect(tabNow(["turn"], "usage", "turn")).toBe("turn");

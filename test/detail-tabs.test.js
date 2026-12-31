@@ -34,6 +34,8 @@ async function detailPane([, w, trajPane, dock], { n = 120, bodyH = 526, rootH =
   v.rootH = rootH;
   v.tlistH = bodyH;
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   const real = v.ledgerRows;
   if (row) v.ledgerRows = function (...a) { const rs = real.apply(this, a); Object.assign(rs.find((r) => r.tool), row); return rs; };
   const rows = () => v.ledgerRows().filter((r) => r.tool);
