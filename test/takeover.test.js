@@ -110,6 +110,20 @@ test("a pane a person opens shows what its own lookup finds, a guess too, and on
   expect([a.v.sessions.map((s) => s.id), a.v.current().loaded, a.v.current().turns.length > 3]).toEqual([[ID], true, true]);
 });
 
+test("a Chat a person opens soon after a move goes by its own lookup; the one the move opens keeps the session of the one that closed", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  w.guesses();
+  a.v.putKeep();
+  const chats = [open(), open({ stead: true })];
+  for (const x of chats) expect(await waitFor(() => quiet(x))).toBe(true);
+  expect(chats.map((x) => [x.v.sessions.map((s) => s.id), x.v.res.guess])).toEqual([[[OTHER], true], [[ID], false]]);
+  // Nor does a pane that one opens later pass for one: the mark is not handed on.
+  H.state.props = { ...PROPS, stead: true };
+  expect(chats[1].v.dockProps().stead).toBe(undefined);
+});
+
 test("a pane whose own lookup finds the session it took is told of it as any pane is: a later guess does not replace it", async () => {
   const w = machine();
   const a = open();

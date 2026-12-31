@@ -409,6 +409,24 @@ test("a terminal on m1 that has finished has no program to name: its agent has e
   expect([p.v.res.ended, p.v.res.unsure]).toEqual(["exited", false]);
 });
 
+test("a pane opened beside one with the session, while m1 names no program, keeps it over a guess until m1 answers", async () => {
+  const { p, get, s } = await shown();
+  // Another transcript of the folder was written last: it is what a lookup with no program guesses.
+  const dir = join(box.root, ".claude/projects", slug("/w/elsewhere"));
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(fixture("--only", "3"), join(dir, "00000000-0000-4000-8000-000000000033.jsonl"));
+  H.hcBy = { "m1/t4": DOWN };
+  // Herdr knows the program from the terminal's own pane.
+  Object.assign(H.state.panes[0], { app: "claude-code", cwd: "/w/elsewhere" });
+  const q = open();
+  await settle();
+  expect(await waitFor(() => !q.v.resolving && q.v.res.unsure)).toBe(true);
+  expect([q.v.sessions.map((x) => x.id), q.v.current() === s, q.v.res.guess]).toEqual([[ID], true, false]);
+  await lookNow(q, get);
+  expect([q.v.sessions.map((x) => x.id), q.v.res.unsure, q.v.res.guess]).toEqual([[ID], false, false]);
+  expect(p.v.current()).toBe(s);
+});
+
 test("a new session the pane waits for is still waited for after m1 named no program", async () => {
   const { p, get, s } = await shown();
   const next = "00000000-0000-4000-8000-000000000031";

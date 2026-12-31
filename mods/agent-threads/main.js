@@ -1758,6 +1758,7 @@ export default class Threads extends View {
     this.trajDock = this.trajPane && p?.dock === "bottom" ? "bottom" : "right";
     // props().move: this pane was opened by a dock move, which it carries out (dockTick).
     this.moveId = this.trajPane && typeof p?.move === "string" ? p.move : null;
+    this.stead = p?.stead === true;
     // settings.json "trajectory" (settings.js parseTrajectory): where y opens the Inspector
     // and the bottom dock's height, written by saveTraj.
     this.trajPrefs = { dock: "right", height: null };
@@ -3232,7 +3233,7 @@ export default class Threads extends View {
 
   adopt(r, cx) {
     // The first session its own lookup finds takes the place of one taken from another pane (takeover.js).
-    if (this.taken && r.kind === "found") { this.taken = false; if (r.file !== this.current()?.file) { this.leaveSessions(); this.res = { kind: "resolving" }; } }
+    if (this.taken && r.kind === "found" && !r.unsure) { this.taken = false; if (r.file !== this.current()?.file) { this.leaveSessions(); this.res = { kind: "resolving" }; } }
     const cur = this.current();
     // Any answer but "can't be reached" means the machine answered: the banner goes (lostNow).
     // A read that got none reads on now, not at the timer's next turn.

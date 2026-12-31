@@ -3,7 +3,8 @@
 // anything. Its own lookup then only checks it: a /clear or another agent since still wins (adopt).
 // Whether a guess wins too depends on who opened the pane. In a pane a person opened it does (taken):
 // its own lookup decides, as with nothing taken, so a new pane stays the way out of a wrong session.
-// The panes of a dock move stand in for the Chat that closes, and like it keep what the terminal named.
+// Until that lookup is sure of the program in the terminal, the session taken stays.
+// The panes of a dock move (moveId, stead) stand in for the Chat that closes, and like it keep what the terminal named.
 // Without it, a dock move under the whole tab (dock.js) closed the only pane that held the turns
 // before the new ones had found their session over a slow link, and all of it was read again.
 import { windowPanes } from "./budget.js";
@@ -25,7 +26,7 @@ export function takeSession(v, cx) {
   const { pendingId: _p, ...res } = from.res;
   // One still being read comes too: that pane reads on, or this one once it has closed.
   v.adopt({ ...res, live: !res.ended }, cx);
-  v.taken = !(v.moveId || v.keepBack);
+  v.taken = !(v.moveId || (v.stead && v.keepBack));
   // A Chat stands at its end, held there while its rows are measured, unless a place kept from the
   // Chat before it is taken over this (dock.js keepLand). Not opened as after a read of its own
   // (main.js openGate): that says "Reading this session" over turns that are all here.
