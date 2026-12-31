@@ -652,14 +652,18 @@ function applyOne(s, e) {
   if (s.pendingCmd && !s.pendingSelf && !s.open.length && !s.followActive && (e.k === "t" || e.k === "h" || e.k === "u" || e.k === "m" || e.k === "e")) promote(s);
   if (s.pendingCmd && e.k !== "c" && e.k !== "title" && e.k !== "an" && e.k !== "r" && e.k !== "n" && e.k !== "x") s.pendingCmd = null;
   // The work after a compaction (case "c") is a row once it says or calls something. Thinking, a count
-  // and an error before that are kept for it, and it starts with the first of them. An end is that of
-  // the turn before the compaction, so the work can still come.
+  // and an error before that are kept for it, and it starts with the first count of them (only some
+  // reads have the thinking). An end with none of them is that of the turn before the compaction, so
+  // the work can still come; one after them is their own, and what comes later is other work.
   if (s.pendingSelf?.kept && (e.k === "m" || e.k === "h" || e.k === "e")) {
-    s.pendingSelf.ts ??= e.ts;
+    if (e.k === "m") s.pendingSelf.ts ??= e.ts;
     s.pendingSelf.kept.push(e);
     return;
   }
-  if (s.pendingSelf?.kept && (e.k === "d" || e.k === "s")) return;
+  if (s.pendingSelf?.kept && (e.k === "d" || e.k === "s")) {
+    if (s.pendingSelf.kept.length) s.pendingSelf = null;
+    return;
+  }
   if (s.pendingSelf) {
     const above = s.turns[s.turns.length - 1];
     // A count the row above already has is not work: Codex writes its last one again.

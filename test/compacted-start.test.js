@@ -93,7 +93,7 @@ test("the turn starts with the first line of its work, and keeps every count bef
 test("an error or thinking alone makes no turn, and an error before the work is the turn's", () => {
   const none = { k: "e", t: "No response requested." };
   expect(seen(from(C, none, { k: "s", ts: at(61) }, ask("Count the cups", 62)))).toEqual([["Count the cups", Date.parse(at(62)), [], 0]]);
-  // Thinking is read for the export only, which numbers the turns as the pane does.
+  // Only the export and the Thinking tab read thinking; they number the turns as the pane does.
   expect(seen(from(C, { k: "h", t: "Hm.", ts: at(61) }, count("m1", 61), ask("Count the cups", 62)))).toEqual([["Count the cups", Date.parse(at(62)), [], 0]]);
   expect(from(C, none, call("toolu_1", 65)).turns.map((t) => t.errors)).toEqual([["No response requested."]]);
 });
@@ -104,6 +104,20 @@ test("an end right after the compaction leaves the work its turn, and a stop doe
     expect([seen(s), s.turns[0]?.durationMs]).toEqual([[["compacted", Date.parse(at(65)), [], 1]], 0]);
   }
   expect(from(C, { k: "i", ts: at(61) }, call("toolu_1", 65)).turns).toEqual([]);
+});
+
+test("what ended before any work is not part of later work", () => {
+  // A local command five hours on, whose work is its own.
+  const later = [{ k: "p", o: "human", cmd: 1, t: "/tidy", ts: at(18000) }, call("toolu_1", 18001)];
+  for (const end of [{ k: "s", ts: at(62) }, { k: "d", ms: 9000, ts: at(62) }]) {
+    expect(seen(from(C, count("m1", 61), { k: "e", t: "Overloaded." }, end, ...later))).toEqual([["/tidy", Date.parse(at(18000)), [], 1]]);
+  }
+});
+
+test("a read with thinking gives the turn the time the pane has", () => {
+  const work = [{ k: "t", t: "31.", ts: at(65) }, count("m1", 66)];
+  const [plain, full] = [from(C, ...work), from(C, { k: "h", t: "Hm.", ts: at(61) }, ...work)];
+  expect([seen(plain), seen(full)]).toEqual([[["compacted", Date.parse(at(65)), ["m1"], 0]], [["compacted", Date.parse(at(65)), ["m1"], 0]]]);
 });
 
 test("a compaction leaves work that already waits its own name, and between turns it starts none", () => {
