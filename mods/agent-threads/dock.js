@@ -13,9 +13,10 @@ import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
 import { takeSession } from "./takeover.js";
 
 // shared("threads.dockMove"): terminal -> the move under way, { id, to, mode, phase, at, from,
-// chat, pin, term, before, view }, written by the key that asked for it and carried out by the
+// chat, pin, term, before, view, asked }, written by the key that asked for it and carried out by the
 // pane it opened, whose props carry the id (dockTick). before: the panes open when it began,
-// so the new pane knows itself; view: what the old pane showed (dockView).
+// so the new pane knows itself; view: what the old pane showed (dockView);
+// asked: whether that pane has asked for the Chat (ledger.js dockStep).
 const DOCK_KEY = "threads.dockMove";
 // shared("threads.chatKeep"): terminal -> the Chat's place as it closed for a move (keepState),
 // which the Chat opened in its stead takes when it is at most KEEP_FRESH_MS old.
@@ -202,7 +203,10 @@ export class DockMethods {
     this.moveSt = out.st;
     for (const [what, a, b] of out.cmds) {
       if (what === "close") run("pane.close", { pane: a });
-      else if (what === "chat") run("pane.split", { pane: a, direction: "right", mod: MOD, props: this.dockProps({ stead: true }) });
+      else if (what === "chat") {
+        this.dockPut({ ...plan, asked: true });
+        run("pane.split", { pane: a, direction: "right", mod: MOD, props: this.dockProps({ stead: true }) });
+      }
       else if (what === "resize") run("layout.resize", { id: a, ...b });
       else if (what === "pinned") this.askChat({ what: "pinned" });
       else if (what === "size") this.dockHeight(cx);
