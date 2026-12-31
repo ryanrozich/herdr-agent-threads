@@ -12,6 +12,7 @@ import { addrOf, agentFile, listOk, readOk } from "./agentaddr.js";
 import { agentCount, agentGroups, agentPanel, agentStands } from "./agentlist.js";
 import { harnessOfFile } from "./harness.js";
 import { TOP_BAND } from "./shared.js";
+import { letSession } from "./budget.js";
 import { keepsSteps } from "./core/steps.js";
 
 // shared(AGENTS_KEY)[terminal]: { at, own } while the list has the Inspector's place, for the Chat and
@@ -39,16 +40,51 @@ export function agentsDue(a, { now, shown, version }) {
   return now - a.at >= Math.max(soon ? AGENTS_AGAIN_MS : AGENTS_IDLE_MS, SHARE * (a.took ?? 0));
 }
 
+// What the pane holds of its session, for the way back from an agent.
+const KEPT = ["pinned", "pinnedOn", "pinnedVia", "sessions", "res", "lost", "sel", "open", "full", "follow", "tsel", "tfollow", "outline", "outlineBack"];
+// The mod's names for what an agent's chat has no use for: pins are the session's, and so is the
+// Inspector.
+const NOT_IN_AGENT = /^(pin|undoUnpin|unpinSel|pinned|trajectory|go:.*)$/;
+// What still acts while the list is shown; the rest would move the Inspector behind it.
+const IN_LIST = new Set(["trajectory", "focus", "terminal", "narrower", "wider"]);
+
+// Where an agent or the list changes what a method of the pane does, the method is wrapped here:
+// main.js has no room for it (test/lint-size.sh).
+export function agentHooks(P) {
+  const { frame, floatTop, status, action, ledgerAction } = P;
+  P.frame = function (cx, light) { return this.agentsFrame(cx) ?? frame.call(this, cx, light); };
+  P.floatTop = function (t, focused) { return this.agentIn ? this.agentTop(t) : floatTop.call(this, t, focused); };
+  // The status Herdr gives the pane's agent. For one agent of the session it is as the list has it:
+  // what Herdr says is of the session, which works on after an agent ended, and waits for a person
+  // while one goes on. A quote goes to the terminal, and asks after the terminal's (termStatus).
+  P.termStatus = status;
+  P.status = function () {
+    const o = this.agentIn;
+    return !o ? status.call(this) : o.stands === "working" ? "working" : null;
+  };
+  P.action = function (name, cx) {
+    if (!this.agentIn || !NOT_IN_AGENT.test(name)) return action.call(this, name, cx);
+    this.say("Pins and the Inspector are for the session itself", "info", cx);
+    return true;
+  };
+  P.ledgerAction = function (name, cx) {
+    if (this.agentIn || !this.agentsHere() || IN_LIST.has(name)) return ledgerAction.call(this, name, cx);
+    return name === "escape" && this.agentsOut(cx);
+  };
+}
+
 export class AgentViewMethods {
   // The session whose agents these are: the pane's, or while one agent is open, the one it is of.
   agentsOf() { return this.agentIn?.of ?? this.current(); }
-  agentsAsk(s) {
-    return Boolean(s?.file) && !this.pinnedPane && keepsSteps(harnessOfFile(s.file)) && addrOf(s.file).agent == null && listOk(this.agentsIo(s).caps);
-  }
+  agentsCan(s) { return Boolean(s?.file) && !this.pinnedPane && keepsSteps(harnessOfFile(s.file)) && addrOf(s.file).agent == null; }
+  agentsAsk(s) { return this.agentsCan(s) && listOk(this.agentsIo(s).caps); }
   // Whether an agent with no end on disk is at work: as long as the session's agent runs in its
   // terminal, as for the marks in the Chat (agentWorks). Not by its turn: a background agent goes
   // on after it. While one agent is open, res is that one's: then as it was when it was opened.
-  agentsWork() { return this.agentIn ? this.agentIn.works && Boolean(this.term()) : !this.res?.ended; }
+  agentsWork() {
+    const o = this.agentIn;
+    return o ? o.works && Boolean(this.term()) && this.pane()?.program?.key === o.program : !this.res?.ended;
+  }
   agentsWant() { return shared(AGENTS_KEY)?.[this.terminal] ?? null; }
   agentsSet(v) {
     const { [this.terminal]: _was, ...rest } = shared(AGENTS_KEY) ?? {};
@@ -57,13 +93,6 @@ export class AgentViewMethods {
   // Whether this pane shows the list, or one agent.
   agentsHere() { return Boolean((this.traj || this.agentIn) && this.agentsWant()); }
 
-  // The status Herdr gives the pane's agent. For one agent of the session it is as the list has it:
-  // what Herdr says is of the session, which works on after an agent ended, and waits for a person
-  // while one goes on. A quote goes to the terminal, and asks after the terminal's (termStatus).
-  status() {
-    const o = this.agentIn;
-    return !o ? this.termStatus() : o.stands === "working" ? "working" : null;
-  }
   // Whether a session named by its path is live (pinnedResult).
   agentLive() { return (this.agentIn?.stands ?? "working") === "working"; }
 
@@ -72,16 +101,19 @@ export class AgentViewMethods {
     const s = this.agentsOf();
     // On the way back from an agent the pane is still finding its session.
     if (!s) return;
-    if (!this.agentsAsk(s)) { this.agv = null; return; }
     const want = this.agentsWant();
     // The list was put away from the other pane.
     if (this.agentIn && !want) this.agentBack(cx);
     // Its pane was closed another way: the Inspector opens as itself the next time.
     if (want && !this.trajPane && !this.traj && !this.agentIn && !this.trajPaneOpen() && Date.now() - want.at > OPEN_MS) this.agentsSet(null);
+    // One with no agents of its own has no list. With no word from its server just now (it starts
+    // again, the machine is asked anew) what is known stays.
+    if (!this.agentsCan(s)) { this.agv = null; return; }
+    if (!this.agentsAsk(s)) return;
     const here = this.agentsHere();
     if (this.trajPane && !here) return;
     const key = `${s.on ?? ""}|${s.file}`;
-    if (this.agv?.key !== key) this.agv = { key, at: 0, more: {}, run: null };
+    if (this.agv?.key !== key) this.agv = { key, at: 0, more: {}, run: this.agentIn?.run ?? null };
     const a = this.agv;
     const version = this.current()?.version;
     if (!agentsDue(a, { now: Date.now(), shown: here, version })) return;
@@ -164,15 +196,16 @@ export class AgentViewMethods {
   }
 
   // The list in the Inspector's place, or null when it does not have it.
-  agentsFrame() {
+  agentsFrame(cx) {
     if (this.agentIn || !this.agentsHere()) return null;
+    this.react(cx);
     const t = theme();
     const a = this.agv;
     const run = a?.run ? a.all?.runs.find((r) => r.run === a.run) : null;
     const reply = a?.run ? (a.one?.run === a.run ? a.one.reply : null) : a?.all;
     const sum = this.agentsSum(reply, this.agentsWork() && (!a?.run || run?.state === "open"), a?.more);
     const note = reply ? null : a?.err ?? (a || this.agentsAsk(this.agentsOf()) ? null : "The agents are read by the session server, which does not answer");
-    const out = (cx) => (a?.run ? this.agentsRun(null, cx) : this.agentsClose(cx));
+    const out = (cx) => this.agentsOut(cx);
     return v_flex().id("threads-root").track_focus(this.h).on_key_down((e, cx) => { if (e?.key === "escape") { cx.stop_propagation?.(); out(cx); } })
       .on_size_change((size, cx) => {
         this.rootH = size.height / this.zoom();
@@ -181,16 +214,24 @@ export class AgentViewMethods {
         this.measuredWidth = size.width;
         if (!this.forcedWidth && Math.abs(w - (this.paneW ?? -9)) > 1) { this.paneW = w; this.shareWidth(); cx.notify(); }
       })
-      .size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
+      .size_full().min_h(0).relative().bg(t.background).text_color(t.foreground).text_size(13)
       .child(agentPanel(t, sum, {
-        title: run ? run.name ?? "Workflow" : "Agents", narrow: !this.trajPane, back: a?.run ? "Back to the list" : null, note,
+        title: run ? run.name ?? "Workflow" : "Agents", narrow: !this.trajPane, back: a?.run ? "Back to the list" : null, note, picked: a?.picked ?? null,
+        ...(a?.run ? { empty: "No agents in this run" } : {}),
         act: {
           open: (x, cx) => (x.run ? this.agentsRun(x.run, cx) : this.agentOpen(x.agent, cx)),
           more: (g, cx) => { a.more = { ...a.more, [g]: (a.more[g] ?? 0) + 1 }; cx.notify(); },
           back: out,
           close: (cx) => this.agentsClose(cx),
         },
-      }));
+      }))
+      .when(Boolean(this.toast), (el) => el.child(this.toastView(t)));
+  }
+  // From a run's agents to the list, and from the list to what it stands in place of.
+  agentsOut(cx) {
+    if (this.agv?.run) this.agentsRun(null, cx);
+    else this.agentsClose(cx);
+    return true;
   }
   // A run's own agents in place of the list, or (null) back.
   agentsRun(run, cx) {
@@ -205,7 +246,13 @@ export class AgentViewMethods {
     const run = this.agv?.run ?? null;
     const path = agentFile(s?.file, agent, run);
     if (!path || !readOk(this.agentsIo(s).caps)) { this.say("This session server cannot read an agent yet", "info", cx); return; }
-    this.agentIn = { agent, run, of: { file: s.file, on: s.on ?? null }, was: [this.pinned, this.pinnedOn, this.pinnedVia], name: "", stands: null, works: this.agentsWork() };
+    this.agentIn = { agent, run, of: { file: s.file, on: s.on ?? null }, name: "", stands: null, works: this.agentsWork(), program: this.pane()?.program?.key, was: Object.fromEntries(KEPT.map((k) => [k, this[k]])) };
+    // Held through the visit, with the reader's place in it: pick lets go of what is listed.
+    this.sessions = [];
+    this.open = new Set();
+    this.full = new Set();
+    // Back in the list, the row the reader came from is marked.
+    this.agv.picked = `a:${agent}`;
     this.traj = false;
     this.agentStood();
     this.pick({ path }, cx);
@@ -213,10 +260,16 @@ export class AgentViewMethods {
   agentBack(cx) {
     const o = this.agentIn;
     if (!o) return false;
+    if (this.filtering || this.query) this.clearSearch();
     this.agentIn = null;
     this.traj = this.trajPane || Boolean(this.agentsWant());
-    this.pick({ path: o.of.file }, cx);
-    [this.pinned, this.pinnedOn, this.pinnedVia] = o.was;
+    // pick lets go of the agent's session and begins a lookup; the one below takes its place, and
+    // finds the session as it was left, or one the terminal went on to since.
+    this.pick({ path: o.was.pinned }, cx);
+    for (const s of this.sessions) if (this.mem && !o.was.sessions.includes(s)) letSession(this.mem, s, false);
+    Object.assign(this, o.was);
+    this.resolveGen++;
+    this.resolve(cx);
     return true;
   }
   // What floats over the top of an agent's session in place of the pane's own (floatTop): the way

@@ -138,8 +138,8 @@ import { TrajViewMethods } from "./trajview.js";
 import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { TabViewMethods } from "./tabview.js";
-import { AgentViewMethods } from "./agentsview.js";
-import { addrOf } from "./agentaddr.js";
+import { AgentViewMethods, agentHooks } from "./agentsview.js";
+import { addrOf, sideArgs } from "./agentaddr.js";
 import { RailMethods } from "./rail.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
@@ -1555,7 +1555,7 @@ function readArgs(file, offset, chunk) {
   const h = harnessOfFile(file);
   if (h === "opencode") return [SCRIPT("core/opencode.sh"), "read", dbOfFile(file), idOfFile(file), String(offset), String(chunk)];
   if (h === "codex" || h === "pi" || h === "cursor" || h === "antigravity") return [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), h];
-  return [SCRIPT("core/extract.sh"), file, String(offset), String(chunk)];
+  return [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), ...sideArgs(file)];
 }
 // The output ceiling of a read on another machine (extract.sh's sixth argument, opencode.sh
 // read's fifth): Herdr brings back about 6 MiB from there, and past that the call fails whole.
@@ -1587,7 +1587,7 @@ const TURN_RESTARTS = 4;
 function remoteReadArgs(file, offset, chunk) {
   const h = harnessOfFile(file);
   if (h === "opencode") return ["core/opencode.sh", "read", dbOfFile(file), idOfFile(file), String(offset), String(chunk), String(REMOTE_OUT)];
-  return ["core/extract.sh", file, String(offset), String(chunk), h, "", String(REMOTE_OUT)];
+  return ["core/extract.sh", file, String(offset), String(chunk), h, sideArgs(file)[1] ?? "", String(REMOTE_OUT)];
 }
 // Calls on another machine: at most this many ids a calls.sh job (each result is cut to 24,576
 // characters, its input too: 40 x 2 x 24,576 is about 2 MiB before JSON escaping).
@@ -3110,7 +3110,7 @@ export default class Threads extends View {
   // trajPaneOpen, either dock.
   trajBottomId() { const e = shared(TRAJ_MAP_KEY)?.[this.terminal]; return e?.dock === "bottom" ? e.pane : null; }
   trajRightOpen() { return this.trajBottomId() ? null : this.trajPaneOpen(); }
-  termStatus() { return this.pane()?.status ?? this.term()?.status ?? null; }
+  status() { return this.pane()?.status ?? this.term()?.status ?? null; }
 
   resolve(cx) {
     // A pane on another machine's terminal that is no longer in the window (it left, or the
@@ -3230,7 +3230,7 @@ export default class Threads extends View {
   pinnedResult() {
     if (this.terminal && !this.term()) return { kind: "gone" };
     const harness = harnessOfFile(this.pinned);
-    const r = { kind: "found", id: idOf(this.pinned), file: this.pinned, via: this.pinnedVia, harness, claude: harness === "claude", live: this.agentLive(), pid: null, guess: false, tried: [] };
+    const r = { kind: "found", id: idOf(this.pinned), file: this.pinned, via: this.pinnedVia, harness, claude: harness === "claude", live: this.agentLive(), over: this.agentIn, pid: null, guess: false, tried: [] };
     return this.pinnedOn ? { ...r, on: this.pinnedOn } : r;
   }
 
@@ -3276,7 +3276,7 @@ export default class Threads extends View {
       else this.res = r;
       return;
     }
-    const ended = r.live ? null : "exited";
+    const ended = r.live ? null : r.over ? "over" : "exited";
     switch (decide(r, cur && { id: cur.id, file: cur.file, guess: Boolean(this.res.guess) })) {
       case "same":
         this.res = { ...r, ...this.endState(ended) };
@@ -11230,8 +11230,6 @@ export default class Threads extends View {
   }
 
   frame(cx, light) {
-    const l = this.agentsFrame();
-    if (l) return l;
     if (this.gal) return this.galleryView();
     if (this.outv) return this.outputView();
     if (this.launcher) return this.opener?.lost ? div().size_full().p(16).text_size(13).child(`Click this pane to show its ${this.opener.want === "pinned" ? "Chat" : "Inspector"}, or close it.`) : div();
@@ -11876,7 +11874,6 @@ export default class Threads extends View {
   }
 
   floatTop(t, focusedPanel) {
-    if (this.agentIn) return this.agentTop(t);
     const show = Boolean(this.paneHover || focusedPanel || this.settingsOpen || this.filtering || this.query);
     const day = this.dayPillShown() ? this.stickyNow : null;
     return div().id("th-float").absolute().top(0).left(0).right(0).h(TOP_BAND)
@@ -17080,3 +17077,4 @@ export default class Threads extends View {
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
 for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+agentHooks(Threads.prototype);

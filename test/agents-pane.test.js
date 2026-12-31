@@ -2,16 +2,19 @@
 // in the Inspector's place, and one agent's session read there as a chat. With the real session
 // server of this checkout, over made-up files in the shape Claude Code 2.1.358 writes.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TEST_LIMIT_MS } from "./limits.js";
-import { frame, H, handlerAfterId, keyEv, localMachine, setup } from "./render-harness.js";
+import { sideArgs } from "../mods/agent-threads/agentaddr.js";
+import { frame, H, handlerAfterId, keyEv, localMachine, modDir, setup } from "./render-harness.js";
 import { cleanup, localPane, settled, sleep } from "./local-harness.js";
-import { agentsDue, AGENTS_AGAIN_MS, AGENTS_IDLE_MS } from "../mods/agent-threads/agentsview.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 setup();
+// After the harness has put its stand-ins for Herdr in place.
+const { agentsDue, AGENTS_AGAIN_MS, AGENTS_IDLE_MS } = await import("../mods/agent-threads/agentsview.js");
 afterEach(cleanup);
 
 const at = (s) => new Date(Date.now() - 60000 + s * 1000).toISOString();
@@ -57,7 +60,14 @@ async function open(file, prep = null) {
 const shows = (p, file) => until(p, () => settled(p.v) && p.v.current().file === file, file.split("/").pop());
 const has = (c, id) => c.some(([n, x]) => n === "id" && x === id);
 const words = (c) => c.filter(([n, x]) => n === "child" && typeof x === "string").map(([, x]) => x);
-const click = (p, id) => handlerAfterId(frame(p.v, p.cx), id, "on_click")({}, p.cx);
+// A click on the element with that id: its own handler, set before the next id.
+const click = (p, id) => {
+  const c = frame(p.v, p.cx);
+  const i = c.findIndex(([n, x]) => n === "id" && x === id);
+  const at = c.findIndex(([n], j) => j > i && (n === "id" || n === "on_click"));
+  if (i < 0 || c[at]?.[0] !== "on_click") throw new Error(`nothing to click: ${id}`);
+  c[at][1]({}, p.cx);
+};
 
 test("the Chat has the count of its agents, a click lists them in a narrow pane, an agent opens as a chat, and the arrows go back", async () => {
   const S = session();
@@ -66,7 +76,7 @@ test("the Chat has the count of its agents, a click lists them in a narrow pane,
   expect(words(frame(v, cx))).toContain("3 agents");
   click(p, "th-agents-count");
   let c = frame(v, cx);
-  expect([has(c, "th-agents-list"), has(c, "threads-list"), has(c, "th-traj-heading")]).toEqual([true, false, false]);
+  expect([has(c, "th-agents-list"), has(c, "threads-listbox"), has(c, "th-traj-heading")]).toEqual([true, false, false]);
   for (const w of ["Working · 1", "Find the tax rules", "Map the checkout", "Workflow"]) expect(words(c)).toContain(w);
   // The one at work.
   click(p, "th-agent-a:a2");
@@ -90,7 +100,7 @@ test("the Chat has the count of its agents, a click lists them in a narrow pane,
   expect(has(c, "th-agents-list")).toBe(true);
   handlerAfterId(c, "threads-root", "on_key_down")(keyEv("escape"), cx);
   c = frame(v, cx);
-  expect([has(c, "th-agents-list"), has(c, "threads-list"), v.agentsWant()]).toEqual([false, true, null]);
+  expect([has(c, "th-agents-list"), has(c, "threads-listbox"), v.agentsWant()]).toEqual([false, true, null]);
   expect(v.current().turns.map((t) => t.prompt)).toEqual(["Add up the cart"]);
 });
 
@@ -105,7 +115,13 @@ test("a run's agents have a list of their own, and one of them opens as a chat",
   click(p, "th-agent-a:a3");
   await until(p, () => v.current()?.loaded && v.current().file.endsWith("/workflows/wf_1/agent-a3.jsonl"), "the run's agent");
   expect(v.current().turns.map((t) => t.prompt)).toEqual(["Count"]);
-  expect(words(frame(v, cx))).toContain("Done");
+  await until(p, () => words(frame(v, cx)).includes("Done"), "its state");
+  // It ended, and Claude Code did not: nothing says so, and a quote still goes to the terminal.
+  expect([v.res.ended, words(frame(v, cx)).some((w) => w.startsWith("Session ended"))]).toEqual(["over", false]);
+  // A pin would be kept where nobody finds it.
+  v.sel = v.turnKeys(v.rows())[0];
+  v.key(keyEv("p"), cx);
+  expect([v.pinnedList().length, v.toast?.text]).toEqual([0, "Pins and the Inspector are for the session itself"]);
   click(p, "th-agent-back");
   await until(p, () => v.current()?.loaded && has(frame(v, cx), "th-agent-a:a3"), "the run's list again");
 });
@@ -121,12 +137,46 @@ test("in the Inspector's pane the list has the Inspector's place while it is ask
   expect([has(c, "th-agents-list"), has(c, "th-agents-close"), has(c, "th-traj-heading")]).toEqual([true, true, false]);
   click(p, "th-agent-a:a2");
   await shows(p, S.open);
-  expect(has(frame(v, cx), "threads-list")).toBe(true);
+  expect(has(frame(v, cx), "threads-listbox")).toBe(true);
   // Put away from the Chat while the agent is open: the Inspector is back, on the session.
   H.state.shared["threads.agentsByTerminal"] = {};
   await shows(p, S.file);
   c = frame(v, cx);
   expect([has(c, "th-agents-list"), has(c, "th-traj-heading"), v.traj]).toEqual([false, true, true]);
+});
+
+test("a visit to an agent leaves the reader's place and the sessions above it, and finds out what ended meanwhile", async () => {
+  const S = session();
+  const p = await open(S.file);
+  const { v, cx } = p;
+  const was = v.current();
+  v.sel = v.turnKeys(v.rows())[0];
+  const { sel } = v;
+  const older = { ...was, id: "older", turns: [...was.turns] };
+  v.sessions = [older, was];
+  click(p, "th-agents-count");
+  click(p, "th-agent-a:a2");
+  await shows(p, S.open);
+  v.query = "tax";
+  v.filtering = true;
+  click(p, "th-agent-back");
+  expect([v.sessions, v.sel, v.query, v.filtering]).toEqual([[older, was], sel, "", false]);
+  expect(v.sessions[1]).toBe(was);
+  // Its terminal closes during the next visit: the session stays on screen, and the list says stopped.
+  click(p, "th-agent-a:a2");
+  await shows(p, S.open);
+  H.state.terminals = [];
+  await until(p, () => words(frame(v, cx)).includes("Stopped"), "the open agent's state");
+  click(p, "th-agent-back");
+  await until(p, () => v.res.ended === "closed", "the terminal's end");
+  expect([v.current() === was, words(frame(v, cx)).includes("Working · 1")]).toEqual([true, false]);
+});
+
+test("the pane's own reader reads an agent's lines, which are all marked as a side chain", () => {
+  const S = session();
+  const run = (...more) => execFileSync("sh", [join(modDir, "core/extract.sh"), S.open, "0", "1000000", ...more], { encoding: "utf8" });
+  expect([run().includes("Find the rules"), run(...sideArgs(S.open)).includes("Find the rules")]).toEqual([false, true]);
+  expect(sideArgs(S.file)).toEqual([]);
 });
 
 test("a session's agents are asked for soon while the list is open, one writes or the session changed, and seldom else", () => {

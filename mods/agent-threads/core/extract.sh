@@ -1,11 +1,12 @@
 #!/bin/sh
 # agent-threads: read one chunk of a Claude Code, Codex, Pi, Cursor or Antigravity transcript from a
 # byte offset.
-# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain] [limit]
+# Usage: extract.sh <file> <offset> <max-bytes> [claude|codex|pi|cursor|antigravity] [reasoning|sidechain|agent] [limit]
 #        extract.sh <file> 0 0 <agent> seek <time>   (see "seek" below)
 #        extract.sh <file> 0 0 claude forkstart <caller's file>   (see "forkstart" below)
 # A fifth argument "sidechain" says the file is a Claude Code subagent's own transcript, whose
-# lines are all marked as a side chain and would be left out otherwise (THREADS_SIDECHAIN=1, as
+# lines are all marked as a side chain and would be left out otherwise ("agent" is the same with
+# the texts whole; THREADS_SIDECHAIN=1, as
 # the ATIF export sets it): the Inspector's Steps tab reads one so (core/steps.js). Such a file
 # is read only where it is: a link, or a file whose folder is not really its session's
 # subagents folder, is answered as missing. Every line of one names an agentId, which keeps a
@@ -41,6 +42,7 @@ side=0
 if [ "${5:-}" = sidechain ]; then side=1; THREADS_SIDECHAIN=1; THREADS_SHORT_ALL=1; export THREADS_SIDECHAIN THREADS_SHORT_ALL; fi
 # "forkstart" asks about a subagent's transcript too, which is found the same way.
 [ "${5:-}" = forkstart ] && side=1
+if [ "${5:-}" = agent ]; then side=1; THREADS_SIDECHAIN=1; export THREADS_SIDECHAIN; fi
 here=$(dirname "$0")
 # shellcheck disable=SC2034 # read by lines.sh, which also sets lines_note
 threads_core=$here

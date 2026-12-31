@@ -22,6 +22,10 @@ export function agentFile(file, agent, run = null) {
   return back.file === file && back.agent === agent && (back.run ?? null) === (run ?? null) ? path : null;
 }
 
+// What core/extract.sh is asked besides, where the pane reads the file itself: an agent's lines are
+// all marked as a side chain, and left out without it.
+export const sideArgs = (file) => (addrOf(file).agent ? ["claude", "agent"] : []);
+
 // The revision of agents a server needs to list a session's agents, and to read one of them. An
 // older server would answer for the session itself, so nothing about an agent is asked of it.
 export const LIST_REV = 1;
