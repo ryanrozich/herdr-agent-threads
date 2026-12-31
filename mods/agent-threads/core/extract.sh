@@ -93,11 +93,12 @@ if [ "${5:-}" = forkstart ]; then
   caller=${6:-}
   case $caller in /*) ;; *) caller=./$caller ;; esac
   if [ ! -f "$caller" ] || [ -L "$caller" ]; then echo '{"k":"fork","offset":0}'; exit 0; fi
+  [ -r "$caller" ] || { echo "the caller's transcript could not be read" >&2; exit 1; }
   at=$(LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller" | LC_ALL=C awk '
     NR == FNR { has[$0] = 1; next }
     { if (!match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
-    END { print n + 0 }' - "$file") || at=0
-  case $at in "" | *[!0-9]*) at=0 ;; esac
+    END { print n + 0 }' - "$file") || exit 1
+  case $at in "" | *[!0-9]*) exit 1 ;; esac
   echo "{\"k\":\"fork\",\"offset\":$at}"
   exit 0
 fi

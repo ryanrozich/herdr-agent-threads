@@ -95,7 +95,7 @@ The server reads a session the first time it is named and keeps it in memory. Th
 | `agent` | The agent's id, as `agents` gives it. `null` or left out: the session itself. |
 | `run` | For an agent of a workflow run: the run's name. |
 
-The reply is what the op answers for any session, with cursors and tokens that are that agent's own. The first prompt, and any other one another agent sent, has the sender `peer`, with the name of the agent that started it (`main` for the session itself). In a teammate's session a prompt that a person typed to it has the sender `you`. A transcript that is not there, or is a link, answers `read_failed`.
+The reply is what the op answers for any session, with cursors and tokens that are that agent's own. The first prompt, and any other one another agent sent, has the sender `peer`, with the name of the agent that started it (`main` for the session itself). In a teammate's session a prompt that a person typed to it has the sender `you`. What Claude Code puts around such a message for the model is left out, and an agent of a workflow run has the request to the run and its own task as one prompt. The header (`session`) names the agent in `agentRead`, which a session's own header does not have. A transcript that is not there, or is a link, answers `read_failed`.
 
 Whether the agent has ended is the `state` that `agents` gives, not its last turn's `done`: an agent of a workflow run mostly ends on a structured answer, with no closing text, and its last turn stays not done.
 

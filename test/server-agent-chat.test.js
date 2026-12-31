@@ -3,13 +3,14 @@
 // for one of a workflow run. Everything here is made up, in the shape Claude Code
 // 2.1.358 writes.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { reply } from "../mods/agent-threads/core/turns.js";
 import { agentEvent } from "../mods/agent-threads/server/agents.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
+import { nameOf } from "../mods/agent-threads/server/searchindex.js";
 import { AGENT_READS, capabilities, check, checkWs, fromWire } from "../mods/agent-threads/server/protocol.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
@@ -37,7 +38,7 @@ function session(main = [user(0, "Get the checkout ready", { isSidechain: false 
   const sent = async (op, more) => JSON.parse(await server.handle(JSON.stringify({ id: "a", v: 2, op, file: `${base}.jsonl`, harness: "claude", ...more })));
   return {
     base, main, path, sent,
-    agent(id, meta, lines, run) { put(path(id, run), lines); writeFileSync(path(id, run).replace(/jsonl$/, "meta.json"), JSON.stringify(meta)); },
+    agent(id, meta, lines, run) { put(path(id, run), lines); if (meta) writeFileSync(path(id, run).replace(/jsonl$/, "meta.json"), JSON.stringify(meta)); },
     ask: async (op, more) => { const r = await sent(op, more); expect(r.error).toBeUndefined(); return r.ok; },
   };
 }
@@ -82,10 +83,75 @@ test("a fork's session starts at its own prompt, with its caller's records copie
   for (const agent of ["af1", "af2"]) expect(list(await S.ask("turns", { agent }))).toEqual([["peer", "main", "Check the tax", "It is right.", true]]);
 });
 
+test("a fork's thinking is its own, not its caller's", async () => {
+  const thinks = (s, t) => line(s, "assistant", [{ type: "thinking", thinking: t, signature: "x" }]);
+  const S = session([user(0, "Get the checkout ready"), thinks(1, "The caller weighs it."), says(2, "I started one.")].map((l) => ({ ...l, isSidechain: false })));
+  S.agent("af1", sub("Copied", { isFork: true }), [...S.main.map((l) => ({ ...l, isSidechain: true })), call(5, "toolu_f", "Agent", { prompt: "Check the tax" }), result(6, "toolu_f", "Fork started", [{ type: "text", text: "Check the tax" }]), thinks(7, "The fork adds it up."), says(8, "It is right.")]);
+  const said = JSON.stringify(await S.ask("thinking", { agent: "af1", n: 1 }));
+  expect([said.includes("The fork adds it up."), said.includes("The caller weighs it.")]).toEqual([true, false]);
+});
+
 test("a subagent a skill started has its first record as its prompt", async () => {
   const S = session();
   S.agent("as1", sub("review"), [user(1, "You review changes.", { isMeta: true }), says(2, "Nothing to say.")]);
   expect(list(await S.ask("turns", { agent: "as1" }))).toEqual([["peer", "main", "You review changes.", "Nothing to say.", true]]);
+});
+
+test("a fork whose file is written again, or whose caller cannot be read, never shows its caller's chat", async () => {
+  const S = session();
+  const copied = S.main.map((l) => ({ ...l, isSidechain: true }));
+  const own = (s, text) => [call(s, "toolu_f", "Agent", { prompt: text }), result(s + 1, "toolu_f", "Fork started", [{ type: "text", text }]), says(s + 3, "Yes.")];
+  const meta = sub("Copied", { isFork: true });
+  S.agent("af1", meta, [...copied, ...own(5, "Check the tax")]);
+  const prompts = async (agent) => (await S.ask("turns", { agent })).turns.map((t) => t.prompt);
+  expect(await prompts("af1")).toEqual(["Check the tax"]);
+  S.agent("af1", meta, [...copied, ...own(50, "Check it again")].slice(0, -1));
+  expect(await prompts("af1")).toEqual(["Check it again"]);
+  if (process.getuid?.() === 0) return;
+  S.agent("af2", meta, [...copied, ...own(5, "Check the tax")]);
+  chmodSync(`${S.base}.jsonl`, 0);
+  expect((await S.sent("turns", { agent: "af2" })).error?.code).toBe("read_failed");
+  chmodSync(`${S.base}.jsonl`, 0o600);
+  expect(await prompts("af2")).toEqual(["Check the tax"]);
+});
+
+test("an agent whose other file comes after its transcript is read by it from then on", async () => {
+  const S = session();
+  S.agent("ar-1", null, [user(1, "Which one?", typed), says(2, "The second.")]);
+  const at = (await S.ask("turns", { agent: "ar-1" })).cursor;
+  expect(list(await S.ask("turns", { agent: "ar-1" }))[0][0]).toBe("peer");
+  writeFileSync(S.path("ar-1").replace(/jsonl$/, "meta.json"), JSON.stringify({ name: "reviewer", taskKind: "in_process_teammate" }));
+  const r = await S.ask("turns", { agent: "ar-1", since: at });
+  expect([r.replaced, list(r).map((t) => t[0])]).toEqual([true, ["you"]]);
+});
+
+for (const [how, env] of [["in Node", {}], ["with the script", { THREADS_SCRIPT_READ: "1" }]]) {
+  test(`what its caller sends a subagent at work is a prompt of its own, read ${how}`, async () => {
+    const S = session();
+    const other = createServer({ env: { ...process.env, ...env } });
+    S.agent("a1", sub("Map"), [user(1, "Map it"), says(2, "Three files."),
+      user(3, "The coordinator sent a message while you were working:\nAlso the tests.", { isMeta: true, parentUuid: "x", origin: { kind: "coordinator" } }), says(4, "Two more.")]);
+    const r = JSON.parse(await other.handle(JSON.stringify({ id: 1, v: 2, op: "turns", file: `${S.base}.jsonl`, harness: "claude", agent: "a1" }))).ok;
+    other.close();
+    expect(list(r)).toEqual([["peer", "main", "Map it", "Three files.", true], ["peer", "main", "Also the tests.", "Two more.", true]]);
+  });
+}
+
+test("a run's agent has one opening prompt: the person's request and its own task", async () => {
+  const S = session();
+  const asked = "[Workflow harness — user request] The harness relays it below:\n  Review the change";
+  const task = "[Workflow harness — computed task] It was made by a script:\n  Look for races";
+  S.agent("w1", {}, [user(1, asked), user(1, task, { brief: true }), line(2, "assistant", [{ type: "thinking", thinking: "Where are locks?", signature: "x" }]), says(4, "None.")], "wf_1");
+  const w = { agent: "w1", run: "wf_1" };
+  const r = await S.ask("turns", w);
+  const prompt = "[Workflow harness — user request]\n  Review the change\n\n[Workflow harness — computed task]\n  Look for races";
+  expect(list(r)).toEqual([["peer", "main", prompt, "None.", true]]);
+  const [t] = r.turns;
+  for (const by of [{ n: 1 }, { ts: t.ts, prompt_head: prompt }]) expect(JSON.stringify(await S.ask("thinking", { ...w, ...by }))).toContain("Where are locks?");
+  // With the request alone, and with something in between, nothing is lost.
+  const ev = agentEvent({ team: false, from: "main" });
+  const p = { k: "p", o: "human", ts: 1, t: asked };
+  expect([ev(p), ev({ k: "t", t: "x" })]).toEqual([null, [{ ...p, o: "peer", n: "main", t: "[Workflow harness — user request]\n  Review the change" }, { k: "t", t: "x" }]]);
 });
 
 test("calls, detail and turn read the agent's transcript", async () => {
@@ -155,6 +221,9 @@ test("the file read as an agent's and the same file named as a session are two s
   S.agent("a1", sub("Read"), [user(1, "Read"), says(2, "Done.")]);
   const own = async () => JSON.parse(await server.handle(JSON.stringify({ id: 1, v: 1, op: "turns", file: S.path("a1"), harness: "claude" }))).ok.count;
   expect([await own(), (await S.ask("turns", { agent: "a1" })).count, await own()]).toEqual([0, 1, 0]);
+  // Each has a search index of its own, and the reply says whose session it is.
+  expect(nameOf({ harness: "claude", file: S.path("a1"), side: {} })).not.toBe(nameOf({ harness: "claude", file: S.path("a1") }));
+  expect([(await S.ask("open", { agent: "a1" })).session.agentRead, (await S.ask("open")).session.agentRead]).toEqual(["a1", undefined]);
 });
 
 test("an agent that is not there, or is a link, is not read", async () => {

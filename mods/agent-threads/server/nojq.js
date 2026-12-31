@@ -255,7 +255,9 @@ function userEvent(l, emit, env) {
   }
   if (get(l, "isCompactSummary") === true) return;
   if (get(l, "isMeta") === true && (env.THREADS_SKILL ?? "") !== "" && eq(get(l, "uuid"), env.THREADS_SKILL)) { emit({ k: "p", o: "human", ts: ts(), t: cap(textOf(c)) }); return; }
-  if (get(l, "isMeta") === true && alt(() => opt(() => get(l, "origin", "kind")), () => null) !== "peer") {
+  const sent = get(l, "isMeta") === true ? alt(() => opt(() => get(l, "origin", "kind")), () => null) : null;
+  if (sent === "coordinator" && (env.THREADS_SIDECHAIN ?? "") === "1") { emit({ k: "p", o: "peer", ts: ts(), t: cap(textOf(c)) }); return; }
+  if (get(l, "isMeta") === true && sent !== "peer") {
     if (typeof get(l, "parentUuid") === "string") emit({ k: "b", pu: l.parentUuid, ...(get(l, "turnOrigin") === "scheduled" ? { o: "scheduled" } : {}) });
     if (get(l, "turnOrigin") === "scheduled") emit({ k: "w", o: "scheduled", ts: ts() });
     return;

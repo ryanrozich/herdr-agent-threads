@@ -18,7 +18,7 @@
 // s.partial is true while s holds part of a chunk whose offset is not moved yet. A caller that
 // stops there, or gets a throw with it set, must start the session over before it is read again,
 // or that part is applied twice.
-import { apply, newChunk, nextChunk, noteSkip, parseLine, readCap, replaced, rewindTail } from "./turns.js";
+import { applyAs, newChunk, nextChunk, noteSkip, parseLine, readCap, replaced, rewindTail } from "./turns.js";
 
 // A read's first call takes CHUNK, so its first turns come at once, and each later one twice
 // the last, up to READ_CHUNK. main.js has the same two (test/server-protocol.test.js compares).
@@ -52,7 +52,7 @@ function sumOf(text) {
 // restart(s): starts s over from the top (a replaced file), and gives the session to go on with
 // when that is another one. seen: s was read in full before, so a prompt or an end of turn that
 // turns up now happened now (s.clock, Cursor). now: that time, in ms. event(e): the event to
-// apply in place of e, or null for none.
+// apply in place of e, several in a list, or null for none (turns.js applyAs).
 export function* readSession(s, { restart, seen = false, now = Date.now, event = null }) {
   let chunk = CHUNK;
   let cap = READ_CHUNK;
@@ -104,8 +104,7 @@ export function* readSession(s, { restart, seen = false, now = Date.now, event =
       for (const e of c.events) if (e.k === "p" || e.k === "d" || e.k === "i") e.at = at;
     }
     for (let i = 0; i < c.events.length; i++) {
-      const e = event ? event(c.events[i]) : c.events[i];
-      if (e) apply(s, e);
+      applyAs(s, c.events[i], event);
       if (isStep(i)) yield { k: "step" };
     }
     s.offset += c.used;
