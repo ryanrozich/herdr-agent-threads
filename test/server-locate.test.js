@@ -445,6 +445,13 @@ test("a Pi started with --session is on the session it made since (/new), as lon
   };
   const one = after(1);
   expect(await one.both()).toMatchObject({ kind: "found", id: ID(3), file: one.files[2], via: "folder", guess: false, unsure: false, choices: [] });
+  // A Pi that was killed left a call without its result in it; the same once this Pi has written there.
+  const left = after(1);
+  const waits = (time) => { writeFileSync(left.files[0], '{"type":"message","message":{"role":"assistant","content":[],"stopReason":"toolUse","durationMs":20}}\n'); utimesSync(left.files[0], new Date(time), new Date(time)); };
+  waits(at(1));
+  expect(await left.both()).toMatchObject({ id: ID(3), via: "folder", guess: false });
+  waits(at(1) + 45000);
+  expect(await left.both()).toMatchObject({ id: ID(1), via: "argv" });
   // Back on the one it was started with, which it writes again.
   utimesSync(one.files[0], new Date(at(9)), new Date(at(9)));
   expect(await one.both()).toMatchObject({ kind: "found", id: ID(1), file: one.files[0], via: "argv", guess: false });

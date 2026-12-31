@@ -670,7 +670,9 @@ async function findPi(io, f) {
     const on = cur ?? { path, updated: written };
     const last = since.filter((x) => x.path !== on.path && x.updated > on.updated && (cur || written <= x.created + 2000))
       .reduce((x, y) => (x && x.updated >= y.updated ? x : y), null);
-    const goes = last && (await locate(io, "pi-peers", String(pid), cwd ?? "", "sure")) === "0" && (await locate(io, "pi-calls", on.path)) === "no"
+    // A call left there by a Pi that was killed is no reason: this one has not written that file yet.
+    const its = on.updated >= Date.now() - age - 2000;
+    const goes = last && (await locate(io, "pi-peers", String(pid), cwd ?? "", "sure")) === "0" && (!its || (await locate(io, "pi-calls", on.path)) === "no")
       && (await listMtimes(io, [on.path])).get(on.path) === on.updated;
     const next = goes ? last : cur;
     if (!next) return null;
