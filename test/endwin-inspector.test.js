@@ -629,6 +629,37 @@ test("a transcript replaced by another one: while the pane reads that one from i
   expect(strip(v, cx)).toBe("shown");
 }, 60000);
 
+for (const fails of [false, true]) test(`a transcript that grew by more than one read: while the pane reads on, no figure of the part read shows${fails ? ", nor once that read failed" : ", and the whole session's come at the end"}`, async () => {
+  const reply = (k) => `reply ${k} ${"x".repeat(60000)}`;
+  const f = session(100, { reply });
+  const { v, cx } = await pane(f);
+  v.traj = true;
+  wide(v);
+  expect(await waitFor(() => { draw(v, cx); return !v.ledgerJob; })).toBe(true);
+  expect(foot(v, cx)[0]).toBe("100 turns · 200 steps");
+  copyFileSync(session(400, { reply }), f);
+  const s = v.current();
+  const part = new Set();
+  let reads = 0;
+  H.extractHook = async () => {
+    if (s.turns.length > 100 && s.turns.length < 400) part.add(JSON.stringify([foot(v, cx), strip(v, cx)]));
+    if (fails && reads++ > 1) throw new Error("made up");
+    return null;
+  };
+  try {
+    v.read(cx);
+    expect(await waitFor(() => { draw(v, cx); return !v.reading && !v.ledgerJob; }, 30000)).toBe(true);
+  } finally { H.extractHook = null; }
+  expect([...part]).toEqual([JSON.stringify([["Loading totals…"], "waits"])]);
+  if (fails) {
+    expect(s.turns.length).toBeLessThan(400);
+    expect(foot(v, cx)).toEqual([]);
+  } else {
+    expect(foot(v, cx)[0]).toBe("400 turns · 800 steps");
+    expect(strip(v, cx)).toBe("shown");
+  }
+}, 60000);
+
 test("a transcript replaced by another one that is deleted while the pane reads it: the turns read are never taken for the session's", async () => {
   const f = session(900, { reply: (k) => `reply ${k} ${"x".repeat(9000)}` });
   const { v, cx } = await pane(f);

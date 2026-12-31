@@ -16220,7 +16220,7 @@ export default class Threads extends View {
     // (ledgerfeed.js), and which of those rows are here; "" for a session whose rows are all
     // the pane's own.
     const fed = this.sessions.map((x) => (this.fedNow(x) ? `${droppedOf(x)}.${feedStamp(x)}` : "")).join(",");
-    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? (x.endTail || x.anew ? 2 : 1) : 0}`).join(",")}|${going ? 1 : 0}|${fed}`;
+    const key = `${this.sessions.map((x) => `${x.version}.${x.turns.length}.${x.agentVer ?? 0}.${x.loaded ? (x.endTail || x.anew || x.behind ? 2 : 1) : 0}`).join(",")}|${going ? 1 : 0}|${fed}`;
     const m = this.ledgerMemo;
     if (m?.key === key && m.sessions === this.sessions && !m.partial) return m;
     this.turnLedger ??= new WeakMap();
@@ -16540,7 +16540,7 @@ export default class Threads extends View {
     let turns = 0;
     for (const x of this.sessions) {
       const has = this.ledgerHas(x);
-      turns = !x.loaded || x.endTail || x.anew || turns == null ? null : turns + droppedOf(x) + x.turns.length;
+      turns = !x.loaded || x.endTail || x.anew || x.behind || turns == null ? null : turns + droppedOf(x) + x.turns.length;
       if (has === "all") continue;
       part = true;
       if (has === "some") loading = false;
@@ -16553,7 +16553,7 @@ export default class Threads extends View {
   // of by a pane that reads the file itself, and once its server failed to give it twice in a row or
   // the pane gave up on its pages.
   ledgerHas(x) {
-    const end = x.loaded && !x.endTail && !x.anew;
+    const end = x.loaded && !x.endTail && !x.anew && !x.behind;
     const fed = this.fedNow(x);
     if (end && (!droppedOf(x) || (fed && feedReady(x)))) return "all";
     if (x.error || x.missing) return "some";
