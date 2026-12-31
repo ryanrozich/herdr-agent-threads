@@ -10,11 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { problems } from "./atif-schema.js";
 import { fields, read, SID, T0 } from "./opencode-store.js";
+import { pane, setup, until } from "./render-harness.js";
 import { readSession } from "../mods/agent-threads/core/read.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { matches, newSession, reply, sessionStats } from "../mods/agent-threads/core/turns.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks } from "../mods/agent-threads/core/thinking.js";
 
+setup();
 setDefaultTimeout(TEST_LIMIT_MS);
 
 const core = join(import.meta.dir, "../mods/agent-threads/core");
@@ -464,4 +466,45 @@ test("a read at the end of a long session with all of these takes no more steps 
   };
   // A sqlite3 before 3.37 prints no count.
   expect(steps(1955)).toBeLessThanOrEqual(steps(0) * 1.2);
+});
+// Needs, beside the file's own imports:
+
+// A "!" command that a later prompt has settled, still running then: no read comes back to its turn, so
+// its end has to show in the read (live), or its result is never asked for again.
+const behind = () => {
+  const o = store();
+  o.prompt(0, "First"); o.reply(100, 1000, ["One."]); o.idle(1010);
+  const id = o.shell(2000, "sleep 60");
+  o.prompt(3000, "Second"); o.reply(3100, 3900, ["Two."]); o.idle(3910);
+  return { o, id, ends: () => o.set(id, 9000, { status: "exited", exit: 0, output: { output: "awake" } }) };
+};
+
+test("a shell command that ends behind a later prompt makes the server's read a new one, once", () => {
+  const { o, ends } = behind();
+  // The first read settles all three, and the second says what comes again: nothing.
+  const s = read(o, read(o));
+  const was = s.version;
+  expect([read(o, s).version, s.offset]).toEqual([was, 3]);
+  ends();
+  const now = read(o, s).version;
+  expect(now).toBeGreaterThan(was);
+  expect(read(o, s).version).toBe(now);
+});
+
+test("a shell command opened while it ran shows its output once it ends behind a later prompt", async () => {
+  const { o, id, ends } = behind();
+  const { v, cx } = await pane(o.file);
+  const s = v.current();
+  const entry = () => v.calls.get(v.callKey(s, id));
+  const out = async () => {
+    v.read(cx);
+    await until(() => !v.reading, "the read");
+    v.wantCalls(0, [id]);
+    v.flushCalls(cx);
+    await until(() => { cx.flush(0); return entry().st !== "wait"; }, "the call");
+    return entry().out ?? null;
+  };
+  expect([await out(), await out()]).toEqual([null, null]);
+  ends();
+  expect(await out()).toBe("awake");
 });

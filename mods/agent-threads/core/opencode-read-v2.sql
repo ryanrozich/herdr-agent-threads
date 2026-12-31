@@ -222,7 +222,11 @@ ev as (
   from settled s join win w on w.n = s.un
   union all
   -- How many prompts this read settles, and the session's title once OpenCode names it.
-  select -1, 0, -1, '', '', json_object('k','chunk','used', (select un from settled) + 1 - :off, 'rewind', json('true')), null, ''
+  select -1, 0, -1, '', '', json_object('k','chunk','used', (select un from settled) + 1 - :off, 'rewind', json('true'),
+    -- A command's end changes no line of its turn once a prompt came after it. Counted, it makes this
+    -- output another one, so that the pane is told of it (sameread.js, core/read.js).
+    'live', (select count(*) from (select data from session_message where session_id=:sid and type='shell' order by seq desc limit 40)
+      where json_extract(data,'$.status') = 'running')), null, ''
   union all
   select -1, 0, -1, '', '', json_object('k','title','t', title), null, ''
   from session_v2 where id=:sid and title is not null and title <> '' and title not like 'New session%')
