@@ -13,6 +13,7 @@
 // cursor-title. test/nojq.test.js runs each against jq on the same input.
 // Plain CommonJS for Node 18 or later, the version core/lines.sh asks for.
 const fs = require("node:fs");
+const codexLines = require("./codexlines.js");
 
 class JqError extends Error {}
 const NONE = Symbol("none");
@@ -475,7 +476,8 @@ function responseItem(l, p, emit, named) {
 function extractCodex(l, emit, named) {
   const p = alt(() => get(l, "payload"), () => ({}));
   const ty = get(l, "type");
-  if (ty === "_x") { if (typeof get(p, "call_id") === "string") emit({ k: "x", id: p.call_id, ts: get(l, "timestamp"), f: get(p, "f") === true }); }
+  if (ty === "_x") { if (typeof get(p, "call_id") === "string") emit({ k: "x", id: p.call_id, ts: get(l, "timestamp"), f: get(p, "f") === true, ...(get(p, "s") === true ? { s: 1 } : {}) }); }
+  else if (ty === "_y") emit({ k: "y", f: get(p, "f") === true });
   else if (ty === "event_msg") eventMsg(l, p, emit);
   else if (ty === "response_item") responseItem(l, p, emit, named);
   else if (ty === "turn_context") emit({ k: "ctx", m: alt(() => get(p, "model"), () => null), e: alt(() => get(p, "effort"), () => null) });
@@ -765,7 +767,11 @@ function codexArgs(p) {
   return { args: { input: tostr(alt(() => get(p, "input"), () => "")) } };
 }
 const CODEX_ERR = /^(Script failed|aborted)|tool failed|^Process exited with code [1-9]|^Exit code: [1-9]|^\{"chunk_id"[^\n]*"exit_code":[1-9]/u;
-function callsCodex(l, emit, named, env) {
+function callsCodex(line, emit, named, env) {
+  const own = get(line, "type") === "_o";
+  const ran = own ? get(line, "f") : null;
+  const l = own ? get(line, "l") : line;
+  if (!isObj(l)) return;
   if (get(l, "type") !== "response_item") return;
   const want = wantOf(named);
   const p = alt(() => get(l, "payload"), () => ({}));
@@ -781,7 +787,7 @@ function callsCodex(l, emit, named, env) {
     const raw = get(p, "output");
     const o = typeof raw === "string" ? parseOr(raw) : raw;
     const t = isObj(o) && has(o, "output") ? codexText(o.output) : codexText(o);
-    const err = (isObj(o) && (!eq(alt(() => opt(() => get(o, "metadata", "exit_code")), () => 0), 0) || get(o, "success") === false))
+    const err = ran !== null ? ran : (isObj(o) && (!eq(alt(() => opt(() => get(o, "metadata", "exit_code")), () => 0), 0) || get(o, "success") === false))
       || split(t, "\n").slice(0, 8).some((s) => CODEX_ERR.test(s));
     emit({ id, k: "out", ts, err, out: outcap(t, env), lines: lineCount(t), ...outmore(t, env) });
   }
@@ -1117,15 +1123,9 @@ const X_ID = /"tool_use_id":"([0-9A-Za-z_.:|-]{1,200})"/g;
 const X_TS = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
 const X_TEXT = /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\[^\n]){0,600})/;
 const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})$/;
-const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
 const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
 const PI_RESULT = /^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/;
 const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*$)/;
-const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
-const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
-const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
-const CODEX_FAIL = /\\"exit_code\\":-?[1-9]|"exit_code":-?[1-9]|\\"success\\":false|(?:^|\\n|")(?:Script failed|aborted|Process exited with code [1-9]|Exit code: [1-9])|tool failed/;
-const CODEX_DROP = /"type":"(?:session_meta|world_state|token_usage_record|Reasoning|CommandExecution|FileChange|McpToolCall|DynamicToolCall|Extension|SubAgentActivity|CollabAgentToolCall|ImageView|WebSearch|FunctionCallOutput|ContextCompaction)"/;
 const BYTES = {
   // extract.sh, Claude Code: a result line becomes a short "_x" line (its time, its calls'
   // ids, is_error, and for one call the first 600 characters of its text as written).
@@ -1171,27 +1171,9 @@ const BYTES = {
     }
     return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":["${id[1]}"],"err":${end[1]}${end[2] ? `,"ms":${end[2]}` : ""}${o}}\n`;
   },
-  // extract.sh, Codex: a call's output line becomes a short "_x" line, and the lines the
-  // reader has no use for are dropped. The first argument keeps reasoning lines when it is
-  // neither empty nor 0, as perl reads it.
-  "pre-codex": (args, env) => {
-    const keep = args[0] !== undefined && args[0] !== "" && args[0] !== "0";
-    const from = /^\d+$/.test(env.THREADS_FROM_ORDINAL ?? "") ? Number(env.THREADS_FROM_ORDINAL) : null;
-    return (l) => {
-      if (from !== null) {
-        const m = CODEX_ORD.exec(l);
-        if (!m || Number(m[1]) < from) return "";
-      }
-      if (CODEX_OUT.test(l)) {
-        const id = CODEX_ID.exec(l);
-        if (!id) return "";
-        const ts = CODEX_TS.exec(l);
-        const f = CODEX_FAIL.test(l.slice(0, 4096) + l.slice(-1024));
-        return `{"type":"_x","timestamp":${ts ? `"${ts[1]}"` : "null"},"payload":{"call_id":"${id[1]}","f":${f}}}\n`;
-      }
-      return CODEX_DROP.test(l) || (!keep && l.includes('"type":"reasoning"')) ? "" : l;
-    };
-  },
+  // extract.sh and calls.sh, Codex (core/codex-lines.pl).
+  "pre-codex": codexLines.pre,
+  "pick-codex": codexLines.pick,
   // calls.sh: the lines that name one of the ids in IDS, and are no longer than
   // THREADS_LINE_MAX bytes when that is set.
   "pick-ids": (_args, env) => {
