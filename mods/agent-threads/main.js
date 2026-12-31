@@ -120,7 +120,7 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
 import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, endLeft, leaveLink } from "./localsrv.js";
-import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
+import { HARNESS, NO_WHOLE, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, isShown, agentReplied, countLabel,
@@ -245,8 +245,6 @@ const CALLS_READ = new Set(["claude", "codex", "pi", "opencode", "antigravity"])
 const DETAIL_SETTLE_MS = 150;
 const DETAIL_WAIT_MS = 10000;
 const DETAIL_LOST_MS = 120000;
-// calls.sh --detail prints no whole input for these: their Input tab shows the summary.
-const NO_WHOLE = new Set(["opencode"]);
 // Whether all is known of a call's whole input (its cache entry c): read, or not there. A tail
 // read that found none settles nothing, as the input can be before the file's last part: one read
 // of the whole file is due (miss "due"), and once it is made there is no second one (false).

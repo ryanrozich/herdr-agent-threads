@@ -39,8 +39,9 @@ export function messageOf(steps, r) {
 // What the tab says of call r, as data: { rows, parts }. rows: { label, value, key, bad }, key a
 // list row a press goes to. parts: { tab, count, text, left, cut, say, rows, bad }, tab the tab its
 // heading opens. c: the call as the pane has it (main.js calls); timing: its Timing sheet. A failed
-// call's output comes before its input.
-export function summaryOf({ r, c, steps, timing, tabs, cols, schema = null, open = false, held = false }) {
+// call's output comes before its input. wholeDue: the whole input is still to be read, and only its
+// 400-character summary is here.
+export function summaryOf({ r, c, steps, timing, tabs, cols, schema = null, wholeDue = false, open = false, held = false }) {
   const v = c?.view ?? null;
   const read = callRead(c);
   const rows = [];
@@ -59,11 +60,12 @@ export function summaryOf({ r, c, steps, timing, tabs, cols, schema = null, open
     // Until the read lands the row's own text, the start of the input, stands for it.
     const text = say ? (tab === "input" && r.text ? String(r.text) : null) : has;
     const p = text ? peek(text, cols, n, say ? 0 : total) : { text: null, left: 0, cut: false };
-    if (!say && tab === "input" && v?.summary) say = "The summary only";
+    if (!say && tab === "input" && v?.summary) say = wholeDue ? "Reading…" : "The summary only";
     return { tab, count: say && !has ? 0 : total ?? 0, ...p, say, bad: tab === "result" && failed };
   };
-  // Of an input past what the first read brings only the start's lines are counted.
-  const input = part("input", String(c?.whole ?? c?.input ?? ""), v?.inputOf != null ? null : v?.input?.total ?? 0, SUM_INPUT);
+  // Of an input past what the first read brings, and of a summary cut at its 400 characters, only the
+  // start's lines are counted.
+  const input = part("input", String(c?.whole ?? c?.input ?? ""), v?.inputOf != null || (v?.summary && String(c.input).length >= 400) ? null : v?.input?.total ?? 0, SUM_INPUT);
   const output = part("result", String(c?.out ?? ""), v?.result?.total ?? 0, SUM_OUTPUT);
   const parts = failed ? [output, input] : [input, output];
   if (tabs.includes("steps")) parts.push({ tab: "steps", say: callState({ sub: r.sub }) ?? "Open the tab to read what the subagent did" });

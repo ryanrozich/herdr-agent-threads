@@ -152,6 +152,15 @@ test("an input of which only the start is held claims no count of lines, and an 
   expect([input.left, input.count, input.cut, input.say]).toEqual([null, 0, true, null]);
   expect(said({ whole: null, input: "bun test --all" }).input).toMatchObject({ text: "bun test --all", say: "The summary only" });
   expect(said().input.say).toBe(null);
+  // A summary cut at its 400 characters does not know how many lines the input has.
+  const cut = said({ whole: null, input: lines(60).slice(0, 400) }).input;
+  expect([cut.left, cut.count, cut.say]).toEqual([null, 0, "The summary only"]);
+});
+
+test("while the whole input is still being read Summary says that it is reading, not that a summary is all there is", async () => {
+  const input = async (over) => { const w = (await pane(0, { entry: read({ whole: null, ...over }) })).body(); return w.slice(w.indexOf("Input") + 1, w.indexOf("Output")); };
+  expect(await input({ miss: "due" })).toEqual(["bun test", "Reading…"]);
+  expect(await input({ miss: false })).toEqual(["bun test", "The summary only"]);
 });
 
 test("what is not there is said for what it is: reading, running, failed to read, interrupted, empty", () => {
@@ -247,6 +256,13 @@ test("Esc closes the menu first and then the detail, and a detail opened again h
   press(draw(), "th-traj-detail-close", cx);
   expect(v.detailOpen()).toBe(false);
   v.toggleDetail(v.tsel);
+  // A menu the wider detail has no need of is closed, so the next Esc closes the detail.
+  press(draw(), "th-traj-tab-more", cx);
+  expect(has(draw(), "th-traj-tab-menu")).toBe(true);
+  const { rowTabs: all } = v;
+  delete v.rowTabs;
+  expect(has(draw(), "th-traj-tab-menu")).toBe(false);
+  v.rowTabs = all;
   expect([v.detailOpen(), has(draw(), "th-traj-tab-menu")]).toEqual([true, false]);
   expect(v.ledgerAction("escape", cx)).toBe(true);
   expect(v.detailOpen()).toBe(false);

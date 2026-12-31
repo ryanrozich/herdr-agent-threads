@@ -154,6 +154,9 @@ export class TabViewMethods {
     if (fit.rest.length) { names = { ...labels, result: TAB_NAMES.result }; fit = tabFit(tabs.map((k) => names[k]), bodyW, on, more); }
     const open = fit.rest.length > 0 && this.dmore === r.key;
     const buttons = () => this.tabButtons(t, kind, fit.shown.map((i) => tabs[i]), tab, names, fit);
+    // A menu that is not drawn (the names fit now, or another row shows) is closed, so Esc closes
+    // what is on screen.
+    if (!open) this.dmore = null;
     const row = h_flex().id("th-traj-tabs").flex_none().h(32).px(10).gap(fit.gap).items_center().border_b(1).border_color(t.border)
       // In a font wider than reckoned the last name is cut, not the menu's button.
       .when(!fit.rest.length, (el) => el.children(buttons()))

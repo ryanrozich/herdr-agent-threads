@@ -4,6 +4,7 @@
 // call, and says so where that is still being read. tabview.js sheetBody puts it in its scroll area.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
+import { harnessOfFile, NO_WHOLE } from "./harness.js";
 import { ICON } from "./shared.js";
 import { TAB_NAMES } from "./detail.js";
 import { summaryOf } from "./summary.js";
@@ -20,6 +21,7 @@ export function summaryLines(pane, t, r, inner) {
   const { rows, parts } = summaryOf({
     r, c, tabs, steps: pane.headOf(r)?.steps, timing: pane.tabSheet(r, "timing"), schema: pane.schemaBrief?.(r) ?? null,
     cols: Math.max(12, Math.floor((inner - PAD) / CH)),
+    wholeDue: c?.miss === "due" || (c?.whole === undefined && !NO_WHOLE.has(harnessOfFile(pane.dwant?.file))),
     open: Boolean(r.open) || r.lk === "running" || r.lk === "noresult", held: pane.dheld === pane.dwant?.key,
   });
   const mono = pane.mono();
