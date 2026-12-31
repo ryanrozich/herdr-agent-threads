@@ -218,7 +218,8 @@ export const TAB_NAMES = Object.freeze({ turn: "Turn", message: "Message", input
 // Summary, first on a call, is the start of its other tabs on one page (summary.js).
 // has.steps: the call started a subagent whose own transcript the session names (core/steps.js
 // keepsSteps); then it has Steps, after Output.
-// has.schema: the session keeps the definition of the call's tool; then it has Schema, before Timing.
+// has.schema: the session keeps its tools' definitions (core/toolschema.sh); then a call has
+// Schema, before Timing.
 // has.thinking: the row's session is one whose agent has the tab (core/thinking.js
 // showsThinking); then a text the model wrote and a call have Thinking, read when it is picked.
 export function rowTabs(kind, has = {}) {
@@ -248,7 +249,7 @@ export function tabFit(labels, w, on = 0, more = 0) {
   return { ...k, shown, rest: all.filter((i) => !shown.includes(i)) };
 }
 // Whether a tab is one tabview.js draws whole (a sheet of figures from core/usage.js or
-// core/timing.js, or the step's thinking), not a text of the row's own.
+// core/timing.js, the step's thinking, or the tool's definition), not a text of the row's own.
 export const sheetTab = (tab) => tab === "usage" || tab === "timing" || tab === "thinking" || tab === "steps" || tab === "summary" || tab === "schema";
 // How many characters of a step's thinking the tab draws at first; Show more takes four times
 // as many.

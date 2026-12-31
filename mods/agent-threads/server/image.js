@@ -6,7 +6,10 @@
 // Claude Code, Codex and Pi; an OpenCode session's images are not served yet (its tile says so).
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { IMAGE_PAGE_MIN, IMAGE_PAGE_MAX } from "./protocol.js";
+
+const { piTyped } = createRequire(import.meta.url)("./nojq.js");
 
 // The most of one image a reply carries, in bytes before base64 (a multiple of 3, so the pages'
 // base64 texts join into one). A request's max is within protocol.js IMAGE_PAGE_MIN..MAX.
@@ -100,7 +103,8 @@ export async function readImages({ file, harness, u, env = process.env, live = n
     if (!l) return null;
     const c = l.message?.content;
     const text = typeof c === "string" ? c : list(c).filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n");
-    return [...[...text.matchAll(PI_CLIP)].map((m) => clip(m[0])),
+    // Numbered as the reader does: a skill's own text is not in the prompt, nor are its paths.
+    return [...[...piTyped(text).matchAll(PI_CLIP)].map((m) => clip(m[0])),
       ...list(c).filter((b) => b.type === "image").map((b) => block(b.mimeType ?? "", b.data))];
   }
   return null;

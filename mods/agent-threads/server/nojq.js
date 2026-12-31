@@ -9,7 +9,7 @@
 // input's output, goes to stderr and makes the exit code 5, as jq's does.
 // The programs: extract, extract-codex, extract-pi, extract-cursor, extract-agy (core/*.jq),
 // calls-claude, calls-codex, calls-pi, calls-agy (core/calls.sh), raw (jq -R .), an (the Codex
-// agent name line), and locate.sh's session-ids, codex-meta, claude-bg, pi-name, pi-first and
+// agent name line), toolschema-claude and toolschema-codex (core/toolschema.sh), and locate.sh's session-ids, codex-meta, claude-bg, pi-name, pi-first and
 // cursor-title. test/nojq.test.js runs each against jq on the same input.
 // Plain CommonJS for Node 18 or later, the version core/lines.sh asks for.
 const fs = require("node:fs");
@@ -172,7 +172,8 @@ function launch(l, c, emit) {
   if (isObj(r) && typeof get(r, "agentId") === "string" && typeof get(r, "status") === "string" && r.status !== "teammate_spawned") {
     const ids = each(c).filter((b) => isObj(b) && b.type === "tool_result").map((b) => get(b, "tool_use_id"));
     const id = alt(() => (ids.length ? ids[0] : null), () => null);
-    if (typeof id === "string") emit({ k: "r", id, a: slice(r.agentId, 0, 80), m: alt(() => get(r, "resolvedModel"), () => null), st: slice(r.status, 0, 40) });
+    if (typeof id === "string") emit({ k: "r", id, a: slice(r.agentId, 0, 80), m: alt(() => get(r, "resolvedModel"), () => null), st: slice(r.status, 0, 40),
+      ...(typeof r.totalDurationMs === "number" ? { ms: r.totalDurationMs } : {}), ...(typeof r.totalTokens === "number" ? { tok: r.totalTokens } : {}) });
   }
 }
 function brief(x) {
@@ -240,7 +241,8 @@ function numOrNull(s) { return alt(() => opt(() => tonumber(s)), () => null); }
 function notice(t, emit) {
   const a = tag(t, "task-id");
   const st = tag(t, "status");
-  if (a !== "" && st !== "") emit({ k: "n", a: slice(a, 0, 80), st: slice(st, 0, 40), ms: numOrNull(tag(t, "duration_ms")), tok: numOrNull(tag(t, "subagent_tokens")) });
+  const c = tag(t.split("<result>")[0], "tool-use-id");
+  if (a !== "" && st !== "") emit({ k: "n", a: slice(a, 0, 80), st: slice(st, 0, 40), ms: numOrNull(tag(t, "duration_ms")), tok: numOrNull(tag(t, "subagent_tokens")), c: c === "" ? null : c });
 }
 const CMD_START = re("^\\s*<command-(name|message|args)>");
 function userEvent(l, emit, env) {
@@ -255,7 +257,9 @@ function userEvent(l, emit, env) {
   }
   if (get(l, "isCompactSummary") === true) return;
   if (get(l, "isMeta") === true && (env.THREADS_SKILL ?? "") !== "" && eq(get(l, "uuid"), env.THREADS_SKILL)) { emit({ k: "p", o: "human", ts: ts(), t: cap(textOf(c)) }); return; }
-  if (get(l, "isMeta") === true && alt(() => opt(() => get(l, "origin", "kind")), () => null) !== "peer") {
+  const sent = get(l, "isMeta") === true ? alt(() => opt(() => get(l, "origin", "kind")), () => null) : null;
+  if (sent === "coordinator" && (env.THREADS_SIDECHAIN ?? "") === "1") { emit({ k: "p", o: "peer", ts: ts(), t: cap(textOf(c)) }); return; }
+  if (get(l, "isMeta") === true && sent !== "peer") {
     if (typeof get(l, "parentUuid") === "string") emit({ k: "b", pu: l.parentUuid, ...(get(l, "turnOrigin") === "scheduled" ? { o: "scheduled" } : {}) });
     if (get(l, "turnOrigin") === "scheduled") emit({ k: "w", o: "scheduled", ts: ts() });
     return;
@@ -341,7 +345,7 @@ function extract(l, emit, named, env) {
   if (ty === "_x") shortResults(l, emit);
   else if (ty === "user") userEvent(l, emit, env);
   else if (ty === "assistant") assistantEvent(l, emit, named);
-  else if (ty === "system" && get(l, "subtype") === "turn_duration") emit({ k: "d", ms: get(l, "durationMs"), ts: get(l, "timestamp") });
+  else if (ty === "system" && get(l, "subtype") === "turn_duration") emit({ k: "d", ms: get(l, "durationMs"), ts: get(l, "timestamp"), c: 1 });
   else if (ty === "system" && l.subtype === "stop_hook_summary") emit({ k: "s", ts: get(l, "timestamp") });
   else if (ty === "attachment") { const at = opt(() => get(l, "attachment", "type")); if (at !== NONE && at === "queued_command") queuedEvent(l, emit); }
   else if (ty === "system" && l.subtype === "compact_boundary") emit({ k: "c", ts: get(l, "timestamp") });
@@ -423,12 +427,24 @@ function eventMsg(l, p, emit) {
   const ts = get(l, "timestamp");
   const ty = get(p, "type");
   if (ty === "item_completed" && get(p, "item", "type") === "UserMessage") codexPrompt(l, p, emit);
+  else if (ty === "item_completed" && get(p, "item", "type") === "AgentMessage" && typeof get(p, "item", "delivery") === "string") {
+    const t = blocksText(get(p, "item", "content"));
+    if (len(t) > 0) emit({ k: "t", t: cap(t), ts, ...(get(p, "item", "phase") === "final_answer" ? { a: 1 } : {}) });
+  }
   else if (ty === "token_count" && isObj(get(p, "info")) && isObj(get(p, "info", "last_token_usage"))) {
     const w = get(p, "info", "model_context_window");
-    emit({ k: "m", id: `t${interp(alt(() => get(p, "info", "total_token_usage", "total_tokens"), () => ts))}`, ts, u: usage(p.info.last_token_usage),
+    const u = usage(p.info.last_token_usage);
+    const total = get(p, "info", "last_token_usage", "total_tokens");
+    const size = typeof total === "number" ? total : 0;
+    emit({ k: "m", id: `t${interp(alt(() => get(p, "info", "total_token_usage", "total_tokens"), () => ts))}`, ts, ...(size > 0 && !u.i && !u.o && !u.cr && !u.cc ? { c: size } : { u }),
       ...(typeof w === "number" && w > 0 ? { w } : {}) });
   } else if (ty === "task_started" && alt(() => opt(() => get(p, "turn_attribution", "turn_trigger")), () => null) === "goal") emit({ k: "w", o: "goal", ts });
-  else if (ty === "task_complete") emit({ k: "d", ms: alt(() => get(p, "duration_ms"), () => 0), ts });
+  else if (ty === "task_complete") {
+    const e = get(p, "error");
+    const t = isObj(e) ? get(e, "message") : e;
+    if (typeof t === "string" && len(t) > 0) emit({ k: "e", t: cap(t), d: 1 });
+    emit({ k: "d", ms: alt(() => get(p, "duration_ms"), () => 0), ts });
+  }
   else if (ty === "turn_aborted") emit({ k: "i", ts });
   else if (ty === "error") emit({ k: "e", t: cap(tostr(alt(() => get(p, "message"), () => ""))) });
   else if (ty === "thread_name_updated" && typeof get(p, "thread_name") === "string") emit({ k: "title", t: p.thread_name });
@@ -495,8 +511,21 @@ function clips(t) {
   }
   return { t: out, paths: ms.map((m) => m[0]) };
 }
+// extract-pi.jq as_typed: the skill command as it was typed.
+const PI_SKILL = /^<skill name="([^"\n]+)" location="[^"\n]+">\nReferences are relative to /;
+const PI_SKILL_END = "\n</skill>";
+function piTyped(t) {
+  const head = PI_SKILL.exec(t);
+  if (!head) return t;
+  for (let i = t.indexOf(PI_SKILL_END); i >= 0; i = t.indexOf(PI_SKILL_END, i + 1)) {
+    const at = i + PI_SKILL_END.length;
+    if (at === t.length) return `/skill:${head[1]}`;
+    if (t.startsWith("\n\n", at) && t.length > at + 2) return `/skill:${head[1]} ${t.slice(at + 2)}`;
+  }
+  return t;
+}
 function piPrompt(l, m, emit) {
-  const c = clips(piText(get(m, "content")));
+  const c = clips(piTyped(piText(get(m, "content"))));
   const blocks = piImages(get(m, "content"));
   const img = [...c.paths.map(piMime), ...blocks];
   if (len(c.t) === 0 && img.length === 0) return;
@@ -519,7 +548,7 @@ function piReply(l, m, emit, named) {
     else if (b.type === "thinking" && (named.reasoning ?? "") === "1") {
       const r = piThought(b);
       emit(len(r) > 0 ? { k: "h", t: cap(r), ts } : { k: "h", w: 1, ts });
-    } else if (b.type === "toolCall") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
+    } else if (b.type === "toolCall" && stop !== "error") emit({ k: "u", n: alt(() => get(b, "name"), () => "tool"), id: get(b, "id"), ts });
   }
   const u = alt(() => get(m, "usage"), () => null);
   if (isObj(u) && gt0(alt(() => get(u, "totalTokens"), () => 0))) {
@@ -529,13 +558,14 @@ function piReply(l, m, emit, named) {
       u: { i: n("input"), o: n("output"), cr: n("cacheRead"), cc: n("cacheWrite") } });
   }
   if (stop === "error") emit({ k: "e", t: cap(tostr(alt(() => get(m, "errorMessage"), () => "error"))) });
-  if (stop === "aborted") emit({ k: "i", ts });
-  else if (stop === "stop" || stop === "length" || stop === "error") emit({ k: "d", ts });
+  if (stop === "aborted") emit({ k: "i", ts, own: 1 });
+  else if (stop === "stop") emit({ k: "d", ts });
+  else if (stop === "error" || stop === "length") emit({ k: "d", ts, er: get(l, "id"), ...(stop === "length" ? { len: 1 } : {}) });
 }
-function piResult(id, ts, err, o, emit) {
+function piResult(id, ts, err, o, ms, emit) {
   if (typeof id !== "string") return;
   const f = firstLine(o);
-  emit({ k: "x", id, ts, f: typeof err === "boolean" ? err : null, ...(f !== null ? { o: f } : {}) });
+  emit({ k: "x", id, ts, f: typeof err === "boolean" ? err : null, ...(f !== null ? { o: f } : {}), ...(typeof ms === "number" ? { ms } : {}) });
 }
 function extractPi(l, emit, named) {
   const ty = get(l, "type");
@@ -547,12 +577,13 @@ function extractPi(l, emit, named) {
     else if (role === "toolResult") {
       const c = get(m, "content");
       const o = typeof c === "string" ? c : Array.isArray(c) && isObj(c[0]) && c[0].type === "text" ? get(c[0], "text") : null;
-      piResult(get(m, "toolCallId"), get(l, "timestamp"), get(m, "isError"), o, emit);
+      piResult(get(m, "toolCallId"), get(l, "timestamp"), get(m, "isError"), o, get(m, "durationMs"), emit);
     }
   } else if (ty === "_x") {
     const ids = get(l, "ids");
-    piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), emit);
-  } else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
+    piResult(Array.isArray(ids) ? ids[0] : undefined, get(l, "ts"), get(l, "err"), get(l, "o"), get(l, "ms"), emit);
+  } else if (ty === "context_edit" && typeof get(l, "targetId") === "string" && l.replacement === null) emit({ k: "again", id: l.targetId });
+  else if (ty === "compaction") emit({ k: "c", ts: get(l, "timestamp") });
   else if (ty === "session_info" && typeof get(l, "name") === "string" && len(l.name) > 0) emit({ k: "title", t: l.name });
   else if (ty === "model_change") emit({ k: "ctx", m: alt(() => get(l, "modelId"), () => null), e: null });
 }
@@ -827,6 +858,67 @@ function callsAgy(l, emit, named, env, state) {
   }
 }
 
+// ---- toolschema.sh ----
+// A line's parts: each definition it holds {n, ns, d, s, f}, and the call itself {call, n, ns}.
+const SCHEMA_MAX = 1000000;
+const arr = (x) => (Array.isArray(x) ? x.filter(isObj) : []);
+const named1 = (x) => isObj(x) && typeof x.name === "string";
+const nil = (x) => x ?? null;
+function claudeTool(x) {
+  if (!named1(x)) return [];
+  const w = isObj(x.schema) ? (truthy(x.schema.input_schema) ? x.schema.input_schema : typeof x.schema.name === "string" ? null : x.schema) : null;
+  const d = { n: x.name, ns: null, d: nil(x.description), s: w ?? nil(x.input_schema), f: null };
+  return d.d !== null || d.s !== null ? [d] : [];
+}
+function claudeSchemaParts(l, id) {
+  if (l.type === "attachment" && nil(l.agentId) === null && isObj(l.attachment)) {
+    const a = l.attachment;
+    if (a.type === "prompt_snapshot") return arr(a.tools).flatMap(claudeTool);
+    if (a.type === "deferred_tools_delta") return arr(a.surfacedDefinitions).flatMap((x) => claudeTool(x.definition));
+    return a.type === "deferred_tools_record" ? arr(a.entries).flatMap(claudeTool) : [];
+  }
+  if (l.type === "api-request-shape" && nil(l.agentId) === null) return isObj(l.shape) ? arr(l.shape.tools).flatMap(claudeTool) : [];
+  if (l.type !== "assistant" || !isObj(l.message)) return [];
+  return arr(l.message.content).filter((b) => b.type === "tool_use" && b.id === id && named1(b)).map((b) => ({ call: true, n: b.name, ns: null }));
+}
+const codexTools = (list, ns) => arr(list).filter(named1).flatMap((x) => (Array.isArray(x.tools) ? codexTools(x.tools, x.name)
+  : [{ n: x.name, ns, d: nil(x.description), s: nil(x.parameters), f: nil(x.format) }]));
+function codexSchemaParts(l, id) {
+  const p = l.type === "response_item" ? l.payload : null;
+  if (!isObj(p)) return [];
+  if (p.type === "additional_tools") return codexTools(p.tools, null);
+  return (p.type === "function_call" || p.type === "custom_tool_call") && p.call_id === id && named1(p) ? [{ call: true, n: p.name, ns: nil(p.namespace) }] : [];
+}
+// The answer as JSON. Half of a surrogate pair, which stringify writes as an escape, is U+FFFD.
+function schemaJson(stdin, parts) {
+  if (/(^|\n)"!"\n?$/.test(stdin.slice(-6))) throw new Error("the transcript could not be read");
+  return JSON.stringify(findSchema(stdin, parts)).replace(/(\\\\)|\\ud[89a-f][0-9a-f]{2}/g, (_m, two) => two ?? "\ufffd");
+}
+function schemaOut(p, after) {
+  const fits = (x) => x === null || len(JSON.stringify(x)) <= SCHEMA_MAX;
+  const t = truthy(p.d) ? tostr(p.d) : "";
+  return { k: "schema", name: p.n, ns: p.ns, d: slice(t, 0, 200000), dlen: len(t), s: fits(p.s) ? p.s : null, f: fits(p.f) ? p.f : null, after, ...(fits(p.s) && fits(p.f) ? {} : { big: true }) };
+}
+function findSchema(text, parts) {
+  const seen = new Map();
+  let call = null;
+  for (const raw of inputLines(text)) {
+    let l;
+    try { l = JSON.parse(JSON.parse(raw)); } catch { continue; }
+    if (!isObj(l)) continue;
+    for (const p of parts(l)) {
+      const key = `${p.ns ?? ""}\0${p.n}`;
+      if (p.call) {
+        call = p;
+        const hit = seen.get(key) ?? seen.get(`\0${p.n}`) ?? (p.ns === null ? seen.get(`*\0${p.n}`) : null);
+        if (hit) return schemaOut(hit, false);
+      } else if (!call) seen.set(key, p).set(`*\0${p.n}`, p);
+      else if (p.n === call.n && (call.ns === null || p.ns === null || p.ns === call.ns)) return schemaOut(p, true);
+    }
+  }
+  return { k: "none" };
+}
+
 // ---- the programs ----
 
 // Each reads lines.sh's output (one JSON string a line) and runs on every line that parses to
@@ -916,6 +1008,9 @@ const OTHER = {
   raw: ({ stdin }) => inputLines(stdin).map((l) => JSON.stringify(l)),
   // extract.sh's Codex agent name line: {k: "an", t: $t[0:80]}.
   an: ({ named }) => [JSON.stringify({ k: "an", t: slice(named.t ?? "", 0, 80) })],
+  // toolschema.sh: one line, the definition of the tool the call $id used.
+  "toolschema-claude": ({ named, stdin }) => [schemaJson(stdin, (l) => claudeSchemaParts(l, named.id))],
+  "toolschema-codex": ({ named, stdin }) => [schemaJson(stdin, (l) => codexSchemaParts(l, named.id))],
   // locate.sh held: each record's sessionId (paths on stdin), as jq -r '.sessionId // empty'.
   // Its paths come NUL-separated, so a folder name with a newline stays one path.
   "session-ids": ({ stdin }) => stdin.split("\0").filter((f) => f !== "").flatMap((f) => {
@@ -978,7 +1073,7 @@ const OTHER = {
     const r = opt(() => {
       const c = get(v, "message", "content");
       const t = typeof c === "string" ? c : join(each(c).filter((b) => get(b, "type") === "text").map((b) => get(b, "text")), " ");
-      return slice(t, 0, 100);
+      return slice(typeof t === "string" ? piTyped(t) : t, 0, 100);
     });
     return r === NONE ? [] : [tostr(r)];
   }),
@@ -1024,7 +1119,8 @@ const X_TEXT = /"content":(?:"|\[\{"type":"text","text":")((?:[^"\\]|\\[^\n]){0,
 const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0,3})$/;
 const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
 const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
-const PI_ERR = /"isError":(true|false)/;
+const PI_RESULT = /^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/;
+const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*$)/;
 const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
 const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
 const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
@@ -1051,10 +1147,15 @@ const BYTES = {
     }
     return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":[${ids.map((i) => `"${i}"`).join(",")}],"err":${l.includes('"is_error":true')}${o}}\n`;
   },
-  // extract.sh, Pi: a toolResult line becomes a short "_x" line (its time, its call's id,
-  // isError or null, and the first 600 characters of its text as written).
+  // extract.sh, Pi: a toolResult line becomes a short "_x" line (its time, its call's id, isError,
+  // how long the call ran, and the first 600 characters of its text as written), where the
+  // message's role and its end stand as Pi writes them (extract.sh says when its isError is
+  // surely the message's own). Another line stays whole.
   "pre-pi": () => (l) => {
-    if (!l.includes('"role":"toolResult"')) return l;
+    if (!PI_RESULT.test(l)) return l;
+    const i = l.lastIndexOf('"isError":');
+    const end = i < 0 ? null : PI_ERR.exec(l.slice(i, i + 200));
+    if (!end || (end[3] && l.indexOf('"isError":') !== i)) return l;
     const id = PI_ID.exec(l);
     if (!id) return "";
     const ts = X_TS.exec(l);
@@ -1068,8 +1169,7 @@ const BYTES = {
       }
       o = `,"o":"${t}"`;
     }
-    const err = PI_ERR.exec(l);
-    return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":["${id[1]}"],"err":${err ? err[1] : "null"}${o}}\n`;
+    return `{"type":"_x","ts":${ts ? `"${ts[1]}"` : "null"},"ids":["${id[1]}"],"err":${end[1]}${end[2] ? `,"ms":${end[2]}` : ""}${o}}\n`;
   },
   // extract.sh, Codex: a call's output line becomes a short "_x" line, and the lines the
   // reader has no use for are dropped. The first argument keeps reasoning lines when it is
@@ -1119,7 +1219,7 @@ function main() {
   const [name, ...argv] = process.argv.slice(2);
   if (BYTES[name]) return runBytes(name, argv, process.env);
   const { named, rest } = argsOf(argv);
-  const needsStdin = PER_LINE[name] || ["raw", "session-ids", "pi-name", "pi-first", "cursor-title"].includes(name);
+  const needsStdin = PER_LINE[name] || ["raw", "session-ids", "pi-name", "pi-first", "cursor-title", "toolschema-claude", "toolschema-codex"].includes(name);
   if (!PER_LINE[name] && !OTHER[name]) { process.stderr.write(`nojq: no program ${name}\n`); process.exit(2); }
   const stdin = needsStdin ? fs.readFileSync(0, "utf8") : "";
   if (PER_LINE[name]) {
@@ -1133,5 +1233,5 @@ function main() {
   if (out.length) process.stdout.write(`${out.join("\n")}\n`);
 }
 
-module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written };
+module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written, piTyped, codexBrief };
 if (require.main === module) main();

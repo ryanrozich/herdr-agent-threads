@@ -113,6 +113,21 @@ test("a request with a wait of 2 s that gets no reply and no other message in 10
   link.close();
 });
 
+test("a request with a deadline of 5 s and no reply has its socket dropped 8 s after that", async () => {
+  const s = stand();
+  const c = clock();
+  const link = linkOn(s, c);
+  expect(await link.start()).toBe(true);
+  const r = failed(link.request("locate", { harness: "claude", deadline_ms: 5000 }));
+  await tick();
+  await c.run(12999);
+  expect(s.socks[0].closed).toBe(false);
+  await c.run(1);
+  expect(s.socks[0].closed).toBe(true);
+  expect((await r)?.lost).toBe(true);
+  link.close();
+});
+
 test("a request with no wait of its own is given the server's default, 20 s, and the 8 s after it", async () => {
   const s = stand();
   const c = clock();

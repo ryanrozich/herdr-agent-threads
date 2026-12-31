@@ -133,6 +133,8 @@ const words = (c, id) => c.slice(idx(c, id)).filter((e) => e[0] === "child" && t
 async function pane(tab, entry, { whole = {}, width = 900, says = true } = {}) {
   const { v, cx } = await scripted([{ k: "p", o: "human", t: "Count the shelf", ts: at(0) }, { k: "u", n: "mcp__stock__list", id: "toolu_1", in: "north", ts: at(1) }, { k: "x", id: "toolu_1", ts: at(2), f: false }, { k: "t", t: "Done." }, { k: "d", ms: 9000, ts: at(9) }]);
   Object.assign(v, { debug: false, width, paneW: width, rootH: 720, tlistH: 526 });
+  // The look for the tools' definitions, once a session (schemaview.js), is work of its own for the timer.
+  v.schemaBusy = () => false;
   v.enterTraj();
   Object.assign(v, { tdetail: true, dtab: tab });
   v.tsel = v.ledgerRows().find((r) => r.tool).key;

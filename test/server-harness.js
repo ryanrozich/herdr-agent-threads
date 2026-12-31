@@ -147,7 +147,7 @@ export function serve(env = {}) {
   let buf = "";
   let seq = 0;
   try {
-    proc = spawn("node", [join(serverDir, "serve.js")], { env: { ...process.env, HOME: home, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    proc = spawn("node", [join(serverDir, "serve.js")], { env: { ...ownEnv(home), ...env }, stdio: ["pipe", "pipe", "pipe"] });
     proc.on("error", () => {});
     proc.stdin.on("error", () => {});
     proc.stdout.setEncoding("utf8");
@@ -234,13 +234,13 @@ export function bigFixture(mb, mode = "real") {
   return out;
 }
 
+// This run's environment with a HOME of its own, and none of this computer's XDG folders: the
+// person's OpenCode sessions are under XDG_DATA_HOME, their search index under XDG_CACHE_HOME.
+export const ownEnv = (home) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("XDG_"))), HOME: home });
+
 // The environment of a daemon in its own HOME: no XDG_RUNTIME_DIR, so the socket goes under the
 // HOME (or /tmp when that path is too long), and a short idle time.
-export function daemonEnv(home, idleMs = 2000) {
-  const env = { ...process.env, HOME: home, THREADS_SERVER_IDLE_MS: String(idleMs) };
-  delete env.XDG_RUNTIME_DIR;
-  return env;
-}
+export const daemonEnv = (home, idleMs = 2000) => ({ ...ownEnv(home), THREADS_SERVER_IDLE_MS: String(idleMs) });
 
 // The daemon as the mod starts it on a machine, a terminal's program: `sh core/rpc.sh --daemon`,
 // in the foreground of the process returned (sh hands over to node, so its pid is the daemon's).
@@ -251,12 +251,14 @@ export function startDaemon(env) {
 }
 // core/rpc.sh with one request: { code, stdout, stderr, reply (parsed, or null) }. As the mod
 // does, a call that finds no daemon (exit 7) starts one (startDaemon) and asks again until it
-// answers, or until that daemon exits with an error; start: false only asks. The 15 s end a wait
+// answers, or until that daemon exits with an error; start: false only asks. started is given the
+// process of a daemon it starts, which another daemon may answer for. The 15 s end a wait
 // for a daemon that never answers: on a busy machine one took more than 3 s to start.
-export async function rpcRun(env, req, { node, start = true } = {}) {
+export async function rpcRun(env, req, { node, start = true, started = null } = {}) {
   let r = await rpcOnce(env, req, node);
   if (r.code !== 7 || !start || node) return r;
   const d = startDaemon(env);
+  started?.(d);
   let failed = false;
   d.on("exit", (code) => { failed = code !== 0; });
   for (const until = Date.now() + 15000; r.code === 7 && !failed && Date.now() < until;) {
