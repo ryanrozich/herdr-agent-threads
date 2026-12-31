@@ -126,7 +126,7 @@ export function resultText(r, read = null) {
   const settled = readSettles(r, read);
   if (r.lk === "running" && !settled) return "Running, no result yet";
   if ((r.lk === "noresult" || r.noResult) && !settled) return r.interrupted ? "No result: the turn was interrupted" : "No result";
-  if (!r.durQ && (r.dur != null || r.start != null || r.startQ)) return "ok";
+  if ((!r.durQ || r.sub?.bg) && (r.dur != null || r.start != null || r.startQ)) return "ok";
   return read?.failed ? "failed" : read?.good ? "ok" : read?.pending ? "" : "not recorded";
 }
 
@@ -134,7 +134,7 @@ export function resultText(r, read = null) {
 // when it ended, how long it took, how long it waited after the step before it ended, and what
 // came of it. The line under them says where the times come from. read: as for resultText. In a
 // turn with no step times it can still say how long the call took.
-export function callTiming(h, r, read = null) {
+export function callTiming(h, r, read = null, pi = false) {
   if (!h || !isCall(r)) return { blocks: [], none: "Nothing recorded" };
   const steps = h.steps ?? [];
   const rows = [{ label: "Turn", value: `${h.n}` }];
@@ -146,16 +146,17 @@ export function callTiming(h, r, read = null) {
     // A subagent's time is its own figure for its run, which may not be the time from the
     // call's line to its result's, so no end is worked out from it.
     if (at != null && r.dur != null && !r.sub) rows.push({ label: "Ended", value: clockText(at + r.dur) });
-    if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open ? "still running" : "not recorded" });
+    if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open || r.sub?.state === "running" ? "still running" : "not recorded" });
     const wait = waited(steps, r);
     if (wait != null) rows.push({ label: "Waited", value: wait });
-  } else if (read?.ms != null && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });
+  } else if (read?.ms != null && !r.sub?.bg && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });
   const result = resultText(r, read);
   rows.push({ label: "Result", value: result, ...(result === "failed" ? { bad: true } : {}) });
   if (r.lastAt != null) rows.push({ label: "Last activity", value: clockText(r.lastAt) });
   if (r.sub) rows.push({ label: "Subagent", value: [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · ") || "no state recorded" });
   const note = !timedTurn ? NO_TIMES
     : r.sub && r.dur != null ? "The start is the session's own time stamp. Took is the subagent's own figure for how long it ran."
+    : pi ? "The times are the session's own time stamps, and for calls Pi made at once its own figure for how long each ran."
     : "The times are the session's own time stamps: when the call's line and its result's line were written.";
   return { blocks: [{ title: "This call", rows, note }], none: null };
 }

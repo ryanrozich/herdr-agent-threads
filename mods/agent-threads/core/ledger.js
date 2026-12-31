@@ -190,7 +190,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
         // span: from the call's line to its result's, where both have a time. A subagent's
         // dur is its own figure for its run when it gave one, which is not that stretch: one
         // launched in the background comes back at once and runs on (core/timing.js).
-        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null, span: c.start != null && c.end != null ? c.end - c.start : null };
+        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null, span: c.start != null && c.end != null ? c.end - c.start : null, ...(c.subagent.bg ? { bg: true } : {}) };
       }
       r.status = STATUS[r.lk] ?? null;
       if (failed && r.sub?.tokens) r.status = `failed · ${fmtTokens(r.sub.tokens)} tok`;
@@ -199,7 +199,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // in the foreground that got no result and no state at all (its agent was killed while it
       // ran): its row is unfinished (subOpen) and says so, as a direct call's does.
       const subNone = subOpen && c.subagent.state == null;
-      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)) {
+      // One in the background with no state is over (core/turns.js runsOver), in a running turn too.
+      const lost = Boolean(c.subagent?.bg) && c.subagent.state == null;
+      if (r.sub && !failed && !reading && (lost || (!live && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)))) {
         r.sub = { ...r.sub, state: null };
         r.status = "no result";
         r.noResult = true;
@@ -209,7 +211,8 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       if (reading && !ended && !failed) r.reading = true;
       if (c.start != null && t0 != null) r.start = c.start - t0;
       else r.startQ = true;
-      const ms = c.subagent?.ms ?? (c.start != null && c.end != null ? c.end - c.start : null);
+      // One started in the background came back at once: with no figure of its run, its time is not known.
+      const ms = c.subagent?.ms ?? (c.start != null && !c.subagent?.bg && c.end != null ? c.end - c.start : null);
       if (Number.isFinite(ms)) r.dur = ms;
       else if (!r.open && !r.reading && (r.lk === "tool" || r.lk === "subagent" || r.lk === "failed")) r.durQ = true;
     } else if (c.kind === "more") {
@@ -276,6 +279,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
     // Its texts dropped past STEP_MAX when these rows were made (main.js tlSame).
     dropped: turn.stepsDropped ?? 0,
     t0, span, cnt, steps: rows,
+    // Its start is only when the pane first saw the prompt (Cursor, core/turns.js clockStart): no
+    // part of the session's time worked, which other turns have none of (workedOf).
+    ...(turn.tsSeen ? { seen: true } : {}),
     // The keys of its failed calls and of the user's messages, for the session's lists.
     failKeys: rows.filter((r) => r.failed).map((r) => r.key), userKeys: rows.filter((r) => r.lk === "you").map((r) => r.key),
   };
@@ -294,6 +300,8 @@ export function ledgerTotals(rows) {
 export function newTotals() {
   return { turns: 0, steps: 0, calls: 0, failed: 0, fails: [], partial: [], users: [], heads: [], input: 0, model: 0, tools: 0, user: 0, agent: 0, tokens: 0, worked: 0 };
 }
+// The time a heading's turn puts into the session's time worked.
+const workedOf = (r) => (r.seen ? 0 : r.total ?? r.span ?? 0);
 // One row into the session's numbers: a heading brings its whole turn's (its counts and keys,
 // made with its rows), so a build adds one object a turn, and a step row adds nothing.
 export function addTotals(t, r) {
@@ -302,7 +310,7 @@ export function addTotals(t, r) {
   t.turns++;
   t.calls += r.calls;
   t.tokens += r.tokens ?? 0;
-  t.worked += r.total ?? r.span ?? 0;
+  t.worked += workedOf(r);
   t.heads.push(r);
   if (r.partial) t.partial.push(r.key);
   t.steps += c.steps ?? 0;
@@ -323,7 +331,7 @@ export function dropLast(t) {
   t.turns--;
   t.calls -= r.calls;
   t.tokens -= r.tokens ?? 0;
-  t.worked -= r.total ?? r.span ?? 0;
+  t.worked -= workedOf(r);
   if (r.partial) t.partial.pop();
   for (const k of ["steps", "input", "model", "tools", "user", "agent", "failed"]) t[k] -= c[k] ?? 0;
   t.fails.length -= r.failKeys?.length ?? 0;
@@ -341,8 +349,8 @@ export function joinTotals(t, o) {
 // totals' own figure.
 export function workedAt(t, going = false, now = null) {
   const h = going && Number.isFinite(now) ? t.heads?.[t.heads.length - 1] : null;
-  if (!h?.going || h.t0 == null) return t.worked;
-  const kept = h.total ?? h.span ?? 0;
+  if (!h?.going || h.t0 == null || h.seen) return t.worked;
+  const kept = workedOf(h);
   return t.worked - kept + Math.max(kept, now - h.t0);
 }
 

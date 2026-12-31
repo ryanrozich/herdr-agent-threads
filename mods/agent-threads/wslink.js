@@ -44,7 +44,7 @@
 //   port) closes no socket, so nothing above would ever end. Two waits are bounded, on the
 //   pane's own one-shot timer (after(ms, fn), main.js after) and the clock (now()):
 //   a request's reply is waited for until REPLY_SLACK_MS after the request's own wait (its
-//   wait_ms, else the server's default) and after the last message read, whichever is later,
+//   deadline_ms or wait_ms, else the server's default) and after the last message read, whichever is later,
 //   and then the socket is dropped as if it had closed (the reconnect schedule runs); one try at
 //   a connection (the server's info, the socket, its hello) is given OPEN_MS, and one that runs
 //   out ends the schedule, since the next would wait as long. A link given no after bounds
@@ -56,6 +56,8 @@ export const BACKOFF = [250, 1000, 2000, 5000, 10000];
 export const IN_FLIGHT = 3;
 export const REPLY_SLACK_MS = 8000;
 export const OPEN_MS = 15000;
+// How long past its moment a timer that has not run is taken for one that will not.
+const LOST_TIMER_MS = 2000;
 // What open() gives for a try that ran out of time.
 export const LATE = "late";
 
@@ -248,6 +250,8 @@ export class WsLink {
       this.pump();
     });
   }
+  // Whether a request made now would wait for the ones before it.
+  get busy() { return this.out >= IN_FLIGHT || this.queue.length > 0; }
   // Ends owner's requests: one not sent yet fails here with the code cancelled; one already
   // sent is named to the server, which answers it cancelled (a server with no cancel op is
   // told nothing, and the request ends when it would have). How many it ended or named.
@@ -280,7 +284,7 @@ export class WsLink {
       this.pending.set(q.msg.id, q);
       this.out++;
       // When the server's own wait for this request is over.
-      q.due = this.now() + (Number.isInteger(q.msg.wait_ms) ? q.msg.wait_ms : WAIT_DEFAULT);
+      q.due = this.now() + ([q.msg.deadline_ms, q.msg.wait_ms].find(Number.isInteger) ?? WAIT_DEFAULT);
       if (!this.put(q.sock, q.msg)) { this.drop(q.sock, true); return; }
     }
     this.watch();
@@ -301,9 +305,19 @@ export class WsLink {
     if (this.watches.some((t) => t <= at)) return;
     this.watches.push(at);
     this.after(at - now, () => {
-      this.watches.splice(this.watches.indexOf(at), 1);
+      const i = this.watches.indexOf(at);
+      if (i >= 0) this.watches.splice(i, 1);
       this.watch();
     });
+  }
+
+  // On the 1 s timer of the pane that opened the link: a timer whose moment is past and that never
+  // ran went with another pane, in whose callback it was asked for. It is asked for again.
+  tend() {
+    const late = this.now() - LOST_TIMER_MS;
+    if (!this.watches.some((t) => t < late)) return;
+    this.watches = this.watches.filter((t) => t >= late);
+    this.watch();
   }
 
   // The socket is gone: every request out fails, and an up link tries again (retry).
