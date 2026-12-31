@@ -220,7 +220,7 @@ export function createAgents() {
   }
 
   // One agent's own transcript, for a read of it as a session: { path, team, from, caller, skill },
-  // or null when it is not there (a link counts as not there). team: a person can write to it.
+  // or null when it is not there (a link counts as not there). Throws when what it is cannot be told. team: a person can write to it.
   // from: who started it, by name. caller: for a fork the file of its caller, whose records its
   // own can begin with; a fork's prompt sits beside the result of the call that made it. skill:
   // the uuid of a first record that is the prompt though it is marked as bookkeeping (a subagent
@@ -237,7 +237,7 @@ export function createAgents() {
     // (that a fork's file begins with its caller's chat), so there is no answer yet.
     const meta = async (id) => { const at = join(dir, `agent-${id}.meta.json`); return (await stat(at)) ? whole(at, META_MAX) : {}; };
     const m = await meta(agent);
-    if (!m) return null;
+    if (!m) throw new Error(`The agent's agent-${agent}.meta.json is not whole or not readable`);
     const up = typeof m.parentAgentId === "string" && ID.test(m.parentAgentId) ? m.parentAgentId : null;
     // Its first record stays as it is while the file grows; one not whole yet is not kept.
     const first = await once(`${path}\n\n`, `${st.ino}`, async () => {
@@ -246,7 +246,7 @@ export function createAgents() {
     });
     const skill = first?.type === "user" && first.isMeta === true && typeof first.parentUuid !== "string" && ID.test(first.uuid ?? "") ? first.uuid : null;
     const upMeta = up ? await meta(up) : null;
-    return { path, team: m.taskKind === "in_process_teammate", from: upMeta ? str(upMeta.name) ?? str(upMeta.description, 80) ?? up : "main", caller: m.isFork === true ? (up ? join(dir, `agent-${up}.jsonl`) : file) : null, skill };
+    return { path, team: m.taskKind === "in_process_teammate", from: up ? str(upMeta?.name) ?? str(upMeta?.description, 80) ?? up : "main", caller: m.isFork === true ? (up ? join(dir, `agent-${up}.jsonl`) : file) : null, skill };
   }
 
   // The session's own agents and its workflow runs, or with run the agents of that one.

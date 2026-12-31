@@ -137,9 +137,13 @@ test("an agent whose other file is written by half is not read until it is whole
   S.agent("ab1", null, [...S.main.map((l) => ({ ...l, isSidechain: true })), ...own]);
   const meta = S.path("ab1").replace(/jsonl$/, "meta.json");
   writeFileSync(meta, '{"isFork":tr');
-  expect((await S.sent("turns", { agent: "ab1" })).error?.code).toBe("read_failed");
+  expect((await S.sent("turns", { agent: "ab1" })).error).toMatchObject({ code: "read_failed", message: "The agent's agent-ab1.meta.json is not whole or not readable" });
   writeFileSync(meta, '{"isFork":true}');
   expect(list(await S.ask("turns", { agent: "ab1" })).map((t) => t[2])).toEqual(["Mine"]);
+  // One that is broken for the agent that started it: its id is its name.
+  S.agent("ab2", sub("Go on", { parentAgentId: "ab3" }), [user(1, "Go on"), says(2, "Done.")]);
+  writeFileSync(S.path("ab3").replace(/jsonl$/, "meta.json"), "{");
+  expect(list(await S.ask("turns", { agent: "ab2" }))[0].slice(0, 3)).toEqual(["peer", "ab3", "Go on"]);
 });
 
 test("a caller's message with a long run of spaces is read at once", () => {
