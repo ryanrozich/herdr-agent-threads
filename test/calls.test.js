@@ -43,7 +43,7 @@ test("calls.sh reads each call's input and output by id, on the conversation's o
     { id: "toolu_x3", k: "in", ts: "2026-11-01T09:00:07.000Z", in: "https://example.com/docs" },
   ]);
   const outs = r.lines.filter((l) => l.k === "out");
-  expect(outs[0]).toEqual({ id: "toolu_x1", k: "out", ts: "2026-11-01T09:00:03.000Z", err: false, out: "a\nb\nc", lines: 3 });
+  expect(outs[0]).toEqual({ id: "toolu_x1", k: "out", ts: "2026-11-01T09:00:03.000Z", err: false, out: "a\nb\nc\n[Image]", lines: 4 });
   expect(outs[1]).toMatchObject({ id: "toolu_x2", err: true, out: "no such file" });
   // Long output is clipped at 24 KB.
   expect(outs[2].out.length).toBe(24576);
@@ -137,4 +137,25 @@ test("calls.sh --detail reads Codex, Pi and Antigravity calls' whole input too",
       tool_calls: [{ name: "run_command", args: { CommandLine: "npm test", Cwd: "/work/demo" } }, { name: "view_file", args: { Path: "a.ts" } }] },
   ]);
   expect(wholes(run("--detail", agy, "antigravity", "s3.0", "s3.1")).map((l) => [l.id, l.in])).toEqual([["s3.0", "npm test"], ["s3.1", '{"Path":"a.ts"}']]);
+});
+
+// Claude Code's tool search answers with the names of the tools it loaded, and a read of a picture
+// with the picture: neither is text, and the detail said "No output" of both.
+test("a result of tool names lists them, and one of an image says so", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "threads-calls-kinds-")), "t.jsonl");
+  const result = (id, content) => ({ type: "user", timestamp: "2026-11-01T09:00:03.000Z", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "aGVsbG8=" } };
+  writeFileSync(file, [
+    result("toolu_1", [{ type: "tool_reference", tool_name: "WebFetch" }, { type: "tool_reference", tool_name: "mcp__stock__list" }]),
+    result("toolu_2", [image]),
+    result("toolu_3", [{ type: "text", text: "The shelf" }, image, image]),
+    result("toolu_4", [{ type: "tool_reference" }, { type: "tool_reference", tool_name: 7 }, { type: "tool_reference", tool_name: "Read" }, { type: "other", text: "no" }, null, 3]),
+    result("toolu_5", []),
+  ].map((l) => `${JSON.stringify(l)}\n`).join(""));
+  const out = (env) => spawnSync("sh", [script, file, "claude", "toolu_1", "toolu_2", "toolu_3", "toolu_4", "toolu_5"], { encoding: "utf8", env: { ...process.env, ...env } }).stdout
+    .split("\n").filter(Boolean).map((l) => JSON.parse(l)).map((l) => [l.id, l.out, l.lines]);
+  const want = [["toolu_1", "WebFetch\nmcp__stock__list", 2], ["toolu_2", "[Image]", 1], ["toolu_3", "The shelf\n[Image]\n[Image]", 3], ["toolu_4", "Read", 1], ["toolu_5", "", 0]];
+  expect(out({})).toEqual(want);
+  // The same without jq (server/nojq.js).
+  expect(out({ THREADS_NOJQ: "1" })).toEqual(want);
 });
