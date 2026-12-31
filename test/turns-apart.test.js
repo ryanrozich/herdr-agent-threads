@@ -2,11 +2,11 @@
 // with none of the turns between: their numbers, their weight and the panes' keys as turns come
 // and go. No pane puts one there yet. Made-up sessions only.
 import { expect, test } from "bun:test";
+import { setup, Threads } from "./render-harness.js";
 import { allHeld, apartOf, firstNo, holds, setApart, turnBy } from "../mods/agent-threads/core/held.js";
 import { countsBefore, cutHead, droppedOf, dropApart, fileBytes, forgetFile, forgetSize, growHead, gut, idsBefore, mapKey, measure, noteFile, openTail, putApart, sessionBytes, shiftKey, startOf, trim, turnBytes } from "../mods/agent-threads/budget.js";
 import { HoldMethods } from "../mods/agent-threads/hold.js";
 import { fileKey } from "../mods/agent-threads/remote.js";
-import { setup, Threads } from "./render-harness.js";
 
 setup();
 
