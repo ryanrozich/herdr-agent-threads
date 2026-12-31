@@ -9462,12 +9462,13 @@ export default class Threads extends View {
   // notice for what could not be done.
   say(text, icon, cx, ms = 2000, tone = null) {
     const at = Date.now() + Math.random();
-    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     this.after(cx, ms, (cx) => {
       if (this.copied?.at === at) this.copied = null;
       if (this.toast?.at === at) this.toast = null;
       cx.notify();
     });
+    // Shown only once its end is asked for: a draw stopped at the ask leaves no toast.
+    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     cx.notify();
     return at;
   }
@@ -13146,8 +13147,9 @@ export default class Threads extends View {
   openTick(cx) {
     const o = this.opening;
     if (o.tick) return;
-    o.tick = true;
+    // Marked only once asked for: a draw stopped at the ask leaves the next one to ask.
     this.after(cx, Math.max(0, OPEN_QUIET_MS - (Date.now() - o.at)) + 10, (cx) => { o.tick = false; cx.notify(); });
+    o.tick = true;
   }
   // The list, built and shaped, drawn at its end under the loading state until what it shows is
   // measured (openReady); then shown in the same frame, nothing on screen left to move.
@@ -14674,9 +14676,10 @@ export default class Threads extends View {
   publishDrawError(cx) {
     const d = this.drawError;
     if (!d || d.sent) return;
-    d.sent = true;
-    try { setShared("threads.drawError", { ...d, count: this.drawErrors, terminal: this.terminal ?? null }); } catch { /* the toast still says it */ }
+    try { setShared("threads.drawError", { ...d, sent: true, count: this.drawErrors, terminal: this.terminal ?? null }); } catch { /* the toast still says it */ }
     this.say("Part of a turn could not be drawn. The details are saved for the owner.", "circle-x", cx, 5000);
+    // Last: a draw stopped before the toast's end was asked for says it again.
+    d.sent = true;
   }
 
   item(t, r, focusedPanel, size) {
