@@ -54,6 +54,9 @@ async function update() {
 const open = (Build) => VIEWS.map((view) => {
   const v = unsliced(new Build());
   const cx = makeCx();
+  // Each build here installs its keys once more, which is right. keyBinds counts for the whole run,
+  // and render.test.js reads it, so what these builds install is not written there.
+  cx.bind_keys = (list) => list.length;
   cx.timer.after = (ms, fn) => { cx.timers.push({ ms, fn, at: Date.now() + ms }); };
   const p = { v, cx, beatAt: Date.now(), over: false };
   const { every } = cx.timer;
@@ -151,6 +154,25 @@ test("a read of the mod's scripts begun by such a copy is not waited for either"
   expect(await gone(old)).toBe(true);
   expect(await until(() => hellos() > 0)).toBe(true);
   expect(await until(() => showing(now))).toBe(true);
+});
+
+// Opening the Inspector along the bottom puts a new Chat in the place of the one that is there.
+test("a pane closed while it reads the mod's scripts does not hold up the one opened at that moment, which reads through the server", async () => {
+  here();
+  const script = join(app, "mods/agent-threads/core/remote.sh");
+  H.recordFiles[script] = NEVER;
+  const [first] = open(await update());
+  expect(await until(() => windowState().ws?.state === "opening")).toBe(true);
+  // What the next one asks for while this one closes ends with it, so it waits for the same read.
+  first.v.close();
+  first.over = true;
+  const next = open(first.v.constructor);
+  for (let k = 0; k < 20; k++) await sleep(5);
+  delete H.recordFiles[script];
+  expect(await until(() => showing(next))).toBe(true);
+  // Over a link one of them opened, and not each with its own reader once that link gave up.
+  expect(next.map((p) => p.v.current().srv)).toEqual([true, true, true]);
+  expect(windowState().ws?.up).toBe(true);
 });
 
 test("a copy that still runs keeps its session and its pane, however late its timer is, and one that stopped goes wherever it is", () => {
