@@ -236,7 +236,11 @@ export function createAgents() {
     const meta = async (id) => (await whole(join(dir, `agent-${id}.meta.json`), META_MAX)) ?? {};
     const m = await meta(agent);
     const up = typeof m.parentAgentId === "string" && ID.test(m.parentAgentId) ? m.parentAgentId : null;
-    const first = parse(((await part(path, 0, Math.min(st.size, FIRST_MAX))) ?? "").split("\n")[0]);
+    // Its first record stays as it is while the file grows; one not whole yet is not kept.
+    const first = await once(`${path}\n\n`, `${st.ino}`, async () => {
+      const x = parse(((await part(path, 0, Math.min(st.size, FIRST_MAX))) ?? "").split("\n")[0]);
+      return x ? { type: x.type, isMeta: x.isMeta, parentUuid: x.parentUuid, uuid: x.uuid } : undefined;
+    });
     const skill = first?.type === "user" && first.isMeta === true && typeof first.parentUuid !== "string" && ID.test(first.uuid ?? "") ? first.uuid : null;
     const upMeta = up ? await meta(up) : null;
     return { path, team: m.taskKind === "in_process_teammate", from: upMeta ? str(upMeta.name) ?? str(upMeta.description, 80) ?? up : "main", caller: m.isFork === true ? (up ? join(dir, `agent-${up}.jsonl`) : file) : null, skill };
@@ -260,8 +264,26 @@ export function createAgents() {
   return { list, find };
 }
 
-// An event of an agent's own transcript, as its session has it (core/read.js event). Claude Code
-// writes the message an agent was started with, and each one another agent sends it, as if a
-// person had typed it. Only a teammate can be written to by a person, and what an agent sends one
-// is in a tag of its own.
-export const agentEvent = ({ team, from }) => (e) => (e.k !== "p" || e.cmd || (e.o ?? "human") !== "human" || (team && !/^\s*<(teammate|agent)-message\b/.test(e.t ?? "")) ? e : { ...e, o: "peer", n: from });
+// An event of an agent's own transcript, as its session has it (core/read.js event): the event,
+// or several, or null for none yet. Claude Code writes the message an agent was started with, and
+// each one another agent sends it, as if a person had typed it. Only a teammate can be written to
+// by a person, and what an agent sends one is in a tag of its own. What Claude Code puts around a
+// message for the model goes: who sent it is its sender.
+const SENT = /^The coordinator sent a message while you were working:\n/;
+const FRAME = /^(\[Workflow harness — [a-z ]{1,40}\])[^\n]*\n/;
+const ASKED = "[Workflow harness — user request]";
+export function agentEvent({ team, from }) {
+  // A run's agent gets the person's request to the run first and then its own task: one prompt.
+  let asked = null;
+  return (e) => {
+    if (e.k === "p" && !e.cmd && typeof e.t === "string") {
+      if (e.o === "peer" && !e.n && SENT.test(e.t)) e = { ...e, n: from, t: e.t.replace(SENT, "") };
+      else if ((e.o ?? "human") === "human" && !(team && !/^\s*<(teammate|agent)-message\b/.test(e.t))) e = { ...e, o: "peer", n: from, t: e.t.replace(FRAME, "$1\n") };
+      if (e.o === "peer" && e.t.startsWith(ASKED)) { asked = e; return null; }
+    }
+    if (!asked) return e;
+    const was = asked;
+    asked = null;
+    return e.k === "p" && e.o === "peer" ? { ...e, ts: was.ts, t: `${was.t}\n\n${e.t}` } : [was, e];
+  };
+}

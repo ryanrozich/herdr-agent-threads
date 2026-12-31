@@ -598,6 +598,14 @@ function closeOpen(s, cur, end, e) {
 // launches and notices (r, n) change what an open turn's subagent group shows: s.agentVer.
 const NO_TURN = new Set(["title", "an", "ctx", "settle", "b", "r", "n", "w"]);
 
+// An event as event(e) has it, where a reader gives one: the event, several in a list, or null
+// for none.
+export function applyAs(s, e, event = null) {
+  const x = event ? event(e) : e;
+  if (Array.isArray(x)) for (const y of x) apply(s, y);
+  else if (x) apply(s, x);
+}
+
 // Applies one extractor event to a session, in file order. Every turn the event may have
 // changed (the newest, every open one, any linkAnswer marks) takes the session's version as
 // its own (turn.v), so a view can keep what it built for a turn until that turn changes.

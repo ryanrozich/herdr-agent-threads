@@ -222,6 +222,7 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
 // none and waits for no other: it is what a client sees first, and small. Neither has the read
 // of what a session gained since it was read to its end.
 async function extract(e, chunk) {
+  if (e.ownFrom && e.s.offset === 0) e.s.offset = await e.ownFrom();
   const out = e.script ? null : await extractChunk({ file: e.file, offset: e.s.offset, max: chunk, harness: e.harness, env: e.env, ms: e.runMs });
   if (out !== null) return out;
   const read = () => (e.run ?? runGroup)(readArgs(e, e.s.offset, chunk), e.env, e.runMs);
@@ -452,9 +453,12 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness, senders.get(key)?.rules ?? null);
       s.version = retired.has(key) ? retired.get(key) + 1 : 0;
-      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env: req.side ? { ...env, THREADS_SIDECHAIN: "1", ...(req.side.skill ? { THREADS_SKILL: req.side.skill } : {}), ...(req.side.caller ? { THREADS_FORK: "1" } : {}) } : env, side: req.side ?? null, event: req.side ? agentEvent(req.side) : null, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
+      if (req.side) s.agentRead = req.agent;
+      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, ...sideOf(req.side ?? null), nextSide: null, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
       sessions.set(key, e);
     }
+    // Its other file can be written after its transcript, and say then what it is.
+    if (e.side && JSON.stringify(req.side) !== JSON.stringify(e.nextSide ?? e.side)) e.nextSide = req.side;
     e.used = now();
     sweep(e);
     return e;
@@ -496,8 +500,18 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   }
 
   // Where a forked subagent's own records start, after the ones it copied from its caller
-  // (extract.sh forkstart), or 0 when it has only a reference to them (Claude Code 2.1.358).
-  const ownFrom = async (e) => forkOffset((await run([script("extract.sh"), e.file, "0", "0", e.harness, "forkstart", e.side.caller], env, runMs)).stdout);
+  // (extract.sh forkstart), or 0 when it has only a reference to them (Claude Code 2.1.358). With no
+  // answer nothing is read: from the top it would be the caller's chat.
+  async function ownFrom(file, caller) {
+    const r = await run([script("extract.sh"), file, "0", "0", "claude", "forkstart", caller], env, runMs);
+    if (r.code !== 0 || !/"k":"(fork|missing)"/.test(r.stdout)) throw new ReadFailed(r.code, r.stderr);
+    return forkOffset(r.stdout);
+  }
+  // How an entry reads one of a session's agents (server/agents.js find), or a session itself.
+  const sideOf = (side) => ({
+    side, event: side ? agentEvent(side) : null, ownFrom: side?.caller ? () => ownFrom(side.path, side.caller) : null,
+    env: side ? { ...env, THREADS_SIDECHAIN: "1", ...(side.skill ? { THREADS_SKILL: side.skill } : {}), ...(side.caller ? { THREADS_FORK: "1" } : {}) } : env,
+  });
 
   // Reads what is new, once at a time: a pull asked for while one runs runs again after it.
   function pull(e) {
@@ -508,7 +522,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
         do {
           e.again = false;
           t = now();
-          if (e.side?.caller && e.s.offset === 0) e.s.offset = await ownFrom(e);
+          if (e.nextSide) { Object.assign(e, sideOf(e.nextSide)); e.nextSide = null; if (e.s.head != null || e.s.offset) restartSession(e); }
           await readTo(e, { now, restart: restartSession, onChunk: () => { e.failed = false; wake(e); } });
           // From nothing: this file was not read to its end before (done: the base it then had).
           // Its time is that of the tries that failed on the way too (spent).
@@ -747,7 +761,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     }
     if (tl.dead) return null;
     if (!tl.reading && (!tl.ready || size > tl.s.offset)) {
-      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, run, s: tl.s, script: true, event: e.event };
+      const te = { file: e.file, harness: e.harness, env: e.env, runMs: e.runMs, run, s: tl.s, script: true, event: e.side ? agentEvent(e.side) : null };
       // A file replaced while its tail is read has no tail to show, and a tail the session let
       // go of (read to its end, forgotten, the server closed) stops at its next chunk.
       const stop = (why) => { throw new Error(why); };
@@ -1099,16 +1113,18 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
 
   // What a script of core/ prints (args: its name, then its arguments), for the two reads below,
   // which ask nothing of the session the server holds.
-  const printed = async ([name, ...args], signal) => {
-    const r = await run([script(name), ...args], env, runMs, signal);
+  const printed = async ([name, ...args], signal, as = env) => {
+    const r = await run([script(name), ...args], as, runMs, signal);
     if (r.code !== 0) throw new ReadFailed(r.code, r.stderr);
     return r.stdout;
   };
   // One turn's thinking, by the Inspector's cell (core/thinking.js): the session is read again
   // from its start with reasoning, to the turn, and nothing of it is kept.
   async function thinking(req, signal) {
+    const as = sideOf(req.side ?? null);
     const got = await readThinking({
-      ...thinkChunks(req.harness), read: (offset, chunk) => printed(thinkArgs(req, offset, chunk), signal), ts: req.ts ?? null, n: req.n ?? null,
+      top: as.ownFrom ? await as.ownFrom() : 0, events: req.side ? () => agentEvent(req.side) : null,
+      ...thinkChunks(req.harness), read: (offset, chunk) => printed(thinkArgs(req, offset, chunk), signal, as.env), ts: req.ts ?? null, n: req.n ?? null,
       // From the turn's own line where its time names one (extract.sh seek), not the file's top.
       seek: async (iso) => { const [name, ...args] = seekArgs(req, iso); return (await run([script(name), ...args], env, runMs, signal)).stdout; },
       prompt: req.prompt_head ?? null, head: req.prompt_head != null ? PROMPT_HEAD : null, alive: () => !signal.aborted,

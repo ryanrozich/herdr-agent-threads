@@ -163,6 +163,10 @@ def user_event:
     # record's uuid, in the ATIF export only).
     elif $l.isMeta == true and ($ENV.THREADS_SKILL // "") != "" and $l.uuid == $ENV.THREADS_SKILL then
       {k: "p", o: "human", ts: $l.timestamp, t: ($c | text_of | cap)}
+    # In a subagent's own transcript (THREADS_SIDECHAIN=1), so is what its caller sends it while it
+    # works: marked meta, with an origin of its own (Claude Code 2.1.333 on).
+    elif $l.isMeta == true and ($l.origin.kind? // null) == "coordinator" and ($ENV.THREADS_SIDECHAIN // "") == "1" then
+      {k: "p", o: "peer", ts: $l.timestamp, t: ($c | text_of | cap)}
     elif $l.isMeta == true and ($l.origin.kind? // null) != "peer" then
       (if ($l.parentUuid | type) == "string" then {k: "b", pu: $l.parentUuid} + (if $l.turnOrigin == "scheduled" then {o: "scheduled"} else {} end) else empty end),
       (if $l.turnOrigin == "scheduled" then {k: "w", o: "scheduled", ts: $l.timestamp} else empty end)
