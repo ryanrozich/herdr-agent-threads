@@ -1016,7 +1016,7 @@ const SERVER_START_FAR_MS = 10000;
 // the name is taken. One that has just ended stays listed a moment longer: once the list drops
 // it, the server is started. Gives what the ask gave ({ h }) once one answers, within SERVER_START_MS (on another
 // machine SERVER_START_FAR_MS: each hello crosses the network); false when the start fails or
-// nothing answers in time. One start per machine at a time in a window. A Herdr
+// nothing answers in time. One start per machine and version at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
 // could not run at all ends at once, so a short sleep on this computer paces those: without it a
 // dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on

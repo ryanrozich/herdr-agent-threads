@@ -55,6 +55,8 @@ async function open(Build) {
   return v;
 }
 const known = () => windowState().machines.get("m1");
+// Whether a start is on this test's machine: a closed pane of the test before may still ask for one.
+const ours = (args) => args.some((x) => String(x).startsWith(`${m.root}/`));
 // The pane is closed and the server ends, unseen: what the pane still does about it, which Herdr ends with
 // the pane, starts nothing and leaves no mark on what the window knows.
 async function gone(v) {
@@ -63,10 +65,10 @@ async function gone(v) {
   v.close();
   H.rpcHook = () => new Promise(() => {});
   let refused = 0;
-  H.hcRunHook = async () => { refused++; return { code: 1, stdout: "", stderr: "refused\n" }; };
+  H.hcRunHook = async (_on, args) => { if (ours(args)) refused++; return { code: 1, stdout: "", stderr: "refused\n" }; };
   expect(await ended()).toBe(true);
   // The request it had under way finds the server gone, some two seconds later, and asks for a new one.
-  await until(() => refused, 6000);
+  expect(await until(() => refused)).toBe(true);
   expect(await until(() => ![...windowState().asks.by.keys()].some((k) => k.startsWith("start ")))).toBe(true);
   H.hcRunHook = null;
   H.rpcHook = null;
@@ -77,7 +79,7 @@ const hashOf = (dir) => dir.split("/core-").at(-1);
 
 // Each server started since goes by the hash of the folder it runs from.
 function namedByFolder(at) {
-  const starts = H.terminalStarts.slice(at);
+  const starts = H.terminalStarts.slice(at).filter((s) => ours(s.argv));
   expect(starts.length).toBeGreaterThan(0);
   for (const s of starts) expect(s.name).toBe(`agent-threads-server-${hashOf(s.argv[1].split("/core/")[0]).slice(0, 8)}`);
 }
@@ -92,6 +94,7 @@ test("a server started again from the old version's folder goes by that folder's
   const Build = await build(true);
   const two = await open(Build);
   namedByFolder(at);
+  expect(H.terminalStarts.slice(at).some((s) => ours(s.argv) && s.name.endsWith(old.slice(0, 8)))).toBe(true);
   expect(two.current().srv).toBe(true);
   // The ten minutes over, the new version's scripts and server are used.
   known().at = 0;
@@ -108,9 +111,9 @@ test("a server that gave no answer before the update is asked again, and started
   await gone(one);
   // As a call it did not answer leaves it (rpcOn).
   Object.assign(was, { server: false, serverWhy: "no answer" });
+  const at = H.terminalStarts.length;
   const Build = await build(true);
   const two = await open(Build);
-  const at = H.terminalStarts.length;
   windowState().serverOffs?.clear();
   two.serverCheck(two.testCx);
   expect(await until(() => known().m?.server)).toBe(true);
@@ -132,7 +135,7 @@ test("while the old version's server starts, the new version's start is one of i
   shown.push(two);
   two.waitMs = 1000;
   two.init(H.state.props, makeCx());
-  expect(await until(() => H.terminalStarts.length === at + 1)).toBe(true);
+  expect(await until(() => H.terminalStarts.length > at)).toBe(true);
   // A pane that asks what the machine is meanwhile, as one does once the ten minutes are over.
   known().at = 0;
   const three = unsliced(new Build());
