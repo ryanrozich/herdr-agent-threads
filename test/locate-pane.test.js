@@ -33,8 +33,11 @@ async function look(fg, extra = {}) {
   v.init(H.state.props, makeCx());
   await until(() => !v.resolving && v.res?.kind !== "resolving", "the pane's lookup");
   // unsure: Herdr named no program in the terminal. It names one in all of these.
-  const { ended, endedAt, unsure = false, ...res } = v.res;
+  // root, attached: what the agents' list asks of the terminal's program (agentsview.js agentsAge).
+  const { ended, endedAt, unsure = false, root, attached, ...res } = v.res;
   expect(unsure).toBe(false);
+  expect(root).toEndWith("/.claude");
+  expect(attached).toBe(fg.argv?.[1] === "attach");
   v.close();
   return res;
 }
