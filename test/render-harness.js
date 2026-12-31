@@ -83,7 +83,7 @@ export function frameTree(v, cx) {
   nodes = [];
   const all = nodes;
   try { v.render(cx); } finally { nodes = null; }
-  const text = (x) => (typeof x === "string" ? [x] : x?.[NODE] ? x[NODE].kids.flatMap(text) : []);
+  const text = (x) => (typeof x === "string" ? [x] : Array.isArray(x?.[NODE]?.kids) ? x[NODE].kids.flatMap(text) : []);
   return (prefix) => {
     const hit = all.filter((p) => String(p[NODE].id ?? "").startsWith(prefix));
     return hit.length === 1 ? text(hit[0]) : null;

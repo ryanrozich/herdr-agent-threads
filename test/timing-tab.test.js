@@ -112,7 +112,7 @@ test("a call has a Timing tab with its turn, start, end, time, wait and result, 
   for (const p of PLACES) {
     const { v, cx, calls, read } = await pane(p);
     let c = read(calls()[0]);
-    expect([p[0], tabs(c).slice(0, 1), tabs(c).includes("Timing")]).toEqual([p[0], ["Input"], true]);
+    expect([p[0], tabs(c).slice(0, 1), tabs(c).includes("Timing")]).toEqual([p[0], ["Summary"], true]);
     press(c, "th-traj-tab-timing", cx);
     c = frame(v, cx);
     const want = [
