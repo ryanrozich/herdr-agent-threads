@@ -288,12 +288,15 @@ test("a second restored opener does not take the focused pane the first one beca
   expect([b.launcher, b.terminal, b.myPane]).toEqual([false, "t5", "p8"]);
 });
 
-test("a copy that a reload replaced does not keep its pane from the copy after it", () => {
+// Herdr says of a replaced copy's timer that it is done; where it gives no word, the beat grows old.
+test.each([["done", true], ["silent", false]])("a copy that a reload replaced, its timer %s, does not keep its pane from the copy after it", (_name, says) => {
   const world = { focus: "p9", shared: { "threads.trajByTerminal": { t4: { pane: "p9", alone: true } } } };
   const a = opener(world);
   a.cx.flush(0);
   expect([a.v.launcher, a.v.myPane]).toEqual([false, "p9"]);
   // While the first copy's timer beats, the pane is its own: a second copy waits.
+  const task = { over: false, is_done: () => task.over };
+  if (says) a.v.mem.clock = task;
   const b = new Threads();
   const cx = makeCx();
   b.init(H.state.props, cx);
@@ -301,8 +304,9 @@ test("a copy that a reload replaced does not keep its pane from the copy after i
   b.opener.at -= 2000;
   cx.flush(500);
   expect([b.launcher, b.myPane ?? null]).toEqual([true, null]);
-  // A reload stopped the first copy's timers: its entry stays, with a beat that grows old.
-  a.v.mem.beat = Date.now() - 11000;
+  // A reload stopped the first copy's timers: its entry stays.
+  if (says) task.over = true;
+  else a.v.mem.beat = Date.now() - 11000;
   cx.flush(500);
   expect([b.launcher, b.terminal, b.myPane]).toEqual([false, "t4", "p9"]);
 });

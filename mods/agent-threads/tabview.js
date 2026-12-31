@@ -16,6 +16,7 @@ import { harnessOfFile } from "./harness.js";
 import { keepsThinking, mayThink, readThinking, showsThinking, thinkingView, thinkChunks, PROMPT_HEAD } from "./core/thinking.js";
 import { keepsSteps, subFile, newSteps, readSteps, stepList, stepsView } from "./core/steps.js";
 import { LEDGER_KINDS } from "./ledger.js";
+import { thinkPage } from "./thinkmd.js";
 import { summaryLines } from "./sumtab.js";
 import { sessionCounted, turnSheet, stepSheet, num } from "./core/usage.js";
 import { turnTiming, callTiming } from "./core/timing.js";
@@ -98,7 +99,7 @@ export class TabViewMethods {
       // session's own number.
       const h = this.headOf(r);
       const hn = h ? { ...h, n: h.old ? h.n : h.n + dropped } : null;
-      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read);
+      sheet = r.kind === "trh" ? turnTiming(hn) : callTiming(hn, r, read, harnessOfFile(s.file ?? "") === "pi");
     } else sheet = r.kind === "trh" ? turnSheet(s, turn, { dropped }) : stepSheet(s, turn, r.by ?? null, { dropped });
     this.dsheet = { k, r, sheet };
     return sheet;
@@ -221,7 +222,8 @@ export class TabViewMethods {
     let id = null;
     // The subagent's record under its id is the call's own record; in a session that came from
     // a session server the two are copies, told by the call's id on the record.
-    if (a) for (const [k, v] of s.agentIds ?? []) if (v === a || (v?.id != null && v.id === r.call)) { id = k; break; }
+    if (a?.of) id = a.of;
+    else if (a) for (const [k, v] of s.agentIds ?? []) if (v === a || (v?.id != null && v.id === r.call)) { id = k; break; }
     const file = subFile(s.file, harnessOfFile(s.file), id);
     const key = `${s.on ?? ""}|${file ?? `${s.file}#${r.call}`}`;
     // Running by the row's own words, which follow the running rule (core/ledger.js): a
@@ -361,16 +363,21 @@ export class TabViewMethods {
     return e.mark !== turnMark(w.turn) && Date.now() - e.at >= THINK_AGAIN_MS;
   }
   // For the 120 ms timer's own test (fastBusy): a read still running, or one to start (now, or
-  // once THINK_AGAIN_MS has gone by).
+  // once THINK_AGAIN_MS has gone by), or a long text not all made into Markdown yet.
   thinkBusy() {
     const w = this.traj ? this.twant : null;
     const e = w ? this.thinkEntry() : null;
+    if (this.traj && this.dthinkN?.job && !this.dthinkN.asked && !this.resting) return true;
     return Boolean(w) && (!e || Boolean(e.busy) || e.mark !== turnMark(w.turn));
   }
   // From the 120 ms timer: reads the wanted turn's thinking once its tab has stayed put for
   // THINK_SETTLE_MS. One turn's thinking is kept, the last one read.
   thinkTick(cx) {
     const w = this.twant;
+    // Pieces of the shown text not made yet, in this tab or the Message one: another draw makes
+    // more. Asked for once, so a hidden window, which draws nothing, keeps no timer going.
+    if (this.traj && this.dthinkN?.job && !this.dthinkN.asked) { this.dthinkN.asked = true; cx.notify(); }
+    if (!this.traj) this.dthinkN = null;
     // Out of the Inspector, or on to another turn: what was read is let go (a read still
     // running ends at its next chunk, its answer for no one).
     if (this.dthink && (!this.traj || (w && (w.key !== this.dthink.key || w.prompt !== this.dthink.prompt)))) { this.dthink = null; this.thinkTok = (this.thinkTok ?? 0) + 1; }
@@ -413,18 +420,43 @@ export class TabViewMethods {
     this.thinkTok = (this.thinkTok ?? 0) + 1;
     if (this.twant) this.twant.at = 0;
   }
-  // The Thinking tab's lines for row r: the step's thinking as the session has it, the first
-  // THINK_PAGE characters with Show more under them, then one dim line for blocks beside it with
+  // The Markdown page of the detail's text now shown (thinkmd.js thinkPage), one at a time: another
+  // row's, or another tab's, starts its own.
+  textPage(key) { return this.dthinkN?.key === key ? this.dthinkN : (this.dthinkN = { key }); }
+  // text's first page.n characters or so as the Chat's Markdown views (mdView), one for each piece,
+  // with the link rules on them, and how many characters that is. What this draw does not get to,
+  // the next one does (thinkTick asks for it).
+  textViews(t, page, text, id, key) {
+    const { list, shown } = thinkPage(page, text, this.linksFor(), (md) => { const m = this.linkOne(md).md; this.mdParts(m); return m; });
+    const el = !list.length ? null : this.readFont(v_flex().id(`${id}-text`).gap(this.paraGap()).text_size(12).text_color(t.foreground))
+      .children(list.map((md, i) => this.mdView(`${id}-md:${key}:${i}`, md, this.replySelectable())));
+    return { el, shown };
+  }
+  // The Message tab's text for a row of the model's own words (a text between calls, or the
+  // reply): m, msgOf's. null for any other row, whose words are drawn as they are.
+  modelText(t, r, m) {
+    if (!m || (r.lk !== "reply" && r.lk !== "text")) return null;
+    const page = this.textPage(`msg:${r.key}`);
+    page.n = m.n;
+    return this.textViews(t, page, m.text, "th-traj-detail", r.key);
+  }
+  // The Thinking tab's lines for row r: the step's thinking, drawn as the Chat draws a reply
+  // (thinkmd.js; a drag selects and copies it as drawn), the first THINK_PAGE characters or so
+  // with Show more under them, then one dim line for blocks beside it with
   // no text, a read still running or one that failed. With nothing to show, the empty state.
   thinkLines(t, r, inner) {
     const v = thinkingView(this.thinkEntry(), cellOf(r), harnessOfFile(this.sessions[r.si]?.file ?? ""), this.sessions[r.si]?.on ?? null);
-    const page = this.dthinkN?.key === r.key ? this.dthinkN : (this.dthinkN = { key: r.key, n: THINK_PAGE });
-    const text = v.text.length > page.n ? v.text.slice(0, page.n) : v.text;
+    // How far Show more has gone is kept while the row's other tabs are looked at.
+    const file = this.sessions[r.si]?.file;
+    const at = this.dthinkAt?.key === r.key && this.dthinkAt.file === file ? this.dthinkAt : (this.dthinkAt = { key: r.key, file, n: THINK_PAGE });
+    const page = this.textPage(r.key);
+    page.n = at.n;
+    const { el, shown } = this.textViews(t, page, v.text, "th-traj-think", r.key);
     const out = [];
-    if (text) out.push(div().id("th-traj-think-text").w(inner).text_size(12).text_color(t.foreground).child(text));
-    if (text.length < v.text.length) out.push(h_flex().id("th-traj-think-more").w(inner).gap(8).items_center()
-      .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${num(text.length)} of ${num(v.text.length)} characters`))
-      .child(h_flex().id("th-traj-think-all").on_click((_e, cx) => { cx.stop_propagation(); page.n *= 4; cx.notify(); })
+    if (el) out.push(el.w(inner));
+    if (shown < v.text.length) out.push(h_flex().id("th-traj-think-more").w(inner).gap(8).items_center()
+      .child(div().text_size(11.5).text_color(t.dim).child(`Showing the first ${num(shown)} of ${num(v.text.length)} characters`))
+      .child(h_flex().id("th-traj-think-all").on_click((_e, cx) => { cx.stop_propagation(); at.n *= 4; cx.notify(); })
         .flex_none().h(24).px(8).items_center().rounded(5).cursor_pointer().text_size(12).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)).child("Show more")));
     if (v.empty) out.push(this.thinkEmpty(t, v.empty, inner));
     if (v.note) out.push(div().id("th-traj-think-note").w(inner).text_size(11.5).text_color(t.dim).child(v.note));

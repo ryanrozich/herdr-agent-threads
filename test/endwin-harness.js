@@ -75,8 +75,9 @@ export function heldRead(span = SPAN) {
 }
 
 const made = [];
+const isPage = (r) => r.before != null && !r.summary;
 let views = [];
-// The real server for machine `on`. st: rev (hello gives turns as this revision), refuse (every
+// The real server for machine `on`. st: rev and turnRev (hello gives turns, and turn, as this revision), refuse (every
 // request from the end is refused), later (that many first pages answer timeout), failOlder
 // (that many pages before a number answer an error), gate (a promise a page before a number
 // waits on), max (the most bytes one turns reply holds, 65536 at least, whatever the pane asks),
@@ -88,7 +89,9 @@ let views = [];
 export function endServer(on, st = {}) {
   st.reqs = [];
   st.runs = 0;
-  const make = () => createServer({ hash: "endwin-test", gen: `endwin-${++st.runs}`, ...(st.opts ?? {}) });
+  // It runs in the machine's home, as a server there does: it looks a pane's session up in it.
+  const env = () => ({ ...(st.opts?.env ?? process.env), ...(H.machines[on] ? { HOME: H.machines[on].root } : {}) });
+  const make = () => createServer({ hash: "endwin-test", gen: `endwin-${++st.runs}`, ...(st.opts ?? {}), env: env() });
   st.srv = make();
   st.replace = () => { st.srv.close(); st.srv = make(); };
   made.push(st);
@@ -98,8 +101,8 @@ export function endServer(on, st = {}) {
     const end = req.op === "turns" && req.from === "end";
     if (end && st.refuse) return failure(req.id, "bad_request", "from is not a field of turns here");
     if (end && req.before == null && st.later > 0) { st.later--; return failure(req.id, "timeout", "a made-up timeout"); }
-    if (end && req.before != null && st.failOlder > 0) { st.failOlder--; return failure(req.id, "internal", "a made-up failure"); }
-    if (end && req.before != null && st.gate) await st.gate;
+    if (end && isPage(req) && st.failOlder > 0) { st.failOlder--; return failure(req.id, "internal", "a made-up failure"); }
+    if (end && isPage(req) && st.gate) await st.gate;
     if (req.op === "search" && st.failSearch) return failure(req.id, "internal", "a made-up failure");
     if (req.op === "ledger" && st.noLedger) return failure(req.id, "unknown_op", "ledger is not an op here");
     if (req.op === "ledger" && st.failLedger > 0) { st.failLedger--; return failure(req.id, "internal", "a made-up failure"); }
@@ -109,6 +112,7 @@ export function endServer(on, st = {}) {
     if (req.op === "hello" && r.ok) {
       r.ok.hash = req.hash;
       if (st.rev != null && r.ok.capabilities?.turns) r.ok.capabilities.turns.rev = st.rev;
+      if (st.turnRev != null && r.ok.capabilities?.turn) r.ok.capabilities.turn.rev = st.turnRev;
       if (st.noLedger) { delete r.ok.capabilities?.ledger; r.ok.ops = (r.ok.ops ?? []).filter((o) => o !== "ledger"); }
     }
     // A server from before revision 5 of turns does not say what the turns before a page add up to.
@@ -186,7 +190,9 @@ export const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => `prom
 // The requests from the end, the ones for a page before a number, and the pulls from a cursor
 // or from the top.
 export const ends = (st) => st.reqs.filter((r) => r.op === "turns" && r.from === "end");
-export const older = (st) => ends(st).filter((r) => r.before != null);
+// The page of one summary that asks for the count of hidden turns alone (endwin.js countOlder) is not a page of turns.
+export const older = (st) => ends(st).filter(isPage);
+export const tallies = (st) => ends(st).filter((r) => r.summary);
 export const pulls = (st) => st.reqs.filter((r) => r.op === "turns" && r.from !== "end");
 // The line over the list's turns, and each held turn's number as its row shows it.
 export const note = (v) => v.rows().find((r) => r.key === "tail:0")?.text ?? null;

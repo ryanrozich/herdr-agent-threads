@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { frame, scripted, setup } from "./render-harness.js";
+import { words } from "./thinking-words.js";
 import { newSession, apply, parseChunk, nextChunk } from "../mods/agent-threads/core/turns.js";
 import { callView } from "../mods/agent-threads/detail.js";
 
@@ -85,7 +86,6 @@ async function pane([, w, trajPane, dock] = PLACES[1], s = plain(FILE)) {
 }
 const idx = (c, id) => c.findIndex((e) => e[0] === "id" && e[1] === id);
 const has = (c, id) => idx(c, id) >= 0;
-const words = (c) => c.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
 const body = (c) => words(c.slice(idx(c, "th-traj-detail-body")));
 const tabs = (c) => (has(c, "th-traj-tabs") ? words(c.slice(idx(c, "th-traj-tabs"), idx(c, "th-traj-detail-body"))) : null);
 const press = (c, id, cx) => c.slice(idx(c, id)).find((e) => e[0] === "on_click")[1]({ stop_propagation() {} }, cx);
@@ -330,8 +330,15 @@ test("a long thinking shows its first 24,000 characters, says so, and Show more 
   sel(rows(1).find((r) => r.lk === "reply"));
   let c = await read();
   expect(long.length).toBeGreaterThan(24000);
-  expect(body(c).slice(0, 3)).toEqual([long.slice(0, 24000), `Showing the first 24,000 of ${long.length.toLocaleString("en-US")} characters`, "Show more"]);
+  // The cut is at a line (thinkmd.js thinkCut), and every line before it is there, a few more at each draw.
+  const lines = (c) => body(c)[0].split("\n").filter(Boolean);
+  const [, more] = body(c);
+  const shown = Number(/^Showing the first ([\d,]+) of /.exec(more)[1].replace(",", ""));
+  expect(24000 - shown).toBeLessThan(40);
+  for (let k = 0; k < 100 && v.dthinkN.job; k++) c = frame(v, cx);
+  expect(body(c).slice(1, 3)).toEqual([`Showing the first ${shown.toLocaleString("en-US")} of ${long.length.toLocaleString("en-US")} characters`, "Show more"]);
+  expect(lines(c).join("\n")).toBe(long.slice(0, shown));
   press(c, "th-traj-think-all", cx);
-  c = frame(v, cx);
-  expect([body(c)[0] === long, has(c, "th-traj-think-more")]).toEqual([true, false]);
+  do c = frame(v, cx); while (v.dthinkN.job);
+  expect([lines(c).join("\n") === long, has(c, "th-traj-think-more")]).toEqual([true, false]);
 });

@@ -1,0 +1,59 @@
+{
+ "version": 1,
+ "sessions": {
+  "claude:session": {
+   "at": 1793524520000,
+   "pins": [
+    {
+     "id": "1793524350|1858vwm|1",
+     "n": 1,
+     "text": "What does the auth mock warning in the test output mean?",
+     "at": 1793524500000,
+     "seen": {
+      "len": 212,
+      "fu": 0
+     }
+    },
+    {
+     "id": "1793524384|k2v9qe|1",
+     "n": 2,
+     "text": "Fix the flaky login test so it stops timing out in CI [Image #1]",
+     "at": 1793524510000,
+     "seen": {
+      "len": 90,
+      "fu": 0
+     },
+     "anchor": [
+      "md",
+      "0.2"
+     ]
+    },
+    {
+     "id": "1793524420|zz41ab|1",
+     "n": 3,
+     "text": "Add a note on the mock clock",
+     "at": 1793524520000,
+     "seen": {
+      "len": 40,
+      "fu": 1
+     }
+    }
+   ]
+  },
+  "mini|claude:session": {
+   "at": 1793524520000,
+   "pins": [
+    {
+     "id": "1793524350|1858vwm|1",
+     "n": 1,
+     "text": "What does the auth mock warning in the test output mean?",
+     "at": 1793524500000,
+     "seen": {
+      "len": 212,
+      "fu": 0
+     }
+    }
+   ]
+  }
+ }
+}

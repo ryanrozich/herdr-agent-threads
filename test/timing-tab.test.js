@@ -3,7 +3,7 @@
 // that goes from a turn's longest call to its row, and what a session with no call times says.
 // Made-up sessions only.
 import { test, expect } from "bun:test";
-import { frame, scripted, setup } from "./render-harness.js";
+import { frame, scripted, setup, theme } from "./render-harness.js";
 import { callView } from "../mods/agent-threads/detail.js";
 
 setup();
@@ -141,6 +141,29 @@ test("a session with no time for its calls says so on the turn's Timing tab and 
   // No Started, Ended, Took or Waited: only the turn, what the read says came of the call, and the line.
   expect(body(c).slice(0, 6)).toEqual(["This call", "Turn", "1", "Result", "ok", "The list has no times for this agent's calls"]);
   expect(frame(v, cx).some((e) => e[0] === "id" && e[1] === "th-traj-sheet-none")).toBe(false);
+});
+
+test("the timeline of a session with no time for its calls says so in its empty lanes, in one dim line; one with times has its bars and no line", async () => {
+  const strip = async (events) => {
+    const { v, cx } = await pane(PLACES[1], events);
+    v.tlHidden = false;
+    let c = frame(v, cx);
+    for (let k = 0; k < 50 && !c.some((e) => e[0] === "id" && e[1] === "th-tl-lanes"); k++) c = frame(v, cx);
+    const at = c.findIndex((e) => e[0] === "id" && e[1] === "th-tl-none");
+    // The line's own calls: up to its text.
+    const line = at < 0 ? null : c.slice(at, c.findIndex((e, i) => i > at && e[0] === "child" && typeof e[1] === "string") + 1);
+    return { lanes: c.some((e) => e[0] === "id" && e[1] === "th-tl-lanes"), bars: v.tlModel.L.spans.size, line };
+  };
+  const none = await strip(UNTIMED);
+  expect([none.lanes, none.bars, none.line?.at(-1)]).toEqual([true, 0, ["child", "The list has no times for this agent's calls"]]);
+  expect(none.line).toContainEqual(["text_color", theme.dim]);
+  const timed = await strip(TIMED);
+  expect([timed.lanes, timed.bars > 0, timed.line]).toEqual([true, true, null]);
+  // Only a prompt so far, running or stopped: no bar either, and no call the line could speak of.
+  for (const events of [TIMED.slice(0, 1), [TIMED[0], { k: "i" }]]) {
+    const first = await strip(events);
+    expect([first.lanes, first.bars, first.line]).toEqual([true, 0, null]);
+  }
 });
 
 test("the Timing tab's sheet is made once for a row and again when the session has read on", async () => {
