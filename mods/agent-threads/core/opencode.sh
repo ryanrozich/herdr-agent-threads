@@ -22,7 +22,9 @@
 # extract.sh's sixth argument: 4194304 for a session on another machine). OpenCode rewrites a
 # running turn in place, so a read also returns the turns after the last finished one, each
 # time, and "rewind":true tells the pane to drop what it had of them. A {"k":"settle"} event
-# follows the finished turns.
+# follows the finished turns. A read takes 40 prompts, and more only when none of those is
+# finished: OpenCode 1.x writes a prompt's row when it is sent, so any number can wait behind a
+# running turn, and the next read would start at the same place and never reach the later ones.
 set -eu
 cmd=${1:-}
 [ $# -gt 0 ] && shift
@@ -112,25 +114,45 @@ read)
   if v2 "$db"; then
     sql=opencode-read-v2.sql
     none=$(parts "$db") || exit 3
-    q "$db" "select json_object('k', 'file', 'size', count(*), 'head', coalesce(min(id), ''),
+    file=$(q "$db" "select json_object('k', 'file', 'size', count(*), 'head', coalesce(min(id), ''),
         'anchor', (select id from session_message where session_id='$sid' and type in ('user','compaction')
           order by seq limit 1 offset $prev))
-      from session_message where session_id='$sid' and type in ('user','compaction');"
+      from session_message where session_id='$sid' and type in ('user','compaction');")
   else
-    q "$db" "select json_object('k', 'file', 'size', count(*), 'head', coalesce(min(id), ''),
+    file=$(q "$db" "select json_object('k', 'file', 'size', count(*), 'head', coalesce(min(id), ''),
         'anchor', (select id from message where session_id='$sid' and json_extract(data,'\$.role')='user'
           order by time_created, id limit 1 offset $prev))
-      from message where session_id='$sid' and json_extract(data,'\$.role')='user';"
+      from message where session_id='$sid' and json_extract(data,'\$.role')='user';")
   fi
+  printf '%s\n' "$file"
+  here=$(dirname "$0")
+  # The events of $1 prompts, and whether some come to more than the limit.
+  events() {
+    sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
+      -cmd ".parameter set :off $off" -cmd ".parameter set :win $1" -cmd ".parameter set :think $think" -cmd "$none" "$db" < "$here/$sql"
+  }
+  over() { [ "$(printf '%s\n' "$1" | wc -c | tr -d ' ')" -gt "$limit" ]; }
   win=$max
   [ "$win" -gt 40 ] && win=40
-  here=$(dirname "$0")
   while :; do
-    ev=$(sqlite3 -readonly -batch -noheader -cmd ".timeout 3000" -cmd ".parameter set :sid '$sid'" \
-      -cmd ".parameter set :off $off" -cmd ".parameter set :win $win" -cmd ".parameter set :think $think" -cmd "$none" "$db" < "$here/$sql")
-    [ "$(printf '%s\n' "$ev" | wc -c | tr -d ' ')" -gt "$limit" ] && [ "$win" -gt 1 ] || break
+    ev=$(events "$win")
+    over "$ev" && [ "$win" -gt 1 ] || break
     win=$((win / 2))
   done
+  # None of the 40 is finished: all that are left, or half of them and so on while that is over
+  # the limit. The halving stops at 40, whose read above then stands, also where a few more fit.
+  left=${file#*'"size":'}
+  left=$((${left%%,*} - off))
+  [ "$left" -gt "$max" ] && left=$max
+  if [ "$win" -eq 40 ] && [ "$left" -gt 40 ]; then
+    case $ev in *'"k":"chunk","used":0,'*)
+      while [ "$left" -gt 40 ]; do
+        more=$(events "$left")
+        over "$more" || { ev=$more; break; }
+        left=$((left / 2))
+      done ;;
+    esac
+  fi
   printf '%s\n' "$ev" ;;
 seek)
   # How many of the session's prompts come before the first one with this time (in ms), which is
