@@ -117,15 +117,16 @@ import {
   fmtTokens, fmtDuration, fmtClock, fmtTime, fmtBytes, shortModel, fmtPct, cacheLine, cachePct, commandParts, fmtCount, turnSums, addSums, sumsStats,
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
-import { claudePaths, slug, argvSession, recordSession, sessionLines, decide, dividerLabel, candidates } from "./session.js";
+import { decide, dividerLabel } from "./session.js";
+import { claudePaths, findSession, listMtimes } from "./core/locate.js";
 import { SEARCH_PAUSE_MS, ServerSearch, newSince, turnMatch } from "./search.js";
-import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
+import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, hashOfDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, leaveLink } from "./localsrv.js";
-import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, codexArgvSession, pickCodexDaemon, claudeAttach, opencodeAttach, opencodeArgv, etimeMs, pickOpenCode, openCodeLabel, quotePaste, piArgv, piFolder, piStartMs, cursorFolder, cursorStore, cursorArgv, cursorRoots, MARKS, agyBrain, agyArgv, agyFile, UNREAD, unreadOf } from "./harness.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink } from "./localsrv.js";
+import { HARNESS, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, quotePaste, MARKS, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
   rowLines, flattenMd, searchPreview, rowShape, rowTextWidth, replyWidth, readWidth, readType, bubbleMax, ROW, senderLabel, senderParts, senderOrigin, senderIcon, kindWords, noticeTurn, messageOf, isShown, agentReplied, countLabel,
@@ -179,16 +180,21 @@ import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 import { sumsMoved } from "./oldsums.js";
+import { oldLaid } from "./oldlist.js";
+import { fillWaits, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
-import { landingAt, landingDue, landingSeen } from "./landdue.js";
+import { cutPlace, landingAt, landingDue, landingSeen } from "./landdue.js";
+import { MeasuredMethods } from "./measured.js";
+import { ShapeCutMethods } from "./shapecut.js";
 // The hidden agent messages among the turns not held.
 import { hiddenBefore, hiddenMoved, rulesSig } from "./budget.js";
 import { countOk } from "./endwin.js";
 import { FollowPace, notePull, partial, readDue } from "./farfollow.js";
+import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
 import { apartOf } from "./core/held.js";
@@ -196,6 +202,7 @@ import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, l
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder();
+machinesDue();
 // The rows the debug report gives a detail string for, at most (report()).
 const DETAIL_ROWS = 400;
 // How often a read waiting for the window's turn (budget.js takeRead) asks again.
@@ -226,7 +233,7 @@ const TURN_KEYED = Object.freeze([
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
   ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
-  ["landDue", ["row", "key", "or", "head"], { lazy: true }],
+  ["landDue", ["row", "key", "or", "head"], { lazy: true }], ["tfit", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
 ]);
 // Fields keyed by turn that a trim does not move: it starts them over (guard, dropAnchor,
@@ -753,21 +760,13 @@ function remember(terminal, pane, key = MAP_KEY, extra = null) {
 
 // ---- finding the session ----------------------------------------------------------------
 
-// at: where the session is, { on, home } for another machine (its name and home there), or
-// null for this computer. A test pane's claudeHome is this computer's, so it is not used there.
-function paths(claudeHome, at = null) {
-  const P = claudePaths(at?.home ?? home(), at ? null : claudeHome);
-  P.show = (p) => p.replace(P.root, claudeHome ? "claude-home" : "~/.claude");
-  return P;
-}
-
 // The mod's scripts' texts, read once from its own folder, and their hash (remote.js coreHash), which
 // names the folder they are kept in on another machine. null while one cannot be read.
 // Each file is hashed as its own read brings it, one after another: Herdr ends work that runs
 // too long without a break, and all of them in one go came to that on a busy computer, where the
 // pane then said "Reading" for good. Panes that ask at once share one read.
 let coreTexts = null;
-let coreRun = sharedRun(10000);
+const coreRun = sharedRun(10000);
 async function readCore() {
   return coreTexts ?? coreRun(async () => {
     const by = new Map();
@@ -818,8 +817,9 @@ function runSh(at, name, args) {
   return at?.on ? shOn(at, name, args) : exec("sh", [SCRIPT(name), ...args]);
 }
 
-async function locate(at, ...args) {
-  const r = await runSh(at, "locate.sh", args).catch(() => null);
+// What a script prints, trimmed, or null when it fails or finds nothing.
+async function scriptOut(at, name, args) {
+  const r = await runSh(at, name, args).catch(() => null);
   return r && r.code === 0 ? r.stdout.trim() : null;
 }
 
@@ -884,7 +884,7 @@ function forgetMachine(on, m = null) {
 }
 // The question machineOf asks once for the window (onceask.js), and a server's start (startServer).
 const askKey = (on) => `machine ${on ?? ""}`;
-const startKey = (on) => `start ${on ?? ""}`;
+const startKey = (on, hash) => `start ${on ?? ""} ${hash}`;
 // The machines whose scripts a call found missing: their next look writes them all again.
 const rewrite = () => (windowState().rewrite ??= new Set());
 // How long Herdr lets the copy of the scripts to a machine run: half a megabyte where it cannot
@@ -998,9 +998,7 @@ async function serverAgain(on) {
   if (!serverDue(on)) return false;
   const m = machines().get(on).m;
   serverOffs().set(on, { n: serverOffs().get(on)?.n ?? 0, at: Date.now() + MACHINE_MS });
-  const core = await readCore();
-  if (!core) return false;
-  const got = await helloServer(on, m.dir, core.hash);
+  const got = await helloServer(on, m.dir, hashOfDir(m.dir));
   if (machines().get(on)?.m !== m) return false;
   Object.assign(m, got);
   return got.server;
@@ -1018,14 +1016,14 @@ const SERVER_START_FAR_MS = 10000;
 // the name is taken. One that has just ended stays listed a moment longer: once the list drops
 // it, the server is started. Gives what the ask gave ({ h }) once one answers, within SERVER_START_MS (on another
 // machine SERVER_START_FAR_MS: each hello crosses the network); false when the start fails or
-// nothing answers in time. One start per machine at a time in a window. A Herdr
+// nothing answers in time. One start per machine and version at a time in a window. A Herdr
 // mod has no setTimeout, so the hellos themselves (each one an exec) pace the wait. A hello that
 // could not run at all ends at once, so a short sleep on this computer paces those: without it a
 // dropped link gets hundreds of calls in the 10 s. ask: what asks whether it answers (wsOnce on
 // this computer).
 function startServer(on, dir, hash, ask = helloOnce) {
   askStep(askKey(on));
-  return askOnce(startKey(on), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)) ?? (on ? null : windowState().ws?.owner?.mem ?? null), lost: false });
+  return askOnce(startKey(on, hash), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)) ?? (on ? null : windowState().ws?.owner?.mem ?? null), lost: false });
 }
 // On this computer only the window's link asks for a server, so a start ends, with no terminal run,
 // once the window has none (the switch turned off). One opened meanwhile joins it.
@@ -1040,7 +1038,7 @@ async function startServerNow(on, dir, hash, ask) {
       ran = true;
       if (!(await runServer(on, dir, hash))) return false;
     }
-    askStep(startKey(on));
+    askStep(startKey(on, hash));
     const h = await ask(on, dir, hash);
     if (h.h || (h.why !== "no answer" && h.code !== 7)) return h.h ? h : false;
     if (on && h.code == null) await exec("sh", ["-c", "sleep 0.5"]).catch(() => null);
@@ -1096,8 +1094,7 @@ async function rpcOn(on, op, fields, owner = null, ms = null) {
   let r = await send();
   // No server running there any more (its idle time ran out, or its terminal was ended): one
   // is started again as a terminal and the request sent once more.
-  const hash = r?.code === 7 && at.m?.server ? (await readCore())?.hash : null;
-  if (hash && (await startServer(on, at.dir, hash))) r = await send();
+  if (r?.code === 7 && at.m?.server && (await startServer(on, at.dir, hashOfDir(at.dir)))) r = await send();
   let j = lineOf(r);
   if (!j && !SERVER_WHY[r?.code] && r?.code !== 127) j = lineOf((r = await send()));
   if (!j) {
@@ -1182,8 +1179,12 @@ function serverAddr(file) {
 async function machineOf(on, said = null, owner = null) {
   const map = machines();
   const was = map.get(on);
-  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) return was.m ?? was.ask;
-  const ask = askOnce(askKey(on), () => askMachine(on, said), { owner });
+  const askNow = () => askOnce(askKey(on), () => askMachine(on, said), { owner });
+  if (was && Date.now() - was.at < MACHINE_MS && (was.m || asking(was.ask))) {
+    if (was.due != null) askBeside(on, was, readCore, askNow).catch(() => null);
+    return was.m ?? was.ask;
+  }
+  const ask = askNow();
   map.set(on, { ask, at: Date.now() });
   const m = await ask;
   const rec = map.get(on);
@@ -1191,36 +1192,8 @@ async function machineOf(on, said = null, owner = null) {
   return m;
 }
 
-async function listFolder(at, dir) {
-  const out = await locate(at, "list", dir);
-  return (out ?? "").split("\n").filter(Boolean).map((l) => {
-    const [mtime, size, ...rest] = l.split(" ");
-    return { mtime: Number(mtime) * 1000, size: Number(size), path: rest.join(" ") };
-  });
-}
-
-// A Codex session file's first line never changes: its folder, start and origin, by fileKey.
-const codexMeta = new Map();
-
-// The last write of each file, in ms, by path (locate.sh mtimes).
-async function listMtimes(at, files) {
-  const out = await locate(at, "mtimes", ...files);
-  const m = new Map();
-  for (const l of (out ?? "").split("\n")) {
-    const at = l.indexOf(" ");
-    if (at > 0) m.set(l.slice(at + 1), Number(l.slice(0, at)) * 1000);
-  }
-  return m;
-}
-
-async function heldIds(at, root, pid) {
-  const out = await locate(at, "held", root, String(pid ?? ""));
-  return new Set((out ?? "").split("\n").filter(Boolean));
-}
-
-// Terminal -> transcript, in this order:
-// foreground pid -> <claude home>/sessions/<pid>.json, then --resume/--session-id in argv,
-// then the transcripts for the folder (a guess, with up to five to choose from).
+// Terminal -> transcript: what Herdr says of the terminal here, and the lookup from that in
+// core/locate.js, which the session server's op locate runs too.
 // A terminal on another machine ("m1/t4") is looked up the same way on that machine, and what
 // is found carries its name (on).
 async function resolve(address, claudeHome, current = null, shown = null, left = null, owner = null, sign = null) {
@@ -1268,8 +1241,6 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   const term = terminals().find((t) => t.address === address);
   if (!term) return { kind: "gone" };
   const pane = panes().find((p) => p.terminal === address);
-  const P = paths(claudeHome, at);
-  const tried = {};
   let info = {};
   try { info = JSON.parse((await (at?.get ?? hc(["get", address, "--json"]))).stdout); } catch { /* keep going */ }
   const fg = info.foreground ?? {};
@@ -1293,270 +1264,35 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   const cwds = [...new Set([fg.cwd, pane?.cwd, term.cwd, info.cwd].filter(Boolean)
     .flatMap((c) => [c, c.replace(/^\/private(?=\/(tmp|var|etc)\/)/, "")]))];
   const harness = harnessOf(fg, pane);
-  if (harness === "codex") return resolveCodex(at, { argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "pi") return resolvePi(at, { argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "cursor") return resolveCursor(at, { argv, pid, cwd, cwds, cmd }, current);
-  if (harness === "opencode") return resolveOpenCode(at, { argv, pid, cwd, cwds, cmd, title: info.title ?? pane?.title ?? term.title }, current);
-  if (harness === "antigravity") return resolveAntigravity(at, { argv, pid, cwd, cmd });
-  const who = { claude, live, pid, cwd };
-  tried.program = { what: "Program in pane", detail: `${claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?"}${pid ? ` · pid ${pid}` : ""}`, ok: claude };
-  const fromArgv = argvSession(argv);
-  tried.argv = {
-    what: "Session id in arguments", ok: Boolean(fromArgv),
-    detail: fromArgv ? fromArgv.slice(0, 8) : argv.includes("--fork-session") ? "--fork-session writes a new id" : "no --resume or --session-id",
-  };
-  let id = null;
-  let via = null;
-  let told = null;
-  if (live && pid) {
-    const path = P.record(pid);
+  const other = harness && harness !== "claude";
+  const r = await findSession(lookupOn(at, claudeHome), {
+    harness: other ? harness : live ? "claude" : null,
+    argv, pid, cwd, cwds, current, shown, left, title: info.title ?? pane?.title ?? term.title,
+  });
+  const what = other ? cmd : claude ? `claude${version ? ` ${version}` : ""}` : cmd || "?";
+  const first = { what: "Program in pane", detail: `${what}${pid ? ` · pid ${pid}` : ""}`, ok: Boolean(other || claude) };
+  // A step that ends in a time is worded here, in this computer's clock.
+  const tried = r.tried.map(({ at: ts, ...step }) => (ts == null ? step : { ...step, detail: `${step.detail}${when(ts)}` }));
+  return { ...r, ...(other ? { harness, claude: false, live: true } : { claude, live }), pid, cwd, tried: [first, ...tried] };
+}
+
+// What the lookup (core/locate.js, io) runs and reads, here or on the machine at names. claudeHome
+// is this computer's (a test pane sets it), so it is not used on another.
+function lookupOn(at, claudeHome = null) {
+  const where = at?.home ?? home();
+  return {
+    script: (name, args) => scriptOut(at, name, args),
     // A read there that cannot run marks the lookup lost (a missing file is null, not a failure).
-    // There, its record, its transcript and that one's copy come in one call.
-    if (at) told = sessionLines(await runSh(at, "locate.sh", ["session", P.root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null));
-    if (at && !told && !at.lost) at.sign?.();
-    const text = told ? told.text : at?.lost ? null : await (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
-    id = recordSession(text);
-    tried.record = { what: "Live session record", detail: `${P.show(path)}${id ? ` · ${id.slice(0, 8)}` : text == null ? " missing" : " names no session"}`, ok: Boolean(id) };
-    if (id) via = "record";
-  } else {
-    tried.record = { what: "Live session record", detail: "no claude process to look up", ok: false };
-  }
-  if (!id && fromArgv) { id = fromArgv; via = "argv"; }
-  // claude attach <id|name>: a background session (claude --bg), whose own record names it.
-  const attach = claudeAttach(argv);
-  if (!id && attach && cmd === "claude") {
-    const sid = await locate(at, "claude-bg", P.sessions, attach);
-    tried.attach = { what: "Background session it attached to", detail: sid ? sid.slice(0, 8) : `no claude --bg session ${attach}`, ok: Boolean(sid) };
-    if (sid) { id = sid; via = "attach"; }
-  }
-  const order = () => ["program", "argv", "record", "attach", "copy", "file", "newest"].map((k) => tried[k]).filter(Boolean);
-  if (id) {
-    if (told?.id !== id) told = null;
-    let file = told ? told.file : await locate(at, "find", P.root, id);
-    if (file) {
-      // Claude Code went on in a copy of the conversation under a new id (after a login to
-      // another account), and its record can still name the id it left: the newest copy
-      // written after that file, unless another live claude records it (issue 540).
-      const copy = told ? told.copy : await locate(at, "copy", P.root, file, String(pid ?? ""));
-      const recorded = id;
-      if (copy) {
-        tried.copy = { what: "Copy Claude Code went on in", detail: `${idOf(copy).slice(0, 8)} · the session record still names ${id.slice(0, 8)}`, ok: true };
-        id = idOf(copy);
-        file = copy;
-      }
-      // Another file than the one shown that went on from its end is its copy (copyOf): it takes
-      // that session's place in the pane (adopt), where a /clear's new session follows it.
-      const back = Boolean(shown && current && left && left === file && shown !== file);
-      const moved = back || (shown && current && shown !== file && (await locate(at, "same-start", shown, file)));
-      if (moved && !copy) tried.copy = back ? { what: "Session Claude Code went back to", detail: `${id.slice(0, 8)} · the pane left it for its copy`, ok: true } : { what: "Copy Claude Code went on in", detail: `${id.slice(0, 8)} · the session record names it`, ok: true };
-      // copied: which of the two the lookup saw, for the debug report ("left": the record
-      // still names the session Claude Code left; "named": it names the copy; "back": it names
-      // the session the pane had left for a copy).
-      return { kind: "found", id, file, via, ...who, guess: false, ...(moved ? { copyOf: current } : {}), ...(copy ? { copied: "left", leftId: recorded } : back ? { copied: "back" } : moved ? { copied: "named" } : {}), tried: order() };
-    }
-    tried.file = { what: "Transcript for that id", detail: `${id.slice(0, 8)}….jsonl not written yet`, ok: false };
-    // A fresh claude writes its transcript with the first prompt.
-    if (live) return { kind: "pending", id, via, ...who, tried: order(), watch: P.projects };
-  }
-  let choices = [];
-  if (cwd) {
-    let dir = null;
-    for (const c of cwds) if (!dir) dir = await locate(at, "folder", P.projects, slug(c));
-    for (const c of cwds) if (!dir) dir = await locate(at, "folder", P.projects, slug(c), JSON.stringify(c).slice(1, -1));
-    const files = dir ? await listFolder(at, dir) : [];
-    choices = candidates(files, files.length ? await heldIds(at, P.root, pid) : new Set(), 5);
-    tried.newest = {
-      what: "Newest transcript in project folder", ok: choices.length === 1,
-      detail: !choices.length ? `none for ${tilde(cwd)}`
-        : choices.length === 1 ? `${idOf(choices[0].path).slice(0, 8)} · modified ${when(choices[0].mtime)}`
-          : `${choices.length} candidates in ${tilde(cwd)}, too close to call`,
-    };
-    if (choices.length && live)
-      return { kind: "found", id: idOf(choices[0].path), file: choices[0].path, via: "cwd", ...who, guess: true, choices, tried: order() };
-  } else {
-    tried.newest = { what: "Newest transcript in project folder", detail: "the terminal reports no folder", ok: false };
-  }
-  return { kind: "none", ...who, tried: order(), choices };
-}
-
-// A Codex process keeps its session file open, which names it exactly (codex --no-daemon).
-// Plain codex runs the session in Codex's app-server daemon, which holds the file instead
-// (pickCodexDaemon). Codex writes no file until the first prompt, so a process with none is
-// waiting for one.
-async function resolveCodex(at, { argv, pid, cwd, cwds, cmd }, current) {
-  const who = { harness: "codex", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const open = pid ? await locate(at, "codex-open", String(pid)) : null;
-  const openStep = { what: "Session file the process has open", detail: open ? idOf(open).slice(0, 8) : "none", ok: Boolean(open) };
-  if (open) return { kind: "found", id: idOf(open), file: open, via: "open file", ...who, guess: false, tried: [program, openStep] };
-  const named = codexArgvSession(argv);
-  if (named) {
-    const file = await locate(at, "codex-find", named);
-    if (file) return { kind: "found", id: named, file, via: "argv", ...who, guess: false, tried: [program, openStep] };
-  }
-  // The files Codex's app servers hold; each one's first line is read once (codexMeta).
-  const paths = ((await locate(at, "codex-held")) ?? "").split("\n").filter(Boolean);
-  const metaKey = (p) => fileKey(at?.on, p);
-  const fresh = paths.filter((p) => !codexMeta.has(metaKey(p)));
-  if (fresh.length) {
-    for (const l of ((await locate(at, "codex-meta", ...fresh)) ?? "").split("\n")) {
-      try { const m = JSON.parse(l); codexMeta.set(metaKey(m.path), m); } catch { /* not a line */ }
-    }
-    if (codexMeta.size > 500) for (const k of [...codexMeta.keys()].slice(0, 250)) codexMeta.delete(k);
-  }
-  const mtimes = paths.length ? await listMtimes(at, paths) : new Map();
-  const held = paths.map((p) => codexMeta.get(metaKey(p))).filter(Boolean).map((m) => ({ ...m, mtime: mtimes.get(m.path) ?? m.mtime }));
-  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
-  const where = cwds ?? [cwd].filter(Boolean);
-  const resumed = (argv ?? []).includes("resume");
-  const near = held.some((f) => where.includes(f.cwd));
-  const peers = near && pid && cwd ? Number(await locate(at, "codex-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickCodexDaemon(held, where, age == null ? null : Date.now() - age, { peers, current, resumed });
-  const daemonStep = {
-    what: "Session file the Codex daemon has open",
-    detail: !pick.file ? "none yet" : `${idOf(pick.file).slice(0, 8)}${pick.choices.length ? ` · ${pick.choices.length} in this folder` : ""}${peers ? ` · ${plural(peers + 1, "Codex terminal")} here` : ""}`,
-    ok: Boolean(pick.file),
+    // Once lost, none is tried: its answer would be as long in coming.
+    read: async (path) => {
+      if (at?.lost) return null;
+      at?.sign?.();
+      return (at ? readTextFile(path, { on: at.on }) : readTextFile(path)).catch((e) => { if (at) { at.lost = true; at.why = errLine(e); } return null; });
+    },
+    // On another machine a process's record and the two lookups after it come in one call.
+    session: at ? (root, pid) => runSh(at, "locate.sh", ["session", root, String(pid)]).then((r) => (r.code === 0 ? r.stdout : null), () => null) : null,
+    home: where, claude: claudePaths(where, at ? null : claudeHome), key: (p) => fileKey(at?.on, p), tilde,
   };
-  const tried = [program, openStep, daemonStep];
-  const choices = pick.choices.map((x) => ({ mtime: x.mtime, size: null, path: x.path }));
-  if (pick.file) return { kind: "found", id: idOf(pick.file), file: pick.file, via: "daemon", ...who, guess: pick.guess, choices, tried };
-  const watch = await locate(at, "codex-dir");
-  return { kind: "pending", id: null, via: null, ...who, tried, watch };
-}
-
-// OpenCode records no process for a session, so the terminal title, its folder and its start time
-// decide (pickOpenCode).
-async function resolveOpenCode(at, { argv, pid, cwd, cwds, cmd, title }, current) {
-  const who = { harness: "opencode", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const script = async (...args) => {
-    const r = await runSh(at, "core/opencode.sh", args).catch(() => null);
-    return r && r.code === 0 ? r.stdout.trim() : null;
-  };
-  const db = await script("db");
-  if (!db) return { kind: "none", ...who, tried: [program, { what: "OpenCode's database", detail: "not found", ok: false }], choices: [] };
-  // opencode attach <url>: the sessions are the server's, under --dir or the server's folder.
-  const attach = opencodeAttach(argv);
-  const tried = [program];
-  if (attach) {
-    const dir = attach.dir ?? (attach.local ? await script("server-dir", String(attach.port)) : null);
-    tried.push({ what: "Folder of the OpenCode server", detail: dir ? tilde(dir) : attach.local ? "server not found" : `${attach.url} is on another machine`, ok: Boolean(dir) });
-    if (dir) cwds = [dir, dir.replace(/^\/private(?=\/(tmp|var|etc)\/)/, ""), ...cwds];
-  }
-  const lines = (await script("sessions", db, ...cwds)) ?? "";
-  const list = lines.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await script("peers", String(pid), cwd)) || 0 : 0;
-  const file = (id) => `${db}#${id}`;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, opencodeArgv(argv), current, title);
-  const step = {
-    what: "Sessions in this folder since the process started",
-    detail: !pick.id ? "none yet" : `${pick.id.slice(0, 12)}${peers ? ` · ${plural(peers + 1, "OpenCode terminal")} here` : ""}`,
-    ok: Boolean(pick.id),
-  };
-  const choices = pick.choices.map((x) => ({ mtime: x.updated, size: null, path: file(x.id), label: openCodeLabel(x) }));
-  tried.push(step);
-  if (!pick.id) return { kind: "pending", id: null, via: null, ...who, tried, watch: dirname(db), choices };
-  return { kind: "found", id: pick.id, file: file(pick.id), via: pick.via, ...who, guess: pick.guess, choices, tried };
-}
-
-// Pi keeps no session file open and records no process, so its sessions folder for the working
-// directory, the process's start time and the command line decide, as for OpenCode
-// (pickOpenCode). Pi writes only the session it is on, so a file's last write is when its last
-// turn ran.
-async function resolvePi(at, { argv, pid, cwd, cwds, cmd }, current) {
-  const who = { harness: "pi", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const root = (await locate(at, "pi-dir")) ?? `${at?.home ?? home()}/.pi/agent/sessions`;
-  const named = piArgv(argv);
-  // --session <path>: that file. One not written yet reads as missing until it is.
-  if (named.path)
-    return { kind: "found", id: named.id, file: named.path, via: "argv", ...who, guess: false, tried: [program] };
-  let dir = null;
-  let files = [];
-  for (const c of cwds) {
-    if (files.length) break;
-    dir = piFolder(root, c);
-    files = (await listFolder(at, dir)).filter((f) => harnessOfFile(f.path) === "pi");
-  }
-  const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: piStartMs(f.path) ?? f.mtime, updated: f.mtime, busy: f.mtime }));
-  const byId = named.id ? list.find((x) => x.id === named.id || x.id.startsWith(named.id)) : null;
-  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await locate(at, "pi-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: byId?.id ?? null, cont: named.cont }, current, null);
-  const step = {
-    what: "Sessions in this folder since the process started",
-    detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Pi terminal")} here` : ""}`,
-    ok: Boolean(pick.id),
-  };
-  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate(at, "pi-label", x.path)) || null })));
-  const found = pick.id && list.find((x) => x.id === pick.id);
-  // A fresh Pi writes its file with the first reply; the folder may not exist before then.
-  if (!found) return { kind: "pending", id: null, via: null, ...who, tried: [program, step], watch: files.length ? dir : root, choices };
-  return { kind: "found", id: found.id, file: found.path, via: pick.via, ...who, guess: pick.guess, choices, tried: [program, step] };
-}
-
-// A Cursor process keeps its chat's store open, and the store's path names the chat id; its
-// transcript is written with the first reply, under Cursor's data folder (cursorRoots). Without that, --resume <id>,
-// else the folder's newest transcript since the process started, as for Pi.
-async function resolveCursor(at, { argv, pid, cwd, cwds, cmd }, current) {
-  const who = { harness: "cursor", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const store = pid ? cursorStore(await locate(at, "cursor-open", String(pid))) : null;
-  const openStep = { what: "Chat the process has open", detail: store ? store.id.slice(0, 8) : "none", ok: Boolean(store) };
-  // The transcripts' folder first: a newer Cursor keeps the store elsewhere (cursorRoots).
-  const roots = cursorRoots((await locate(at, "cursor-dir")) ?? `${at?.home ?? home()}/.cursor`, store);
-  const data = roots[0];
-  const named = cursorArgv(argv);
-  const id = store?.id ?? named.id;
-  if (id) {
-    let file = null;
-    for (const r of roots) if (!file) file = await locate(at, "cursor-find", r, id);
-    const via = store ? "open file" : "argv";
-    if (file) return { kind: "found", id, file, via, ...who, guess: false, tried: [program, openStep] };
-    if (store) return { kind: "pending", id, via, ...who, tried: [program, openStep], watch: `${data}/projects` };
-  }
-  let dir = null;
-  let files = [];
-  for (const c of cwds) {
-    if (files.length) break;
-    dir = cursorFolder(data, c);
-    const out = await locate(at, "cursor-list", dir);
-    files = (out ?? "").split("\n").filter(Boolean).map((l) => {
-      const [mtime, size, ...rest] = l.split(" ");
-      return { mtime: Number(mtime) * 1000, size: Number(size), path: rest.join(" ") };
-    });
-  }
-  const list = files.map((f) => ({ id: idOfFile(f.path), path: f.path, created: f.mtime, updated: f.mtime, busy: f.mtime }));
-  const age = pid ? etimeMs(await locate(at, "etime", String(pid))) : null;
-  const peers = pid && cwd ? Number(await locate(at, "cursor-peers", String(pid), cwd)) || 0 : 0;
-  const pick = pickOpenCode(list, age == null ? null : Date.now() - age, peers, { id: null, cont: named.cont }, current, null);
-  const step = {
-    what: "Chats in this folder since the process started",
-    detail: !pick.id ? "none yet" : `${pick.id.slice(0, 8)}${peers ? ` · ${plural(peers + 1, "Cursor terminal")} here` : ""}`,
-    ok: Boolean(pick.id),
-  };
-  const choices = await Promise.all(pick.choices.map(async (x) => ({ mtime: x.updated, size: null, path: x.path, label: (await locate(at, "cursor-label", x.path)) || null })));
-  const found = pick.id && list.find((x) => x.id === pick.id);
-  if (!found) return { kind: "pending", id: null, via: null, ...who, tried: [program, openStep, step], watch: files.length ? dir : `${data}/projects`, choices };
-  return { kind: "found", id: found.id, file: found.path, via: pick.via, ...who, guess: pick.guess, choices, tried: [program, openStep, step] };
-}
-
-// An agy process keeps its conversation's folder open (<data>/brain/<id>), which names it
-// exactly; its transcript is written with the first prompt. Else --conversation <id>.
-async function resolveAntigravity(at, { argv, pid, cwd, cmd }) {
-  const who = { harness: "antigravity", claude: false, live: true, pid, cwd };
-  const program = { what: "Program in pane", detail: `${cmd}${pid ? ` · pid ${pid}` : ""}`, ok: true };
-  const brain = pid ? agyBrain(await locate(at, "agy-open", String(pid))) : null;
-  const openStep = { what: "Conversation the process has open", detail: brain ? brain.id.slice(0, 8) : "none yet", ok: Boolean(brain) };
-  const data = brain?.data ?? (await locate(at, "agy-dir")) ?? `${at?.home ?? home()}/.gemini/antigravity-cli`;
-  const id = brain?.id ?? agyArgv(argv).id;
-  if (!id) return { kind: "pending", id: null, via: null, ...who, tried: [program, openStep], watch: `${data}/brain` };
-  const file = agyFile(data, id);
-  const via = brain ? "open file" : "argv";
-  const written = (await listFolder(at, dirname(file))).some((f) => f.path.endsWith("/transcript_full.jsonl"));
-  if (!written) return { kind: "pending", id, via, ...who, tried: [program, openStep], watch: `${data}/brain` };
-  return { kind: "found", id, file, via, ...who, guess: false, tried: [program, openStep] };
 }
 
 // What a session's file takes to read one chunk.
@@ -2003,9 +1739,10 @@ export default class Threads extends View {
     this.mem.clock = cx.timer.every(1000, (cx) => hostScope(() => {
       if (this.forgotten) return;
       // This copy is alive; the copies a reload replaced let go (budget.js sweepGhosts), unless
-      // this timer itself was held up (a sleep). A read of the scripts that one of them began
-      // ended with it: the next to need them begins its own.
-      if (this.mem) { const at = Date.now(); if ((this.lastTick == null || at - this.lastTick <= TICK_GAP) && sweepGhosts(this.mem, at)) coreRun = sharedRun(10000); this.mem.beat = at; pruneWindow(); }
+      // this timer itself was held up (a sleep). A read of the scripts that one of them began, or a
+      // pane that closed, ended with it: it is made again.
+      if (this.mem) { const at = Date.now(); if ((this.lastTick == null || at - this.lastTick <= TICK_GAP) && sweepGhosts(this.mem, at)) coreRun.left = true; this.mem.beat = at; pruneWindow(); }
+      if (coreRun.left) coreRun.again();
       this.watchRead(cx);
       this.lookWatch(cx);
       this.wsTend(cx);
@@ -2407,6 +2144,7 @@ export default class Threads extends View {
   // failed keeps running this code: it draws a note (render) and its timers do nothing.
   forget() {
     if (this.forgotten) return;
+    coreRun.left = true;
     // The sessions first: they are what the memory is, whatever the calls below do. One another
     // pane still holds stays whole for it (leaveWindow lets go of this pane's hold; the last
     // holder empties it).
@@ -4302,7 +4040,7 @@ export default class Threads extends View {
   localOn() { return this.serverLocal === true && !localNo(); }
   // Whether this computer's link is up, opened for the window first if need be (localLink).
   // Never when localOn is false: no link is opened, and no server started here.
-  wsUp(cx) { return this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false); }
+  wsUp(cx) { return linkTurn(this, () => this.wsUp(cx)) ?? (this.localOn() ? localLink(cx, this, { info: localWsInfo, mod: wsModule, shown: windowShown, backoff: this.wsBackoff }).ready() : Promise.resolve(false)); }
   // The switch turned off: this pane no longer follows through the link, and once no pane
   // does, the window lets it go. Left open, a link with nothing to follow would see the server
   // end after its idle time, and reconnecting would start the server here again, switch off.
@@ -4333,7 +4071,7 @@ export default class Threads extends View {
   // Before that, a link its pane has left, or that will never open, is let go (localsrv.js endLeft).
   wsTend(cx) {
     const w = windowState();
-    endLeft();
+    endLeft(this);
     const link = w.ws;
     if (!link || link.state === "down") return;
     const s = this.current();
@@ -4610,6 +4348,8 @@ export default class Threads extends View {
     this.dropAnchor();
     this.stay = null;
     this.stayPad = 0;
+    // A landing's later asks name a turn by the number it had.
+    this.landN = (this.landN ?? 0) + 1;
     this.win.reset();
     this.capKey = null;
     this.viewEndKey = null;
@@ -4858,7 +4598,7 @@ export default class Threads extends View {
     const gen = (this.watchGen = (this.watchGen ?? 0) + 1);
     cx.spawn(async (cx) => {
       // The folder's real path, then the transcripts in it.
-      const [real, ...names] = ((await locate(null, "names", dir)) ?? "").split("\n");
+      const [real, ...names] = ((await scriptOut(null, "locate.sh", ["names", dir])) ?? "").split("\n");
       // Emptied meanwhile by a reload that failed, which stops no task (forget).
       if (this.forgotten) return;
       // Transcripts already in the folder are other sessions, not a new one of ours.
@@ -5190,7 +4930,7 @@ export default class Threads extends View {
       const goesOn = this.rowJob && this.rowJob.began !== this.renders;
       this.buildStep(status, key, rest, other);
       if (goesOn) this.textInView(true);
-    }
+    } else if (this.rowJob && this.renderOpen) this.dropBuild();
     // Only the running turn depends on the selection (one-line row, or the card when
     // selected), and it is always the last item, so moving the selection rebuilds nothing.
     // The running turn's own row: last, or followed by its open steps and its answer so far.
@@ -5653,6 +5393,7 @@ export default class Threads extends View {
     this.otherLeft = 0;
     // Not turns the opening's rows do not hold yet (openHeld): they are shaped when taken in.
     if (!this.opening?.behind) { this.shapeInView(status); this.textInView(); }
+    const hold = fillWaits(this);
     const left = [];
     // Nearest the newest first when following, where the view is. Once this draw's time is
     // spent the rest wait as they are, without a look at each.
@@ -5661,7 +5402,7 @@ export default class Threads extends View {
     const cg = order.length ? this.closedLookNow() : null;
     for (let k = 0; k < order.length; k++) {
       const i = order[k];
-      if ((this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft += order.length - k; for (; k < order.length; k++) left.push(order[k]); break; }
+      if (hold || (this.shapeSpent ?? 0) > this.shapeMax()) { this.shapeLeft += order.length - k; for (; k < order.length; k++) left.push(order[k]); break; }
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.turn) continue;
       const sh = this.shape(r.turn);
@@ -8005,7 +7746,7 @@ export default class Threads extends View {
     const cost = this.shapeCost(turn, text);
     if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return e?.memo ?? this.blankShape(); }
     const t0 = now();
-    const sh = this.reshape(turn, live, q, P, why, text);
+    const sh = this.shapeWhole(turn, live, q, P, why, text);
     this.shapeLearn(turn, text, now() - t0);
     const n = e ?? { key: null, memo: null, fast: null, kept: null };
     n.key = key;
@@ -8123,7 +7864,7 @@ export default class Threads extends View {
     if (own && this.textAt === this.renders) return;
     const spent = this.shapeSpent;
     if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
-    for (const { key } of (this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0]))) {
+    for (const { key } of jumpBlanks(this).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
       const i = this.baseIndex.get(key);
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.shape?.blank) continue;
@@ -8508,6 +8249,7 @@ export default class Threads extends View {
   trackOff(slots, range) {
     const ask = this.scrollAsk;
     this.scrollAsk = null;
+    if (this.landLate?.done) this.landLate = null;
     const pos = scrollPos(this.scroll);
     this.listPos = pos;
     // With the read, the height is Herdr's too (view): the list is laid out at a new height, its
@@ -8694,6 +8436,7 @@ export default class Threads extends View {
     const lift = Math.ceil(this.landLift ?? 0);
     const want = Math.max(0, Math.min(pre[i] - late.y, pre[slots.length] - this.listH) - lift);
     this.takePlan(anchorPlan(pre, want, this.offNow(), this.listH) ?? anchorPlan(pre, want, want - 1, this.listH), cx);
+    if (late.stay && this.scrollAsk) this.scrollAsk.stay = true;
   }
   takePlan(plan, cx) {
     if (!plan) return;
@@ -9021,7 +8764,7 @@ export default class Threads extends View {
     const w = this.openWait;
     if (w && w.key !== key) { this.openWait = null; if (this.mayOpen(w)) this.toggle(w.key, cx); }
     this.sel = key;
-    this.follow = false;
+    this.follow = this.toBottom = false;
     const gen = (this.openGen = (this.openGen ?? 0) + 1);
     this.openWait = { key, gen, filtering: Boolean(this.filtering) };
     this.after(cx, OPEN_WAIT_MS, (cx) => {
@@ -9051,7 +8794,7 @@ export default class Threads extends View {
       this.makeCode(key);
     }
     this.sel = key;
-    this.follow = false;
+    this.follow = this.toBottom = false;
     // Opening shows the whole card when it fits (seen drawn: its chips and buttons were
     // left under the footer); closing keeps the row in view. Opening waits for the card's
     // parts to be measured (until), as a return to a pin does: worked out from estimates,
@@ -9462,12 +9205,13 @@ export default class Threads extends View {
   // notice for what could not be done.
   say(text, icon, cx, ms = 2000, tone = null) {
     const at = Date.now() + Math.random();
-    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     this.after(cx, ms, (cx) => {
       if (this.copied?.at === at) this.copied = null;
       if (this.toast?.at === at) this.toast = null;
       cx.notify();
     });
+    // Shown only once its end is asked for: a draw stopped at the ask leaves no toast.
+    this.toast = { text, icon, at, tone: tone ?? toastTone(icon) };
     cx.notify();
     return at;
   }
@@ -11254,7 +10998,7 @@ export default class Threads extends View {
     let out;
     try { out = this.frame(cx, light); } catch (e) { this.renderOpen = false; this.probing = null; throw e; }
     this.renderOpen = false;
-    if (this.landLate?.done) this.landLate = null;
+    if (this.landLate?.done && !this.scrollAsk) this.landLate = null;
     if (this.cutWait && now() - this.cutCalm >= CUT_MS) {
       this.cutCalm = now();
       this.cutWait = this.cutWait > CUT_FIRST_MS ? this.cutWait / 2 : 0;
@@ -12868,7 +12612,7 @@ export default class Threads extends View {
     // A turn the rows do not hold yet, while they are built, is waited for as long as that takes:
     // a long session's took 13 s on a busy computer, and a jump taken before found no row to go to.
     const rowDue = Boolean(this.rowJob && this.scrollTo && !this.toBottom && this.scrollRow(this.scrollTo).i < 0);
-    if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || Date.now() - this.scrollWait < SCROLL_WAIT_MS)) {
+    if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || (jumpWaits(this) ?? Date.now() - this.scrollWait < SCROLL_WAIT_MS))) {
       // A return's wait for the probe (until, below) starts once the rows are reshaped.
       if (this.scrollTo?.until) this.scrollTo.until = Math.max(this.scrollTo.until, Date.now() + 400);
       // To the end in this frame, every frame while they settle: rows reshaped above the view
@@ -13025,7 +12769,7 @@ export default class Threads extends View {
       }
     }
     // A landing left to this draw (landLate), unless the reader has wheeled or a newer scroll
-    // has come since. It is let go once a draw ends (renderIn): one Herdr stops lands it again.
+    // has come since. It is let go once a layout has it (trackOff): a draw before that lands it again.
     const late = this.landLate;
     if (late && (this.wheelN ?? 0) === late.wheels && this.landN === late.landN && !this.scrollTo && !this.toBottom) {
       this.landLateDraw(slots, late, cx);
@@ -13043,6 +12787,7 @@ export default class Threads extends View {
     // nothing while a band is at the top), so the list does not move when the day appears.
     // The floating top shows a pill over the list instead, only while scrolling (floatTop).
     const strip = !this.floating() && this.hasDayStrip(rows);
+    this.listNew = slots; // oldLaid
     const body = v_flex().id("threads-body").flex_1().min_h(0).relative()
       .on_mouse_move((e, cx) => {
         if (this.covered()) return;
@@ -13146,8 +12891,9 @@ export default class Threads extends View {
   openTick(cx) {
     const o = this.opening;
     if (o.tick) return;
-    o.tick = true;
+    // Marked only once asked for: a draw stopped at the ask leaves the next one to ask.
     this.after(cx, Math.max(0, OPEN_QUIET_MS - (Date.now() - o.at)) + 10, (cx) => { o.tick = false; cx.notify(); });
+    o.tick = true;
   }
   // The list, built and shaped, drawn at its end under the loading state until what it shows is
   // measured (openReady); then shown in the same frame, nothing on screen left to move.
@@ -13155,12 +12901,12 @@ export default class Threads extends View {
     const o = this.opening;
     // A place kept from the Chat this one stands in for (dock.js keepLand): once the list is
     // measured at its end it goes there under the loading state, and shows in the next frame.
-    if (o.placed) { this.openFinish(false); return body; }
-    const ready = this.openReady(rows) && !this.openLate();
+    if (o.placed && !jumpBlanks(this).length) { this.openFinish(false); return body; }
+    const ready = !o.placed && this.openReady(rows) && !this.openLate();
     const place = ready ? this.keepPlace : null;
     if (ready && !place) { this.openFinish(); return body; }
     this.openDrew = true;
-    if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else {
+    if (place) { this.keepPlace = null; o.placed = true; this.keepAt(place); } else if (!o.placed) {
       this.follow = true;
       if (!this.bottomShown) this.toBottom = true;
     }
@@ -13204,12 +12950,13 @@ export default class Threads extends View {
     o.status = undefined;
     return true;
   }
-  // Ready to show: every row built and shaped, and the list last drawn with them at its end
+  // Ready to show: every row built and shaped (openEnough), and the list last drawn with them at its end
   // with every part in view measured (or tried three times, as the probe gives up). A short
   // session waits for the same, under the background alone (the rig showed its first rows
   // move twice in 25 ms when they were shown as soon as they were built).
   openReady(rows) {
-    if (this.rowJob || this.staleRows?.length || this.shapeLeft > 0 || !rows.length) return false;
+    if (this.rowJob || !rows.length) return false;
+    if ((this.staleRows?.length || this.shapeLeft > 0) && !openEnough(this, rows)) return false;
     const n = Number(String(this.lastRange ?? "").split("/")[1]);
     if (n !== rows.length || !this.bottomShown || !this.viewRange) return false;
     return !this.partsWaiting(rows, this.viewRange[0], this.viewRange[1]);
@@ -13295,7 +13042,7 @@ export default class Threads extends View {
     if (harnessOfFile(s.file) === "opencode") return;
     const look = openLook(s);
     const seq = (look.statSeq = (look.statSeq ?? 0) + 1);
-    (s.on ? atOf(s.on) : Promise.resolve(null)).then((at) => listMtimes(at, [s.file])).then((m) => {
+    (s.on ? atOf(s.on) : Promise.resolve(null)).then((at) => listMtimes(lookupOn(at), [s.file])).then((m) => {
       if (this.forgotten || lookOf(s) !== look || !m.get(s.file) || seq < (look.statKept ?? 0)) return;
       look.statKept = seq;
       look.mtime = m.get(s.file);
@@ -14280,51 +14027,6 @@ export default class Threads extends View {
     }
   }
 
-  // A probe entry reported its size: keep it, and update only that part's list size.
-  probed(key, sig, size, cx) {
-    const h = Math.ceil(size.height / this.zoom() - 1e-6);
-    if (!(h > 0)) return;
-    this.meas ??= new Map();
-    // A reply block with text that measured no taller than its gap: Herdr drew nothing, so it
-    // is drawn again as plain text (partContent), and measured again.
-    const part = key.startsWith("md:") ? this.baseRows?.[this.baseIndex?.get(key)] : null;
-    if (part?.kind === "md" && part.key === key && !this.mdBroken?.has(key) && h <= (part.gap ?? 6) + 2 && (part.src ?? part.md ?? "").trim()) {
-      (this.mdBroken ??= new Set()).add(key);
-      this.meas.delete(key);
-      this.measVer = (this.measVer ?? 0) + 1;
-      cx.notify();
-      return;
-    }
-    if (this.measOf(key, sig) === h) return;
-    // Every closed row's reply block is measured: a cap under the turns a long session has
-    // made the probe measure the same parts again and again.
-    // PR 81 (kept rows' sizes) and PR 83 (the probe's walk) each start over when measures go.
-    if (this.meas.size > 20000) { this.meas.clear(); this.measEpoch = (this.measEpoch ?? 0) + 1; this.probeEpoch = (this.probeEpoch ?? 0) + 1; }
-    this.measPut(key, sig, h);
-    this.measVer = (this.measVer ?? 0) + 1;
-    const rowKey = key.startsWith("cmd:") ? key.slice(4) : key.startsWith("wyou:") ? key.slice(5) : key;
-    const i = this.baseIndex?.get(rowKey);
-    const r = i != null ? this.baseRows[i] : null;
-    if (r?.key === rowKey) {
-      this.baseSizes[i] = this.height(r);
-      this.sizesVer = (this.sizesVer ?? 0) + 1;
-      // The turn's kept rows (closedCached) have the old size: built again next time.
-      // A row kept for this layout gets the new size too, so a drag back to this width builds
-      // it from what was kept. Measured at another layout (a width the pane has just left),
-      // the turn's rows kept for that one are built again next time (closedSig's count).
-      const base = sig.split("|", 5).join("|");
-      const kept = r.turn && r.si != null ? this.keptBases?.get(base) : null;
-      if (kept) {
-        const tk = `${r.si}:${r.turn.n}`;
-        const e = kept.rows.get(tk);
-        const j = e?.sizes && base === this.sigBase() ? e.rows.indexOf(r) : -1;
-        if (j >= 0) e.sizes[j] = this.baseSizes[i];
-        else kept.meas.set(tk, (kept.meas.get(tk) ?? 0) + 1);
-      }
-    }
-    cx.notify();
-  }
-
   // Whether the probe has time in this draw for its part i. A part a draw was stopped in has a
   // draw of its own (probeSolo). In a draw that did not reshape or build rows (alone) the first
   // part goes whatever it is expected to take, if the draw is not late already. A draw with no
@@ -14540,7 +14242,7 @@ export default class Threads extends View {
   listRows(t, rows, slots, range, focusedPanel, dim, cx) {
     // gpui also asks for item 0 alone, to measure the list's width. That is not the top of
     // the pane, and taking it as the top would move a pin's place to the first row.
-    if (!(range.start === 0 && range.end === 1 && rows.length > 1)) {
+    if (!(range.start === 0 && range.end === 1 && rows.length > 1) && !oldLaid(this, slots, range)) {
       this.trackOff(slots, range);
       this.noteStay(rows, slots, range);
       this.topKey = rows[range.start]?.key ?? null;
@@ -14642,7 +14344,7 @@ export default class Threads extends View {
     // A jump asked for since goes first, and one not laid out yet is asked for again.
     if (this.scrollTo || (this.scrollTo = landingDue(this))) return;
     if (this.bottomShown) this.toBottom = true;
-    else if (this.topKey != null) this.scrollTo = { key: this.topKey, how: "top", own: true };
+    else if (this.topKey != null && !(this.landLate = cutPlace(this))) this.scrollTo = { key: this.topKey, how: "top", own: true };
   }
 
   // Kept for render(), which publishes it: the drawing pass may not notify or write state.
@@ -14674,9 +14376,10 @@ export default class Threads extends View {
   publishDrawError(cx) {
     const d = this.drawError;
     if (!d || d.sent) return;
-    d.sent = true;
-    try { setShared("threads.drawError", { ...d, count: this.drawErrors, terminal: this.terminal ?? null }); } catch { /* the toast still says it */ }
+    try { setShared("threads.drawError", { ...d, sent: true, count: this.drawErrors, terminal: this.terminal ?? null }); } catch { /* the toast still says it */ }
     this.say("Part of a turn could not be drawn. The details are saved for the owner.", "circle-x", cx, 5000);
+    // Last: a draw stopped before the toast's end was asked for says it again.
+    d.sent = true;
   }
 
   item(t, r, focusedPanel, size) {
@@ -17196,4 +16899,4 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
