@@ -75,6 +75,14 @@ test("a Stop hook sends Claude back, or a notice comes into a scheduled tick's w
   expect(mins(session(...tick, took(at(25), 240))).at(-1)).toBe(15);
 });
 
+test("work Claude was sent back to that has ended does not lend its start to a much later prompt", () => {
+  const back = [ask(at(0)), { ...text(at(4)), a: 1 }, stop(at(4)), call(at(5))];
+  const later = [ask(at(50), "And the taxes"), text(at(55)), took(at(55), 240)];
+  for (const ended of [[stop(at(7))], [{ k: "i", ts: at(7) }], [{ k: "w", o: "scheduled", ts: at(6) }, stop(at(7))]]) {
+    expect(mins(session(...back, ...ended, ...later)).at(-1)).toBe(5);
+  }
+});
+
 test("a second line with no prompt between counts from the first", () => {
   expect(mins(session(ask(at(0)), text(at(5)), stop(at(5)), took(at(5), 5), text(at(7)), stop(at(7)), took(at(7), 240)))).toEqual([7]);
 });

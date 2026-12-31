@@ -662,7 +662,7 @@ function applyOne(s, e) {
     else if (e.k === "d" && e.ms != null && above && s.guess?.turn === above) { /* the row above's */ }
     else if ((e.k === "p" && (!e.cmd || /^\/compact(\s|$)/.test(e.t ?? ""))) || e.k === "i" || e.k === "d" || e.k === "s") {
       s.pendingSelf = null;
-      if (e.k === "d" || e.k === "s") return;
+      if (e.k === "d" || e.k === "s") { s.back = false; return; }
     }
   }
   const cur = s.turns[s.turns.length - 1];
