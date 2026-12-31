@@ -5276,7 +5276,7 @@ export default class Threads extends View {
       }
       // What the rows are built from. The slice can wait a draw to size them, and what comes
       // meanwhile is not in them: the build is recorded as of then, so the next one brings it.
-      job.of = { key, vers: this.sessions.map((x) => x.version), lens: this.sessions.map((x) => x.turns.length), open: firstOpen(this.sessions.at(-1)?.turns ?? []) };
+      job.of = { key, vers: this.sessions.map((x) => x.version), lens: this.sessions.map((x) => x.turns.length), loaded: this.sessions.at(-1)?.loaded, open: firstOpen(this.sessions.at(-1)?.turns ?? []) };
       out = this.buildRows(status, job.from, until);
       if (job.from?.before && job.from.dayRow != null && !this.buildInfo.resume) job.sizes[job.from.dayRow] = this.height(out[job.from.dayRow]);
       // The trim's note, kept with new counts (buildRows): sized again, and no longer the same
@@ -5344,7 +5344,7 @@ export default class Threads extends View {
     this.staleRows = job.stale;
     this.probeList();
     this.rowBuild = { rest, sessions: this.sessions.slice(), lens: job.of.lens, vers: job.of.vers, open: job.of.open, multi: this.buildInfo.multi, marks: this.buildInfo.marks,
-      other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0, loaded: this.sessions.every((x) => x.loaded) };
+      other: job.other ?? null, sets: this.turnSets().map((x) => new Set(x)), callVer: this.callVer ?? 0, loaded: job.of.loaded };
     this.rowsKey = job.of.key;
     this.behind = job.of.key !== key ? this.renders : null;
     this.behindKey = key;
@@ -5687,11 +5687,12 @@ export default class Threads extends View {
   // with its turn's key ("<session>:<number>", "l:" first for an update shown whole).
   turnSets() { return [this.open, this.full, this.lineOpen, this.lineTouched, this.groupOpen, this.groupTouched, this.callOpen, this.callAll]; }
 
-  // The sessions are as they were when the rows were built last.
+  // The sessions are as they were when the rows were built last, also in whether the newest is
+  // read to its end (isLive).
   asBuilt() {
     const b = this.rowBuild;
     const S = this.sessions;
-    return b != null && S.length === b.sessions.length && S.every((s, i) => s === b.sessions[i] && s.version === b.vers[i] && s.turns.length === b.lens[i]);
+    return b != null && b.loaded === S.at(-1)?.loaded && S.length === b.sessions.length && S.every((s, i) => s === b.sessions[i] && s.version === b.vers[i] && s.turns.length === b.lens[i]);
   }
 
   // A turn opened or closed, or a part of one (a group, a call, a whole prompt), and nothing
@@ -8767,6 +8768,10 @@ export default class Threads extends View {
   // frames (a long session, a slow machine) those are the rows before them, or none yet, and the
   // build's end selects the newest (latestAfterBuild).
   selectNewest() {
+    // An Inspector on its list shows no Chat (on an agent it does): its newest turn is named with no
+    // row of a Chat built for it.
+    const t = this.trajPane && this.traj ? this.current()?.turns.at(-1) : null;
+    if (t) { this.sel = `${this.sessions.length - 1}:${t.n}`; return; }
     const keys = this.turnKeys(this.allRows());
     if (keys.length) this.sel = keys[keys.length - 1];
     if (this.rowJob) this.latestDue = { sel: this.sel };
@@ -16292,8 +16297,10 @@ export default class Threads extends View {
   // A row's place in the list by its key, looked for from where the last one was found: every
   // draw and key asks, and from the top it read every row of a long session (rowNear).
   ledgerAt(shown, key) {
-    const i = rowNear(shown, key, this.tselAt);
-    if (i >= 0) this.tselAt = i;
+    // As far from the end as before, where rows came in over it.
+    const at = shown.length - (this.tselLeft ?? 0);
+    const i = at < shown.length && shown[at]?.key === key ? at : rowNear(shown, key, this.tselAt);
+    if (i >= 0) { this.tselAt = i; this.tselLeft = shown.length - i; }
     return i;
   }
   // The selected row, as shown: the one selected, or its turn's heading when the filter hides
