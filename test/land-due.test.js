@@ -24,7 +24,9 @@ async function jumped(how = "center", key = "0:1", more = {}) {
   v.render(cx);
   expect([v.scrollTo, first >= 0, first < old.start]).toEqual([null, true, true]);
   const stop = () => { v.bottomShown = false; v.rowCut({ key: rows[first].key, lite: false }); return v.scrollTo; };
-  return { v, cx, rows, first, old, laid, stop };
+  // The place on screen kept for the list made again: this row where it was, and no jump asked for.
+  const stays = (i) => expect([stop(), v.landLate]).toEqual([null, expect.objectContaining({ key: rows[i].key, y: v.stay.headY })]);
+  return { v, cx, rows, first, old, laid, stop, stays };
 }
 
 for (const how of ["center", "top", "head"]) test(`a list stopped before it was laid out at a jump's place goes there (${how})`, async () => {
@@ -51,10 +53,10 @@ test("stopped again and again, the jump is asked for each time", async () => {
 }, 60000);
 
 test("once the jump's row was laid out, a stop keeps the place on screen", async () => {
-  const { v, rows, first, laid, stop } = await jumped();
+  const { v, first, laid, stays } = await jumped();
   laid({ start: first, end: first + 3 });
   laid({ start: first + 1, end: first + 4 });
-  expect(stop()).toEqual({ key: rows[first + 1].key, how: "top", own: true });
+  stays(first + 1);
   expect(v.landDue).toBe(null);
 }, 60000);
 
@@ -74,10 +76,10 @@ test("the list's own asks for the row at its top are no jump", async () => {
 }, 60000);
 
 test("the jump's row gone meanwhile: the place on screen stays", async () => {
-  const { v, rows, old, laid, stop } = await jumped();
+  const { v, old, laid, stays } = await jumped();
   laid(old);
   v.landDue.row = "0:999";
-  expect(stop()).toEqual({ key: rows[old.start].key, how: "top", own: true });
+  stays(old.start);
 }, 60000);
 
 test("a rail click stopped before its layout still lands level with its tick", async () => {
@@ -107,10 +109,10 @@ test("the reader's wheel, a newer scroll or a second and a half end the jump", a
     (v) => { v.landN += 1; },
     () => { performance.now = () => real.call(performance) + 1600; },
   ]) {
-    const { v, rows, old, laid, stop } = await jumped();
+    const { v, old, laid, stays } = await jumped();
     laid(old);
     end(v);
-    expect(stop()).toEqual({ key: rows[old.start].key, how: "top", own: true });
+    stays(old.start);
     performance.now = real;
   }
 }, 60000);
@@ -120,4 +122,15 @@ test("older turns that come in meanwhile: the jump goes with its turn's new numb
   laid(old);
   v.shiftKeys(0, -5);
   expect([v.landDue.key, v.landDue.row]).toEqual(["0:6", expect.stringContaining("0:6")]);
+}, 60000);
+
+test("a landing left to the next draw is not taken over by the place on screen when a row is stopped before it", async () => {
+  const { v, first, laid, stop } = await jumped();
+  laid({ start: first, end: first + 3 });
+  const late = { key: "0:3", y: 40, wheels: v.wheelN ?? 0, landN: v.landN };
+  v.landLate = late;
+  expect([stop(), v.landLate]).toEqual([null, late]);
+  // The reader's wheel ended it: the place on screen stays.
+  v.landLate = { ...late, wheels: late.wheels - 1 };
+  expect([stop(), v.landLate.stay]).toEqual([null, true]);
 }, 60000);
