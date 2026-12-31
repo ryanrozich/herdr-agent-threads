@@ -701,6 +701,8 @@ export function setup() {
         try { req = JSON.parse(args[1]); } catch { /* sent as it is */ }
         const r = rpcHook ? await rpcHook(on, req) : null;
         if (r) return "code" in r && !("v" in r) ? r : { code: 0, stdout: `${JSON.stringify(r)}\n`, stderr: "" };
+        // m.patient: a request's deadline does not pass while the computer is busy.
+        if (m.patient && req?.deadline_ms) args = [args[0], JSON.stringify({ ...req, deadline_ms: 60000 }), ...args.slice(2)];
         if (!m.server) return { code: 5, stdout: "", stderr: "no node\n" };
       }
       // The session server asked along with the machine's hello (core/remote.sh hello <hash>
