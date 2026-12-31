@@ -28,7 +28,8 @@
 #   e  synthetic or API error message   {t}
 #   s  the model finished replying      {ts}: a final reply block, a synthetic or API error,
 #                                       or a stop_hook_summary line
-#   d  end of a model turn              {ms, ts}: Claude Code does not write this line for
+#   d  end of a model turn              {ms, ts, c: 1}: ms can be far too long (c, turns.js
+#                                       turnTime). Claude Code does not write this line for
 #                                       every turn, so "s" is what closes a row
 #   c  compaction                       {ts}
 #   title  /rename title                {t}
@@ -255,7 +256,7 @@ def event:
   elif .type == "_x" then short_results
   elif .type == "user" then user_event
   elif .type == "assistant" then assistant_event
-  elif .type == "system" and .subtype == "turn_duration" then {k: "d", ms: .durationMs, ts: .timestamp}
+  elif .type == "system" and .subtype == "turn_duration" then {k: "d", ms: .durationMs, ts: .timestamp, c: 1}
   elif .type == "system" and .subtype == "stop_hook_summary" then {k: "s", ts: .timestamp}
   elif .type == "attachment" then (if .attachment.type? == "queued_command" then queued_event else empty end)
   elif .type == "system" and .subtype == "compact_boundary" then {k: "c", ts: .timestamp}

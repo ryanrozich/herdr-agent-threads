@@ -58,7 +58,7 @@ export function newSession(id, file, on = null) {
     ...(on ? { on } : {}),
     id, file, offset: 0, size: null, head: null, title: null, agentName: null, turns: [], seg: null, startedAt: null,
     open: [], pendingCmd: null, pendingSelf: null, clearAt: null, followActive: false, followSince: null, version: 0,
-    ctx: null, settled: 0, anchor: null, clock: null, since: null, guess: null,
+    ctx: null, settled: 0, anchor: null, clock: null, since: null, from: null, back: false, guess: null,
     // How many prompts of each text this read has had, for their keys in clock (clockStart).
     clockSeen: null,
     // Subagents (Claude Code): each one's state by its call's id and by its agent id, from its
@@ -524,10 +524,25 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   g.count++;
 }
 
-// A model turn starts: an "s" estimates its time from here.
-function startModelTurn(s, e) {
+// A model turn starts: an "s" estimates its time from here. s.from: the earliest that the time a
+// "d" gives can have begun. That is here, or where the work began that this comes into (going).
+// s.back: work goes on though its row has ended (a Stop hook sent Claude back, or a notice ended
+// the row of a scheduled tick).
+const goingOn = (s) => s.open.length > 0 || s.followActive || s.back;
+function startModelTurn(s, e, going) {
+  s.back = false;
   s.since = e.ts ? Date.parse(e.ts) : null;
+  if (!going || s.from == null) s.from = s.since;
   s.guess = null;
+}
+
+// The time a "d" gives. Claude Code's turn_duration (e.c) sometimes counts from many turns before
+// (seen in 2.1.333 to 2.1.358: 1 in 100 of them, most by hours): one that is DURATION_OVER past
+// the time there was is not believed, and the time there was is taken.
+const DURATION_OVER = 180000;
+function turnTime(s, e, end) {
+  const room = e.c && end && s.from != null ? Math.max(0, end - s.from) : null;
+  return room != null && e.ms > room + DURATION_OVER ? room : e.ms;
 }
 
 // A row ended by what came after it, at its own last activity.
@@ -539,6 +554,7 @@ function endRow(t) {
 function openRow(s, e) {
   // Later events go to the new row, so an open row with its reply has nothing more to come.
   const above = s.turns[s.turns.length - 1];
+  const going = goingOn(s);
   if (above) foldNote(above);
   s.open = s.open.filter((t) => {
     if (!hasReply(t)) return true;
@@ -546,7 +562,7 @@ function openRow(s, e) {
     return false;
   });
   s.pendingSelf = null;
-  startModelTurn(s, e);
+  startModelTurn(s, e, going);
   const turn = newTurn(s, e);
   s.turns.push(turn);
   s.open.push(turn);
@@ -595,6 +611,7 @@ function linkAnswer(s, cur) {
 
 // Every open row is done: the shared end of "d" and "s".
 function closeOpen(s, cur, end, e) {
+  s.back = false;
   foldNote(cur);
   for (const t of s.open) {
     t.done = true;
@@ -661,7 +678,7 @@ function applyOne(s, e) {
     else if (e.k === "d" && e.ms != null && above && s.guess?.turn === above) { /* the row above's */ }
     else if ((e.k === "p" && (!e.cmd || /^\/compact(\s|$)/.test(e.t ?? ""))) || e.k === "i" || e.k === "d" || e.k === "s") {
       s.pendingSelf = null;
-      if (e.k === "d" || e.k === "s") return;
+      if (e.k === "d" || e.k === "s") { s.back = false; return; }
     }
   }
   const cur = s.turns[s.turns.length - 1];
@@ -683,7 +700,7 @@ function applyOne(s, e) {
       // One that lands while only work that started by itself is open keeps its own row too.
       const note = e.o === "task-notification" && onlySelf(s);
       if (OWN_ROW.has(e.o) || !cur || note) {
-        if (note) endSelf(s);
+        if (note) { s.back = goingOn(s); endSelf(s); }
         const row = openRow(s, e);
         clockStart(s, row, e);
         // The loading chart counts each prompt a person typed, by the rule "So far" counts
@@ -699,6 +716,7 @@ function applyOne(s, e) {
         cur.latestParts = [];
         s.updateAt = null;
         s.seg = "follow";
+        const going = goingOn(s);
         s.followActive = true;
         // This wake-up's own clock and tool count, apart from the prompt's.
         s.followSince = e.ts ? Date.parse(e.ts) : null;
@@ -706,7 +724,7 @@ function applyOne(s, e) {
         // The ATIF export (s.keepWakes) keeps each wake-up's texts and calls as steps of its
         // own. The panel never sets it: it shows a wake-up as its last text only.
         if (s.keepWakes) (cur.wakes ??= []).push({ steps: [], after: [], afterAt: null });
-        startModelTurn(s, e);
+        startModelTurn(s, e, going);
       }
       return;
     }
@@ -741,6 +759,7 @@ function applyOne(s, e) {
       return;
     case "u":
       if (!cur) return;
+      if (!goingOn(s)) s.back = true;
       // A background wake-up's tool calls are counted apart from the prompt's own.
       // toolNames counts the prompt's own calls by name, so its kinds add up to tools.
       if (s.seg === "follow") { cur.followTools++; cur.wakeTools++; } else { cur.tools++; cur.toolNames[e.n] = (cur.toolNames[e.n] ?? 0) + 1; }
@@ -807,8 +826,10 @@ function applyOne(s, e) {
       // Pi records no turn time: the turn ran from its prompt to its last stop.
       if (e.ms != null) {
         if (s.guess?.turn === cur) cur.durationMs -= s.guess.ms;
-        cur.durationMs += e.ms;
+        cur.durationMs += turnTime(s, e, end);
         s.since = null;
+        // The next one cannot reach back past this one.
+        s.from = end;
         s.guess = null;
       } else if (end && cur.ts) cur.durationMs = Math.max(cur.durationMs, end - cur.ts);
       closeOpen(s, cur, end, e);
@@ -828,6 +849,7 @@ function applyOne(s, e) {
       return;
     }
     case "i": {
+      s.back = false;
       if (cur) foldNote(cur);
       if (!s.open.length) { s.followActive = false; return; }
       const last = s.open[s.open.length - 1];
