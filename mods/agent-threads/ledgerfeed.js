@@ -25,8 +25,11 @@ import { parseSeq } from "./server/protocol.js";
 // while the server still makes the rows, the pause between two of those, and the pauses after a
 // pull that failed (the last one from then on).
 export const FEED_PAGE = 5000;
-// The fewest rows a page is asked for with, after pulls that Herdr stopped.
-export const FEED_LEAST = 300;
+// A page after pulls that Herdr stopped has half the rows for each of them, FEED_HALVES times at most.
+// After FEED_ANEW of them in a row the rows here go: with none, each page is kept as it comes, and
+// not all of them at once at the end of the pull.
+export const FEED_HALVES = 4;
+export const FEED_ANEW = 3;
 // The most bytes each of a pull's first pages takes from another machine, in order; the later
 // ones take what a reply holds (1 MiB). Over a slow link a full page takes seconds, and the
 // newest rows the pane lacks are in the first: a page starts at the newest turn, so one of 64 KiB
@@ -58,7 +61,7 @@ export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(ca
 // each place among a pane's sessions that listed them (make: the first has the group's own, the
 // others copies), or null. lo and hi: every turn from lo to hi has its rows here (0 and 0 for none). redo:
 // the lowest turn whose rows may have changed since (0 for none); they stay shown until a pull brings them again. out: a pull is under way,
-// its last sign (sign), unless it is lost (oneout.js); lost: how many were lost while Herdr had their pane open.
+// its last sign (sign), unless it is lost (oneout.js); lost and again: how many were lost, and how many in a row.
 // fails and wait: the pause after one that failed. gen: the server run the rows are of. sent:
 // the sender rules the server was last given. ver: counts every change, for a pane's memo.
 // bytes: the rows' estimate (budget.js rowBytes), which the window's memory budget counts. cap: the
@@ -72,7 +75,7 @@ const clock = () => globalThis.performance?.now?.() ?? Date.now();
 // the more it holds (16 us with 1,300, 24 us with 2,000; an object takes under 1 us), so a draw
 // that looked up every turn ran past the 50 ms Herdr gives it, and so did each one after it.
 const byTurn = () => Object.create(null);
-const fresh = () => ({ groups: byTurn(), lo: 0, hi: 0, redo: 0, late: 0, out: false, sign: null, lost: 0, fails: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, lists: new Map() });
+const fresh = () => ({ groups: byTurn(), lo: 0, hi: 0, redo: 0, late: 0, out: false, sign: null, lost: 0, again: 0, fails: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, lists: new Map() });
 export function feedOf(s) {
   let f = FEEDS.get(s);
   if (!f) {
@@ -124,8 +127,8 @@ function fit(f, max) {
 export function feedReset(s) {
   const f = FEEDS.get(s);
   if (!f) return;
-  const { out, sign, lost, ver } = f;
-  Object.assign(f, fresh(), { out, sign, lost, ver: ver + 1, stop: out });
+  const { out, sign, lost, again, ver } = f;
+  Object.assign(f, fresh(), { out, sign, lost, again, ver: ver + 1, stop: out });
 }
 
 // The session's server is another one, on the same file: the rows here stay shown until a pull
@@ -191,12 +194,14 @@ export function goneKey(key, si, k, before) {
 function tidy(f, cut) {
   // Turns before the first one listed are held now: the list starts with them.
   if (f.cap > cut + 1) { f.cap = cut + 1; f.ver++; }
-  if (f.hi <= cut) return;
-  for (let n = cut + 1; n <= f.hi; n++) drop(f, n);
+  const was = f.hi;
+  if (was <= cut) return;
+  // What is here is said first: Herdr may stop the loop.
   f.hi = cut;
   if (f.hi < f.lo) { f.lo = 0; f.hi = 0; }
   if (f.redo > f.hi) f.redo = 0;
   f.ver++;
+  for (let n = cut + 1; n <= was; n++) drop(f, n);
 }
 // Turns before the ones held of s came into the pane: their rows here are let go, since a
 // change to a turn the pane holds is not told here (feedStale).
@@ -215,7 +220,7 @@ export function feedReady(s, cut = droppedOf(s)) {
 // yet (a subagent's end comes late).
 export function feedGroup(s, n) {
   const f = FEEDS.get(s);
-  const g = f?.groups[n];
+  const g = n <= f?.hi ? f.groups[n] : null;
   return g?.head && !(f.redo && n >= f.redo) && !(f.late && n >= f.late) && !f.subs.has(n) && !g.steps.some((r) => r.sub) ? g : null;
 }
 // How many of the oldest turns of s are not listed, for lack of room in the window's budget.
@@ -252,7 +257,8 @@ export function feedWants(s, caps, upto = droppedOf(s), room = () => 0) {
   if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !feedOk(caps) || upto <= 0) return false;
   const f = feedOf(s);
   if (isOut(f) || f.wait > Date.now()) return false;
-  return !feedReady(s, upto) || f.redo > 0 || roomAgain(f, room);
+  // out here is a pull that was lost: a turn that changed meanwhile is still to be asked for again.
+  return !feedReady(s, upto) || f.redo > 0 || (f.out && f.late > 0) || roomAgain(f, room);
 }
 // Turn n of the whole session changed (the server sent it again): its rows and the later turns'
 // here are asked for again. Shown as they are until then. While a pull is out the turn is noted
@@ -377,13 +383,11 @@ function take(got, rows) {
 export async function feedPull(s, pane, upto = droppedOf(s)) {
   const f = feedOf(s);
   if (isOut(f)) return "busy";
-  if (f.out) {
-    // The one before was lost. Herdr stops work that takes too long: smaller pages from now on.
-    if (!f.sign?.pane?.forgotten) f.lost++;
-    settle(f);
-  }
+  // The one before was lost.
+  if (f.out) settle(f);
   const { io, end } = goOut(f, pane, ["ask", "sleep"]);
-  const size = Math.max(FEED_LEAST, FEED_PAGE >> f.lost);
+  const size = FEED_PAGE >> Math.min(f.lost, FEED_HALVES);
+  if (f.again === FEED_ANEW) feedReset(s);
   f.stop = false;
   // The subagent records as they are before the first row is asked for: a change during the
   // pull is one its rows may not have (feedAgents sees it after).

@@ -29,6 +29,8 @@ import { apply } from "./core/turns.js";
 // show, the pause before a tail that came back the same is asked for again, and the pauses
 // after a page before that failed (the last one from then on).
 export const WIN_PAGE = 50;
+// The fewest a page is asked for with, after pages whose work Herdr stopped (pageOlder).
+const WIN_LEAST = 10;
 export const WIN_BULK = LIMIT_MAX;
 export const WIN_KEEP = 200;
 export const OLDER_NEAR = 8;
@@ -378,6 +380,7 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   try {
     r = await io.ask({ from: "end", before: cut + 1, limit: Math.max(1, Math.min(limit, cut, LIMIT_MAX)) });
   } catch (e) {
+    if (!io.live()) return "moved";
     const why = endRetry(e);
     if (why === "off") { endOff(io.caps); return "off"; }
     return why === "stop" ? "moved" : "failed";
@@ -393,7 +396,7 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   const vbase = s.vbase ?? 0;
   const older = [];
   for (const w of r.turns) {
-    const t = w?.big ? await io.big(w.n) : fromWire(w);
+    const t = w?.big ? await io.big(w.n, io.live) : fromWire(w);
     if (!t || !same()) return "moved";
     t.v = (t.v ?? 0) + vbase;
     // A link is to a later turn, by its number: one the pane holds, or one of this page.
@@ -426,13 +429,14 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
 // (what the asking pane was reaching for, once it is held: { n, ...what reach was given }). A
 // reach of another pane's is left for that pane to land (paneCheck), and one that no longer
 // stands (its reader moved, its pane went) ends here.
-export async function pageOlder(s, pane, limit, waits = OLDER_WAIT) {
+export async function pageOlder(s, pane, limit = WIN_PAGE, waits = OLDER_WAIT) {
   const w = winOf(s);
   if (isOut(w)) return { got: "moved", pause: 0, land: null };
   const { io, end } = goOut(w, pane, ["ask", "big"]);
+  const most = Math.min(limit, Math.max(WIN_LEAST, limit >> Math.min(w.lost ?? 0, 5)));
   let got = "failed";
   let own = true;
-  try { got = await loadOlder(s, io, limit); } catch { got = "failed"; } finally { own = end(); }
+  try { got = await loadOlder(s, io, most); } catch { got = "failed"; } finally { own = end(); }
   // The window this was asked for is gone (a restart), or this page was taken for lost and another
   // is out: the state is not this page's to change.
   if (WIN.get(s) !== w || !own) return { got: got === "came" ? "came" : "moved", pause: 0, land: null };

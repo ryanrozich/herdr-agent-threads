@@ -4034,7 +4034,7 @@ export default class Threads extends View {
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: (f) => held(() => ask(f)),
-      big: (n) => this.serverTurn(s, addr, n, live, held),
+      big: (n, on = live) => this.serverTurn(s, addr, n, on, held),
       mark: (t) => markTurn(t, s.senders),
       sleep: (ms) => cx.sleep(ms),
       tick: () => { io?.beat(); if (!this.resting) cx.notify(); },

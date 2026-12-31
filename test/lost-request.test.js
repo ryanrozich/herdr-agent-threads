@@ -6,9 +6,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { setup, fakeMachine } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, paneOn, place, prompts, range, secondPane, session, waitFor } from "./endwin-harness.js";
-import { droppedOf, openTail } from "../mods/agent-threads/budget.js";
-import { WIN_KEEP, letGo, olderPlan, pageOlder, reach, winOf } from "../mods/agent-threads/endwin.js";
-import { FEED_LEAST, FEED_PAGE, feedAgents, feedOf, feedPull, feedReady, feedReset, feedStale, feedWants } from "../mods/agent-threads/ledgerfeed.js";
+import { droppedOf, growHead, openTail } from "../mods/agent-threads/budget.js";
+import { WIN_KEEP, canPage, letGo, olderPlan, pageOlder, reach, winOf } from "../mods/agent-threads/endwin.js";
+import { FEED_ANEW, FEED_HALVES, FEED_PAGE, feedAgents, feedGroup, feedList, feedOf, feedPull, feedReady, feedReset, feedStale, feedTidy, feedWants } from "../mods/agent-threads/ledgerfeed.js";
 import { ASK_LOST_MS, WORK_LOST_MS, goOut, isOut } from "../mods/agent-threads/oneout.js";
 
 setup();
@@ -85,14 +85,14 @@ test("rows are asked for again after a pull that Herdr stopped, in smaller pages
   expect(await feedPull(s, io)).toBe("ok");
   expect([feedReady(s), feedOf(s).out]).toEqual([true, false]);
   expect(io.reqs.map((r) => r.limit)).toEqual([FEED_PAGE / 2]);
-  // Stopped again and again: never fewer than FEED_LEAST.
-  for (let i = 0; i < 6; i++) {
+  // Stopped now and then, for ever: never fewer than a sixteenth.
+  for (let i = 0; i < 40; i++) {
     stopped(feedOf(s), {});
     later(WORK_LOST_MS + 1);
     feedStale(s, 1);
     await feedPull(s, io);
   }
-  expect(io.reqs.at(-1).limit).toBe(FEED_LEAST);
+  expect(new Set(io.reqs.slice(3).map((r) => r.limit))).toEqual(new Set([FEED_PAGE >> FEED_HALVES]));
 });
 
 test("rows are asked for at once after the pane that asked has closed, in pages as before", async () => {
@@ -144,12 +144,65 @@ test("a turn that changed while a pull was out is asked for again after that pul
   const io = rowServer(40, {}, { word: "new" });
   expect(await feedPull(s, io)).toBe("ok");
   expect([6, 7, 30].map((n) => feedOf(s).groups[n].steps[0].text)).toEqual(["p 6", "new 7", "new 30"]);
+  // The same with every row here: Herdr stopped the pull after its last page was kept.
+  stopped(feedOf(s), {});
+  feedOf(s).late = 9;
+  expect(feedWants(s, CAPS)).toBe(false);
+  later(WORK_LOST_MS + 1);
+  expect([feedReady(s), feedWants(s, CAPS)]).toEqual([true, true]);
+  await feedPull(s, io);
   // A session that starts over while a pull is out keeps the note of who asked.
   stopped(feedOf(s), {});
+  const { lost } = feedOf(s);
+  feedOf(s).again = 2;
   feedReset(s);
-  expect(isOut(feedOf(s))).toBe(true);
+  expect([isOut(feedOf(s)), lost > 0, feedOf(s).lost, feedOf(s).again]).toEqual([true, true, lost, 2]);
   later(WORK_LOST_MS + 1);
   expect(isOut(feedOf(s))).toBe(false);
+});
+
+test("work that Herdr stops each time is begun again more and more seldom, and the rows start anew once", async () => {
+  const s = held(40, 10);
+  await feedPull(s, rowServer(40));
+  const f = feedOf(s);
+  for (const times of [1, 2, 4, 8, 16, 32, 32, 32]) {
+    stopped(f, {});
+    later(times * WORK_LOST_MS - 100);
+    expect(isOut(f)).toBe(true);
+    later(200);
+    expect(isOut(f)).toBe(false);
+  }
+  // One that ends well: the next is waited for as at first.
+  expect(await feedPull(s, rowServer(40))).toBe("ok");
+  // The rows held as a pull asks, after so many in a row were stopped.
+  const have = async (stops) => {
+    for (let i = 0; i < stops; i++) { stopped(f, {}); later(32 * WORK_LOST_MS + 1); }
+    feedStale(s, 1);
+    let hi = null;
+    const io = rowServer(40);
+    expect(await feedPull(s, { ...io, ask: (...q) => { hi ??= f.hi; return io.ask(...q); } })).toBe("ok");
+    expect(feedReady(s)).toBe(true);
+    return hi;
+  };
+  expect([await have(FEED_ANEW - 1), await have(FEED_ANEW), await have(FEED_ANEW + 1)]).toEqual([30, 0, 30]);
+});
+
+test("rows let go of in part, when Herdr stopped that, are not listed and come again", async () => {
+  const s = held(40, 10);
+  await feedPull(s, rowServer(40));
+  const f = feedOf(s);
+  // Ten turns came into the pane. Its rows of them go, and Herdr stops that after the third.
+  openTail(s, 20);
+  let n = 0;
+  const del = f.subs.delete;
+  f.subs.delete = () => { if (++n === 3) throw new Error("stopped"); return false; };
+  expect(() => feedTidy(s)).toThrow("stopped");
+  f.subs.delete = del;
+  expect([f.hi, feedReady(s), feedReady(s, 30), feedWants(s, CAPS, 30)]).toEqual([20, true, false, true]);
+  expect(feedList(s, 0).rows.length).toBe(40);
+  expect([20, 21, 30].map((k) => feedGroup(s, k)?.n ?? null)).toEqual([20, null, null]);
+  expect(await feedPull(s, rowServer(40), 30)).toBe("ok");
+  expect(feedList(s, 0, Infinity, 30).rows.length).toBe(60);
 });
 
 // ---- in the panes ----
@@ -201,7 +254,8 @@ test("a page that comes after it was taken for lost does not put its turns in tw
   open();
   expect((await old).got).toBe("moved");
   expect(isOut(winOf(s))).toBe(true);
-  expect(prompts(s)).toEqual(range(601, 700));
+  // The page after one that was lost is half as long.
+  expect(prompts(s)).toEqual(range(626, 700));
   // Nor does its failure put off the next page.
   later(WORK_LOST_MS + 1);
   let fail;
@@ -243,4 +297,67 @@ test("an Inspector opened after another was closed in the middle of its pull lis
   expect(two.v.current()).toBe(s);
   expect(await check([{ v, cx }, two], () => feedReady(s), 8)).toBe(true);
   expect(two.v.ledger().rows.filter((r) => r.kind === "trh").length).toBe(700);
+}, 60000);
+
+test("a page that Herdr stopped while it was put in is put in whole the next time", async () => {
+  const { v, cx, s } = await chatOn(700);
+  const nos = () => s.turns.map((t) => t.n);
+  const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
+  s.turns[3].answeredIn = 5;
+  s.turns[3].answeredBy = 6;
+  // Stopped among the turns that come, and among the turns held.
+  expect(() => growHead(s, Array.from({ length: 50 }, () => ({ get prompt() { throw new Error("stopped"); } })))).toThrow("stopped");
+  expect([nos(), droppedOf(s)]).toEqual([seq(50), 650]);
+  const t = s.turns[30];
+  let no = t.n;
+  let once = true;
+  Object.defineProperty(t, "n", { configurable: true, enumerable: true, get: () => { if (once) { once = false; throw new Error("stopped"); } return no; }, set: (x) => { no = x; } });
+  const older = range(601, 650).map((prompt, i) => ({ n: 601 + i, prompt, calls: [], texts: [] }));
+  expect(() => growHead(s, older)).toThrow("stopped");
+  expect([s.turns.length, s.turns[0].n, droppedOf(s)]).toEqual([50, 51, 650]);
+  stopped(winOf(s), v);
+  later(WORK_LOST_MS + 1);
+  // The page is asked for again, a smaller one.
+  expect((await pageOlder(s, v.endIo(s, cx), 50)).got).toBe("came");
+  expect(prompts(s)).toEqual(range(626, 700));
+  expect([nos(), droppedOf(s)]).toEqual([seq(75), 625]);
+  expect([s.turns[28].answeredIn, s.turns[28].answeredBy]).toEqual([30, 31]);
+}, 60000);
+
+test("a large turn that comes in pieces for longer than a reply may take is not taken for lost", async () => {
+  const { v, cx, s } = await chatOn(700);
+  const base = v.endIo(s, cx);
+  const io = {
+    ...base,
+    ask: async (f) => { const r = await base.ask(f); return { ...r, turns: r.turns.map((t, i) => (i ? t : { n: t.n, big: true })) }; },
+    big: async (n, live) => {
+      for (let i = 0; i < 20; i++) { later(10000); if (!live()) return null; expect(isOut(winOf(s))).toBe(true); }
+      return { n, prompt: `prompt ${n}`, calls: [], texts: [], v: 1 };
+    },
+  };
+  expect((await pageOlder(s, io, 50)).got).toBe("came");
+  expect(prompts(s)).toEqual(range(601, 700));
+  // Its pieces stop with the page they are for, and an error of one that was lost counts for nothing.
+  expect(await base.big(600, () => false)).toBe(null);
+  let no;
+  const old = pageOlder(s, { ...io, big: () => new Promise((_, f) => { no = f; }) }, 50);
+  await waitFor(() => no, 3000);
+  later(ASK_LOST_MS + 1);
+  stopped(winOf(s), v);
+  no(new Error("a made-up error"));
+  expect((await old).got).toBe("moved");
+  expect([winOf(s).fails, winOf(s).wait]).toEqual([0, 0]);
+}, 60000);
+
+test("a refusal that comes after its page was taken for lost does not end the pages of that server", async () => {
+  const { v, cx, s } = await chatOn(700);
+  const caps = v.endOpts(s).caps;
+  let no;
+  const old = pageOlder(s, { ...v.endIo(s, cx), ask: () => new Promise((_, f) => { no = f; }) }, 50);
+  later(ASK_LOST_MS + 1);
+  const next = pageOlder(s, v.endIo(s, cx), 50);
+  no(Object.assign(new Error("a made-up refusal"), { code: "bad_request" }));
+  expect((await old).got).toBe("moved");
+  expect((await next).got).toBe("came");
+  expect(canPage(s, caps)).toBe(true);
 }, 60000);

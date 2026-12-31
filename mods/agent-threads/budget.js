@@ -507,32 +507,38 @@ export function growHead(s, older) {
   const k = older.length;
   if (!k || k > droppedOf(s)) return 0;
   const m = meta(s);
-  outApart(s, (t) => t.n + k >= 1);
-  s.version++;
-  moveApart(s, k);
-  for (const t of s.turns) {
-    t.n += k;
-    MOVED.set(t, { v: s.version, was: contentOf(t) });
-    t.v = s.version;
-    if (t.answeredIn) t.answeredIn += k;
-    if (t.answeredBy) t.answeredBy += k;
-    const b = SIZES.get(t);
-    if (b) b[2] = t.v;
-  }
+  // Herdr may stop this in the middle, and the page is asked for again then. So the turns that come
+  // are measured first, a held turn takes its number from its place (one that has it already is not
+  // moved twice), and the count of the turns gone changes together with the list.
+  const v = s.version + 2;
   let text = 0;
   let fixed = 0;
   for (let i = 0; i < k; i++) {
     const t = older[i];
     t.n = i + 1;
-    t.v = s.version;
+    t.v = v;
     const [x, f] = turnBytes(t);
     SIZES.set(t, [x, f, t.v]);
     text += x;
     fixed += f;
   }
+  outApart(s, (t) => t.n + k >= 1);
+  s.version = v;
+  moveApart(s, k);
+  for (let i = 0; i < s.turns.length; i++) {
+    const t = s.turns[i];
+    const by = i + 1 + k - t.n;
+    t.n += by;
+    MOVED.set(t, { v, was: contentOf(t) });
+    t.v = v;
+    if (t.answeredIn) t.answeredIn += by;
+    if (t.answeredBy) t.answeredBy += by;
+    const b = SIZES.get(t);
+    if (b) b[2] = v;
+  }
   s.turns.unshift(...older);
-  if (s.settled) s.settled += k;
   m.dropped -= k;
+  if (s.settled) s.settled += k;
   m.text += text;
   m.fixed += fixed;
   m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
