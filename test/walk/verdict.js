@@ -1,0 +1,187 @@
+// What the marks of a window run say (test/walk/marks.js, test/walk/scene.sh): one verdict per run.
+//   ok true   what a person sees is as it should be
+//   ok false  it is not; say names it
+//             (with seen: a fault of this kind comes in only some of the updates, so it was not seen in that many)
+//   ok null   the run proves nothing (the case it is for did not come up); say names why
+// A verdict goes by what was drawn, not by what was loaded: the Chat can be drawn long after its turns are there.
+
+// The most a person should wait, in ms. test/release-walk.js prints the last release's times beside them.
+export const LIMITS = {
+  empty: 1000, // a Chat that takes another one's place has no turns (0.1 s; 2 s and more when it reads them again)
+  lost: 2000, // the lost answer is the one to the key (0.6 s)
+  far: 8000, // and they are on the screen, on a slow link
+  inspector: 15000, // and the Inspector beside it
+  turn: 6000, // a new turn is in the panes, in a session of 3,000
+  picture: 5000, // Herdr answers with a picture: longer is a frozen window
+  update: 12000, // a pane shows its session again, from its last reload after an update (4 to 10 s on a busy
+  // machine; 13 and more with the wait for a copy that is gone, which #991 took away)
+  all: 16000, // and from the update itself on, with every reload that Herdr adds (7 to 11 s)
+};
+
+export function marksOf(out) {
+  const marks = [];
+  for (const line of String(out).split("\n")) {
+    const at = line.indexOf("WALK {");
+    if (at < 0) continue;
+    let m = null;
+    try { m = JSON.parse(line.slice(at + 5)); } catch { continue; /* cut off in the log */ }
+    // The number as the pane writes it: "3,001", or "…" (NaN here) while it does not know it yet.
+    if (typeof m.n === "string") m.n = Number.parseInt(m.n.replace(/,/g, ""), 10);
+    marks.push(m);
+  }
+  // The steps and the panes' marks come one after the other in the output; their own times put them in order.
+  return marks.map((m, i) => [m, i]).sort(([a, i], [b, j]) => (a.at ?? Infinity) - (b.at ?? Infinity) || i - j).map(([m]) => m);
+}
+
+const yes = (say, ms = {}) => ({ ok: true, say, ms });
+const no = (say, ms = {}) => ({ ok: false, say, ms });
+const nothing = (say, ms = {}) => ({ ok: null, say, ms });
+const sec = (ms) => (ms == null ? "never" : `${(ms / 1000).toFixed(1)} s`);
+const step = (marks, name) => marks.find((m) => m.step === name);
+const steps = (marks, name) => marks.filter((m) => m.step === name);
+// The first mark of a kind for a view from time on.
+const after = (marks, at, mark, view, f = () => true) => marks.find((m) => m.mark === mark && m.view === view && m.at >= at && f(m));
+
+// Whether a mark says that its view shows its session: it has turns, and its list is not covered.
+const open = (m) => m?.mark === "turns" && m.n > 0 && !m.cover;
+// The first such mark of a view from time on, for which f holds as well.
+const shown = (marks, at, view, f = () => true) => marks.find((m) => m.view === view && m.at >= at && open(m) && f(m));
+// Whether what a view said last still says so: it can show its session and lose it again.
+const stays = (marks, view) => open(marks.filter((m) => m.view === view && m.mark === "turns").at(-1));
+
+// What is wrong with any run, whatever it is for, as a verdict, or null. to: the copies that are judged, when the
+// run has others too (update).
+function broken(marks, to = null) {
+  const end = step(marks, "end");
+  if (!end) return no("the run did not come to its end");
+  if (end.errors?.length) return no(`Herdr reports errors: ${JSON.stringify(end.errors).slice(0, 300)}`);
+  if (end.overlays?.length) return no(`something covers the window: ${JSON.stringify(end.overlays).slice(0, 200)}`);
+  // A stop has no time and no name of its own. It is the copy's that said something before it and after it:
+  // when those are two copies, it is unclear whose it was.
+  let unclear = null;
+  for (const m of marks.filter((x) => x.stopped)) {
+    const was = m.after?.mod ?? null, then = marks.find((x) => x.mark && x.at > (m.after?.at ?? Infinity))?.mod ?? was;
+    const mine = [was, then].filter((mod) => !to || !mod || mod.startsWith(to)).length;
+    if (mine === 2) return no(`Herdr stopped a pane's work for taking too long: ${m.stopped.slice(0, 200)}`);
+    if (mine) unclear ??= nothing(`Herdr stopped a pane's work between ${was} and ${then}: ${m.stopped.slice(0, 200)}`);
+  }
+  return unclear;
+}
+
+// The Inspector's key with the Inspector along the bottom, on a slow link, and the first answer lost.
+export function far(marks) {
+  const bad = broken(marks);
+  if (bad) return bad;
+  const key = steps(marks, "do").find((m) => m.what === "agent-threads.inspector");
+  const lost = step(marks, "lost")?.when ?? null;
+  if (!key || !marks.some((m) => m === shown(marks, 0, "chat") && m.at < key.at)) return nothing("the Chat did not show its session before the key");
+  if (lost == null || lost < step(marks, "arm")?.at) return nothing("no answer was lost");
+  if (lost - key.at > LIMITS.lost) return nothing(`the answer was lost ${sec(lost - key.at)} after the key, not at it`);
+  const had = marks.filter((m) => m.mark === "turns" && m.view === "chat" && m.at < key.at).at(-1)?.n;
+  const from = after(marks, key.at, "init", "chat")?.at ?? null;
+  // The Inspector along the bottom puts a new Chat in the old one's place.
+  if (from == null) return nothing("no new Chat came for the old one after the key");
+  const chat = shown(marks, from, "chat", (m) => m.n === had)?.at ?? null;
+  const turns = after(marks, from, "turns", "chat", (m) => m.n > 0)?.at;
+  const ms = { chat: chat == null ? null : chat - key.at, empty: turns == null ? null : turns - from, inspector: null };
+  const insp = shown(marks, key.at, "inspector", (m) => m.n === had);
+  if (insp) ms.inspector = insp.at - key.at;
+  if (ms.chat == null || ms.chat > LIMITS.far) return no(`the Chat has its turns again after ${sec(ms.chat)}`, ms);
+  if (ms.empty > LIMITS.empty) return no(`the Chat lost its turns and was empty for ${sec(ms.empty)}`, ms);
+  if (ms.inspector == null || ms.inspector > LIMITS.inspector) return no(`the Inspector has its turns after ${sec(ms.inspector)}`, ms);
+  for (const view of ["chat", "inspector"]) if (!stays(marks, view)) return no(`the ${view} showed its session and lost it again`, ms);
+  return yes(`Chat after ${sec(ms.chat)}, Inspector after ${sec(ms.inspector)}`, ms);
+}
+
+// New turns in a session of 3,000 with the Inspector open.
+export function long(marks) {
+  const bad = broken(marks);
+  if (bad) return bad;
+  const adds = steps(marks, "add");
+  const before = marks.filter((m) => open(m) && m.view === "inspector" && m.at < adds[0]?.at).at(-1)?.n;
+  if (!adds.length || !before) return nothing("the Inspector did not have the session before the first new turn");
+  const ms = { turn: 0, picture: Math.max(...steps(marks, "look").map((m) => m.ms)) };
+  for (const [i, add] of adds.entries()) {
+    for (const view of ["chat", "inspector"]) {
+      const there = shown(marks, add.at, view, (m) => m.n > before + i);
+      if (!there) return no(`new turn ${i + 1} never came to the ${view === "chat" ? "Chat" : "Inspector"}`, ms);
+      ms.turn = Math.max(ms.turn, there.at - add.at);
+    }
+  }
+  for (const view of ["chat", "inspector"]) {
+    const last = marks.filter((m) => m.mark === "turns" && m.view === view).at(-1);
+    if (!open(last) || last.n !== before + adds.length) return no(`at the end the ${view} ${open(last) ? `has ${last.n} turns, not ${before + adds.length}` : "does not show its session"}`, ms);
+  }
+  if (ms.turn > LIMITS.turn) return no(`a new turn took ${sec(ms.turn)}`, ms);
+  if (ms.picture > LIMITS.picture) return no(`the window stood still for ${sec(ms.picture)}`, ms);
+  return yes(`a new turn after ${sec(ms.turn)} at the most, a picture after ${sec(ms.picture)}`, ms);
+}
+
+// Updates to and from the last release with three panes open. to: which copies are judged ("new" or "old").
+// grow: the lines added on the way are the parts of one turn, not a turn each.
+export function update(marks, to = "new", { grow = false } = {}) {
+  const bad = broken(marks, to);
+  if (bad) return bad;
+  const swaps = steps(marks, "swap"), adds = steps(marks, "add");
+  const views = ["chat", "inspector", "pinned"].filter((v) => (shown(marks, 0, v)?.at ?? Infinity) < swaps[0]?.at);
+  if (views.length < 3) return nothing(`only ${views.join(" and ") || "no pane"} showed the session before the first update`);
+  const had = marks.filter((m) => m.mark === "turns" && m.n > 0 && m.at < Math.min(swaps[0].at, adds[0]?.at ?? Infinity)).at(-1).n;
+  const ms = { update: 0, all: 0, turn: 0 };
+  let judged = 0;
+  for (const [i, swap] of swaps.entries()) {
+    if (!swap.what.startsWith(to)) continue;
+    const until = swaps[i + 1]?.at ?? Infinity;
+    // Replaced by the next one before its panes could show anything: that one is judged.
+    if (until - swap.at < LIMITS.update) continue;
+    const own = marks.filter((m) => m.at >= swap.at && m.at < until && m.mod === swap.what);
+    if (!own.length) return no(`the update to ${swap.what} was not taken up`, ms);
+    for (const view of views) {
+      const init = own.filter((m) => m.mark === "init" && m.view === view).at(-1);
+      const drawn = init && shown(own, init.at, view, (m) => m.n >= had);
+      if (!drawn) return no(`after the update to ${swap.what} the ${view} never showed its session`, ms);
+      if (!stays(own, view)) return no(`after the update to ${swap.what} the ${view} showed its session and lost it again`, ms);
+      ms.update = Math.max(ms.update, drawn.at - init.at);
+      ms.all = Math.max(ms.all, drawn.at - swap.at);
+      // What was written since is there too: the turn, or the running turn's call.
+      for (const [k, add] of adds.entries()) {
+        if (add.at < swap.at || add.at >= until) continue;
+        const n = had + (grow ? 1 : k + 1), calls = grow ? Math.min(k, adds.length - 2) : 0;
+        const there = shown(own, init.at, view, (m) => m.n > n || (m.n === n && m.calls >= calls));
+        if (!there) return no(`after the update to ${swap.what} ${add.what} never came to the ${view}`, ms);
+        ms.turn = Math.max(ms.turn, there.at - Math.max(add.at, drawn.at));
+      }
+    }
+    judged++;
+  }
+  if (!judged) return nothing(`no update to a ${to} copy`);
+  // Nothing twice and nothing left out, at the end of the last one.
+  const n = had + (grow ? 1 : adds.length);
+  if (adds.length && swaps.at(-1).what.startsWith(to)) for (const view of views) {
+    const last = marks.filter((m) => m.mark === "turns" && m.view === view).at(-1);
+    if (last?.n !== n || !last.done) return no(`at the end the ${view} has ${last?.n} turns${last?.done ? "" : ", the last one running"}, not ${n}`, ms);
+  }
+  const times = `${sec(ms.update)} at the most until every pane showed its session${adds.length ? `, new work after ${sec(ms.turn)}` : ""}`;
+  const say = `${judged} updates, ${times}`;
+  if (ms.all > LIMITS.all) return no(`${say}, and ${sec(ms.all)} from the update on`, ms);
+  if (ms.update > LIMITS.update || ms.turn > LIMITS.turn) return no(say, ms);
+  return { ...yes(`no fault seen in ${judged} updates: ${times}`, ms), seen: judged };
+}
+
+// A link pressed and text copied, with a pointer and keys. want: { link, text } for each place by its name.
+export function links(marks, want) {
+  const bad = broken(marks);
+  if (bad) return bad;
+  const said = [];
+  for (const m of steps(marks, "press")) {
+    if (!m.opened.length) return no(`a press on the link in ${m.what} opened nothing`);
+    if (m.opened.length > 1 || m.opened[0] !== want[m.what]?.link) return no(`a press on the link in ${m.what} opened ${JSON.stringify(m.opened)}`);
+    said.push(`link in ${m.what}`);
+  }
+  for (const m of steps(marks, "mark")) {
+    if (m.text.trim() !== want[m.what]?.text) return no(`the text copied in ${m.what} is ${JSON.stringify(m.text.slice(0, 120))}`);
+    said.push(`text in ${m.what}`);
+  }
+  const places = Object.keys(want);
+  const missed = places.flatMap((p) => [`link in ${p}`, `text in ${p}`]).filter((s) => !said.includes(s));
+  return missed.length ? nothing(`not tried: ${missed.join(", ")}`) : yes(`link and text in ${places.join(", ")}`);
+}
