@@ -6,22 +6,27 @@
 // nothing to the ones that go.
 import { droppedOf, windowState } from "./budget.js";
 import { leaveReach, reachPlace } from "./endwin.js";
+import { landingDue } from "./landdue.js";
 import { TALL_TOP, TOP_BAND } from "./shared.js";
 
 // How long a place waits for the copy that takes it. Longer, a Chat opened anew would go there.
 const OVER_FRESH_MS = 10000;
 const places = () => (windowState().places ??= new Map());
 
-// How long after it went there a place is still on its way: its rows are shaped first.
+// How long after it went there, and after its scroll was taken, a place is still on its way.
 const LANDING_MS = 3000;
-// The place pane p was given and has not come to yet, or null. None once its reader moved.
+const BUSY_MS = 500; // main.js scrollBusyUntil, from when the pane took a scroll of its own
+// The place pane p was given and has not come to yet, or null. None once its reader moved, or chose another turn.
 function waiting(p, now) {
   const moves = p.readerMoves ?? 0;
   if (p.keepBack) return p.keepFrom == null || p.keepFrom.moves === moves ? p.keepBack : null;
   if (p.keepPlace) return p.keepPlace.was ?? null;
-  // Its list can still be laid out at its end, so what it shows is not its place yet.
+  // Its list can still be laid out at its end, so what it shows is not its place yet. In a long session
+  // that lasts: its scroll waits for the text of the rows it lands on, seconds after a stopped draw.
   const went = p.keepWent;
-  return went && went.moves === moves && now - went.at < LANDING_MS ? went.was : null;
+  if (!went || went.moves !== moves || went.sel !== p.sel) return null;
+  const coming = (p.landN ?? 0) === went.landN ? Boolean(p.scrollTo) : landingDue(p) || now - ((p.scrollBusyUntil ?? 0) - BUSY_MS) < LANDING_MS;
+  return now - went.at < LANDING_MS || coming ? went.was : null;
 }
 // An update replaces pane p. One that has not come to its place yet (it was replaced itself, while it
 // opened) hands that place on, from now on; one from a dock move without its height, which was another pane's. One whose turns have no numbers yet has none to give.
