@@ -4,7 +4,7 @@
 // machine (test/endwin-harness.js). Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { allPins, fakeMachine, frameTree, H, keyEv, PINS, saved, setup } from "./render-harness.js";
+import { allPins, draw, fakeMachine, frameTree, H, keyEv, PINS, saved, setup } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, heldRead, ID2, idle, older, paneOn, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { cutHead, dropApart, droppedOf, putApart, sessionBytes } from "../mods/agent-threads/budget.js";
 import { apartOf } from "../mods/agent-threads/core/held.js";
@@ -453,6 +453,23 @@ test("old turns are let go with their pins open: the pins stay as they are, and 
   w.side.v.close();
   w.chat.v.olderCheck(w.chat.cx);
   expect([apartOf(w.s.turns), asked(w.st)]).toEqual([null, []]);
+});
+
+test("a Chat's selected turn that goes, pinned or not, leaves the newest turn selected, and p pins that one", async () => {
+  const w = await chatAndPins(400);
+  const { v, cx } = w.chat;
+  while (droppedOf(w.s)) { place(v, "0:1", "0:1"); v.olderCheck(cx); await sleep(10); await waitFor(() => idle(v, w.s)); }
+  setPins(w, [newPin(w.s.turns, w.s.turns[39], 1)]);
+  place(v, null, null, true);
+  v.sel = "0:40";
+  v.open.add("0:40");
+  v.olderCheck(cx);
+  expect([w.s.turns.length, [...apartOf(w.s.turns).keys()]]).toEqual([200, [-160]]);
+  for (let i = 0; i < 5; i++) { draw(v, cx); cx.flush(100); }
+  // The turn is held for the Pinned pane, and the Chat has no row for it.
+  expect([v.sel, [...v.open]]).toEqual(["0:200", []]);
+  v.key(keyEv("p"), cx);
+  expect(v.pinsIn(w.s).map((x) => x.n)).toEqual([40, 400]);
 });
 
 test("a pin and its answer, both in the turns that go, both stay", async () => {
