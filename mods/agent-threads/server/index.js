@@ -99,6 +99,10 @@ const PUSH_ROOM = 1024;
 // a rule may take many steps on a prompt (core/senders.js senderCost), so marking goes on after
 // a pause, and one senders.check stops there and says where to go on from.
 const SENDERS_MS = 25;
+// How long a page from the end waits, at most, for the count of the hidden turns it leaves out
+// (hiddenOf), and how many lists of rules a session keeps such a count for.
+const COUNT_MS = 500;
+const COUNT_LISTS = 4;
 const PUSH_PREFIX = '{"id":null,"v":1,"ok":';
 // A search with an index asks it for INDEX_FIRST turns first, and goes on by scan when the
 // index names one turn in INDEX_DENSE or more of those it answered for (see search).
@@ -333,6 +337,25 @@ function restOf(list, first) {
   }
   return { count: Math.max(0, first - 1), size, first: start, last, sums: turnSums(list.slice(0, Math.max(0, first - 1)).filter(Boolean)) };
 }
+// How many of a session's oldest turns are agent messages with no reply of their own by some
+// sender rules (hiddenBy), as sums: sums[n] is how many of turns 1 to n. v: the session's version
+// they are of. Whether a turn is one hangs on it and the turns before it, so of a session that
+// moved on the turns before the first that changed keep theirs (searchHead).
+const newCount = (list) => ({ rules: parseSenders(list).rules, v: 0, sums: [0] });
+// The sum of turns 1 to n, counted on from where c ends until the clock passes until (one turn at
+// least): null when it did not get there, and the next call goes on.
+function countOn(s, c, n, until) {
+  if (c.v !== s.version) {
+    c.sums.length = Math.min(c.sums.length, searchHead(s.turns, c.v) + 1);
+    c.v = s.version;
+  }
+  while (c.sums.length <= n) {
+    const t = turnBy(s.turns, c.sums.length);
+    c.sums.push(c.sums.at(-1) + (t && hiddenBy(c.rules, t, s.turns) ? 1 : 0));
+    if (performance.now() >= until) break;
+  }
+  return c.sums[n] ?? null;
+}
 // The page of a list's turns that ends at number `last`, newest first until `limit` turns or
 // the reply is full, given back oldest first. first: the number of its oldest turn (last + 1
 // with none). A turn too large for one reply goes as { n, big }, as in pageOf.
@@ -387,7 +410,7 @@ export function restartSession(e) {
 // path asked for as another agent's is another session.
 const keyOf = (x) => [x.harness, x.file, ...(x.harness === "opencode" ? [x.db ?? "", x.oid ?? ""] : [])].join("\u0000");
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, placeMs = PLACE_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null, appHome = null } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, placeMs = PLACE_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, countMs = COUNT_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null, appHome = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   // By keyOf, as retired, senders and the search's streams are.
   const sessions = new Map();
@@ -463,7 +486,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness, senders.get(key)?.rules ?? null);
       s.version = retired.has(key) ? retired.get(key) + 1 : 0;
-      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
+      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0, counts: new Map() };
       sessions.set(key, e);
     }
     e.used = now();
@@ -676,14 +699,17 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (req.next != null) {
       const t = parseNext(req.next);
       if (!t || t.gen !== GEN) return JSON.stringify(failure(req.id, "bad_cursor", "a next token from another server", req.v));
-      if (t.version < e.base) return JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged", req.v));
+      if (t.version < e.base) return again(req);
       from = t.n;
       version = t.version;
+      if (end) await counted(e, req, from - 1);
+      if (t.version < e.base) return again(req);
     } else if (end && req.before != null) {
       // The page that ends before turn `before`, by its number (a client that holds the turns
       // from there on asks for the ones before them): of the session read to its end, so the
       // number is the session's own. Not read in time: no turns (notYet), and it is asked again.
       await pulled(e, waitOf(req), signal);
+      await counted(e, req, req.before - 1);
       if (signal?.aborted) return null;
       if (!e.s.loaded && !e.s.missing) return notYet(e, req);
       return endPage(e, req, Math.min(req.before - 1, e.s.turns.length), null);
@@ -691,12 +717,47 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const tail = await newest(e, req, signal);
       if (signal?.aborted) return null;
       if (tail) return tailPage(e, req, tail);
+      await counted(e, req, Infinity);
       if (!e.s.loaded && !e.s.missing) return notYet(e, req);
     } else await pulled(e, waitOf(req), signal);
     if (signal?.aborted) return null;
     // A page from the end ends before its token's turn, the oldest of the page that gave it.
     if (end) return endPage(e, req, req.next != null ? from - 1 : e.s.turns.length, version);
     return page(e, req, req.max ?? CAP, from, version);
+  }
+  const again = (req) => JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged", req.v));
+  // The count that goes with a request's own sender rules (countOn), kept on the session by the
+  // list: the pages of one client, and of others with its rules, go on from it. Nothing is marked
+  // on the session, so clients with rules of their own do not mark it over each other.
+  function countFor(e, list) {
+    const sig = JSON.stringify(list);
+    const c = e.counts.get(sig) ?? newCount(list);
+    e.counts.delete(sig);
+    e.counts.set(sig, c);
+    while (e.counts.size > COUNT_LISTS) e.counts.delete(e.counts.keys().next().value);
+    return c;
+  }
+  // For a page from the end whose request has rules: counts up to turn n, markMs at a time with
+  // other requests let in between, for countMs at most. The page is made after it, of the
+  // session as it is then, and takes its number with no pause (hiddenOf). A count that did not get
+  // there is gone on with by the next request.
+  async function counted(e, req, n) {
+    if (req.senders == null) return;
+    const c = countFor(e, req.senders);
+    const until = performance.now() + countMs;
+    while (e.s.loaded && countOn(e.s, c, Math.min(n, e.s.turns.length), performance.now() + markMs) == null) {
+      if (performance.now() >= until) return;
+      await searchPause();
+    }
+  }
+  // rest's hidden for a page that starts at turn `first`, or nothing: with no rules, or
+  // when the reply's cursor (v1) is of an older state than the turns. counted instead while the
+  // count is not there yet: how many turns it has seen, so a client knows that it gets further.
+  function hiddenOf(e, req, first, v1) {
+    if (req.senders == null || e.s.version !== v1) return null;
+    const c = countFor(e, req.senders);
+    const hidden = countOn(e.s, c, first - 1, performance.now() + markMs);
+    return hidden == null ? { counted: c.sums.length - 1 } : { hidden };
   }
   // For turns { from: "end" } with no token, within wait_ms: null once the session is read to
   // its end or the file is gone (the page is made of the session), and null when the wait runs
@@ -812,7 +873,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + 64 + END_ROOM;
     const pg = endPageOf(s.turns, last, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, 1, 0, req.fill);
     ok.next = pg.first > 1 ? nextToken(GEN, v1, pg.first) : null;
-    ok.rest = restOf(s.turns, pg.first);
+    ok.rest = { ...restOf(s.turns, pg.first), ...hiddenOf(e, req, pg.first, v1) };
     const line = withList(req, ok, "turns", pg.parts);
     if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit", req.v));
     return line;
@@ -1258,7 +1319,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const streams = new Map();
   // The scans under way, by stream.
   const scans = new Map();
-  // The pause between two slices: one turn of the loop (a test passes its own, to act in it).
+  // The pause between two slices, a page's count's too (counted): one turn of the loop (a test
+  // passes its own, to act in it).
   const searchPause = searchBreath ?? (() => new Promise((r) => setImmediate(r)));
   // signal: the request's own; once it is ended (cancel, a closed connection) the scan stops at
   // its next pause and handle answers for it. A deadline ends the scan itself, after the slice it
