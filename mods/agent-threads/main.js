@@ -125,7 +125,8 @@ import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, pars
 // through the server on another machine.
 import { fromWire, MOD_KEYS, parseSeq } from "./server/protocol.js";
 import { windowPanes } from "./budget.js";
-import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink, ownTurn } from "./localsrv.js";
+import { localNo, setLocalNo, clearLocalNo, canServe, noServeWhy, isNodeWhy, localLink, localLinkOf, serverWantedIn, parseWsInfo, WS_FIRST, sameArgs, sameSaid, endLeft, linkTurn, leaveLink } from "./localsrv.js";
+import { own, ownTurn } from "./ownpane.js";
 import { HARNESS, NO_WHOLE, harnessOf, harnessOfFile, idOfFile, dbOfFile, fileChanged, underDir, quotePaste, MARKS, UNREAD, unreadOf } from "./harness.js";
 import {
   keyAction, ringKey, nextStop, keyInstaller, alpha, spans, around, langFor, clipPrompt, wrappedLines, dayKey, dayLabel, dayParts, jumpTarget, ledgerKey, TRAJ_MAX,
@@ -1137,13 +1138,13 @@ const searchStamp = (s) => `${s.turns.length}.${droppedOf(s)}.${s.version ?? 0}`
 // With the window's link let go meanwhile (the switch turned off), no scripts are written here
 // and no server is started (startServerNow). w: the window this began in, so what is still out
 // when that one is gone does nothing for the next (the tests' windows follow each other).
-async function localWsInfo() {
+async function localWsInfo(turn) {
   const w = windowState();
   forgetMachine(null);
   const same = coreTexts || rewrite().has(null) ? null : sameSaid(await exec("sh", sameArgs(`${appHome()}/mods/${MOD}`)).catch(() => null));
   if (same?.info || !w.ws) return same?.info ?? null;
   if (same) return (await startServer(null, same.dir, same.hash, wsOnce)).h ?? null;
-  const core = await readCore();
+  const core = await turn(readCore);
   const hello = core && (await readTextFile(SCRIPT("core/remote.sh")).catch(() => null));
   if (!hello || !w.ws) return null;
   const r = await exec("sh", ["-c", rewrite().has(null) ? hello : WS_FIRST + hello, "remote.sh", "hello", core.hash]).catch(() => null);
@@ -1153,7 +1154,7 @@ async function localWsInfo() {
   let dir = r.code === 7 ? String(r.stdout).trim() : null;
   if (!w.ws) return null;
   if (!dir) {
-    const m = await machineOf(null, r).catch(() => null);
+    const m = await turn(() => machineOf(null, r).catch(() => null));
     if (isNodeWhy(m?.serverWhy)) setLocalNo(m.serverWhy);
     if (!m?.ready) return null;
     dir = m.dir;
@@ -1723,6 +1724,7 @@ export default class Threads extends View {
     if (!this.terminal && !this.pinned) { this.res = { kind: "none", tried: [] }; return; }
     // This pane in the window's registry (budget.js): what it holds, its read's turn.
     this.mem = joinWindow(this, this.pinnedPane ? "pinned" : this.trajPane ? "trajectory" : "chat");
+    cx.spawn(async (cx) => { this.ownCx = cx; }); // ownpane.js own. init's cx ends with init
     this.commands(cx);
     this.loadPrefs(cx);
     this.readPins(cx);
@@ -1756,7 +1758,6 @@ export default class Threads extends View {
     // still runs (budget.js stopped).
     this.mem.clock = cx.timer.every(1000, (cx) => hostScope(() => {
       if (this.forgotten) return;
-      this.ownCx = cx; // a timer's cx redraws its own pane, wherever it is used
       // This copy is alive; the copies a reload replaced let go (budget.js sweepGhosts), unless
       // this timer itself was held up (a sleep). A read of the scripts that one of them began, or a
       // pane that closed, ended with it: it is made again.
@@ -1772,6 +1773,7 @@ export default class Threads extends View {
         if (this.pinDueAt != null && Date.now() >= this.pinDueAt) this.savePins(cx);
         return;
       }
+      if (this.lookDue) { this.lookDue = false; this.lookSoon(cx); }
       this.watching(cx);
       this.fastWatch(cx);
       // The pane that had opened the link this session is followed over has closed (endLeft).
@@ -2137,7 +2139,7 @@ export default class Threads extends View {
   // terminal. Every one-shot timer here is asked for through this (test/closed-pane.test.js).
   // A closed gallery or output viewer keeps its fields and is marked closed instead. The
   // launcher is not: its timers hold no view state, and they finish the launch's record.
-  after(cx, ms, fn) { cx.timer.after(ms, (cx) => { if (!this.forgotten && !this.closed) fn(cx); }); }
+  after(cx, ms, fn) { cx.timer.after(ms, (cx) => { if (!this.forgotten && !this.closed) fn(own(this, cx)); }); }
 
   close() {
     if (this.forgotten) return;
@@ -2916,7 +2918,8 @@ export default class Threads extends View {
     // A lookup taken for lost (lookWatch) that comes back after all finds another in its place.
     const mine = (this.lookNo = (this.lookNo ?? 0) + 1);
     const over = () => this.forgotten || mine !== this.lookNo;
-    cx.spawn(async (cx) => {
+    cx.spawn(async (its) => {
+      const cx = own(this, its);
       try {
         this.takeSession(cx);
         do {
@@ -3272,8 +3275,7 @@ export default class Threads extends View {
     // the rules again after it, with no wait between that and showing the copy.
     const marked = (t, cx) => { const rules = (t.senders = s.senders); return sliced(t.turns, (x) => markTurn(x, rules), cx); };
     cx.spawn(async (its) => {
-      // A push comes in the timer of the pane that opened the link, and its cx then redraws that pane.
-      const cx = this.ownCx ?? its;
+      const cx = own(this, its);
       try {
         do {
           this.readAgain = false;
@@ -4115,7 +4117,7 @@ export default class Threads extends View {
     // the pane waits on is a later one, whose own push may never come.
     const old = turns && this.wsBehind(s, p.ok?.cursor);
     if (!old) this.wsOwed = null;
-    if (p.kind === "new") { this.lookSoon(cx); return; }
+    if (p.kind === "new") { this.lookDue = true; return; } // for the pane's own clock (ownpane.js)
     if (old && !this.reading) return;
     this.wsPush = turns ? { since: p.since, ok: p.ok, file: s.file } : null;
     // The read draws when it ends (and while a long one runs): no draw of its own here.
@@ -4755,6 +4757,7 @@ export default class Threads extends View {
   // A new transcript appeared. The session record may name it a moment later, so look
   // now and again after 1, 3 and 8 s.
   lookSoon(cx) {
+    this.lookDue = false;
     this.resolve(cx);
     const gen = (this.lookGen = (this.lookGen ?? 0) + 1);
     for (const ms of [1000, 3000, 8000]) this.after(cx, ms, (cx) => { if (this.lookGen === gen) this.resolve(cx); });
@@ -12129,7 +12132,8 @@ export default class Threads extends View {
       // A search the server refuses is not a lost server: rpcOn turns it off only when no
       // reply line came.
       const asked = search.fetch(s.file, q, stamp, (fields) => rpcOn(on, "search", { ...addr, ...fields }), need);
-      cx.spawn(async (cx) => {
+      cx.spawn(async (its) => {
+        const cx = own(this, its);
         await asked;
         // The pane closed while the search was out (forget): it has no sessions to look at.
         if (this.forgotten) return;
