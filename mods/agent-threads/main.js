@@ -171,7 +171,7 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 import { sumsMoved } from "./oldsums.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
@@ -759,7 +759,7 @@ function paths(claudeHome, at = null) {
 // too long without a break, and all of them in one go came to that on a busy computer, where the
 // pane then said "Reading" for good. Panes that ask at once share one read.
 let coreTexts = null;
-const coreRun = sharedRun(10000);
+let coreRun = sharedRun(10000);
 async function readCore() {
   return coreTexts ?? coreRun(async () => {
     const by = new Map();
@@ -1017,7 +1017,7 @@ const SERVER_START_FAR_MS = 10000;
 // this computer).
 function startServer(on, dir, hash, ask = helloOnce) {
   askStep(askKey(on));
-  return askOnce(startKey(on), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)), lost: false });
+  return askOnce(startKey(on), () => startServerNow(on, dir, hash, ask).catch(() => false), { owner: askOwner(askKey(on)) ?? (on ? null : windowState().ws?.owner?.mem ?? null), lost: false });
 }
 // On this computer only the window's link asks for a server, so a start ends, with no terminal run,
 // once the window has none (the switch turned off). One opened meanwhile joins it.
@@ -1687,10 +1687,9 @@ export default class Threads extends View {
     const step = (cx) => {
       if (this.forgotten || !this.launcher) return;
       const maps = { byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY) };
-      // A pane another live copy holds. A copy a reload replaced beats no more (budget.js
-      // sweepGhosts), so the entry it left does not keep its own pane from the copy after it.
-      const now = Date.now();
-      const held = new Set([...windowState().panes].filter((e) => e.pane && now - (e.beat ?? 0) <= GHOST_MS).map((e) => e.pane));
+      // A pane another live copy holds. A copy a reload replaced has stopped (budget.js), so the
+      // entry it left does not keep its own pane from the copy after it.
+      const held = new Set([...windowState().panes].filter((e) => e.pane && !stopped(e)).map((e) => e.pane));
       // A restored pane is taken only once a fresh one would have been listed.
       const self = openerSelf({ panes: panes(), focused: focused()?.pane ?? null, ...maps, held, want });
       if (!self || (self.terminal && panes().find((x) => x.pane === self.pane)?.focused !== true && Date.now() - this.opener.at < 1000)) {
@@ -1987,12 +1986,14 @@ export default class Threads extends View {
     }));
     // The sticky day, a stopped draw and the other 120 ms work: fastTick, while there is any.
     this.fastWake(cx);
-    // The running turn's clock, once a second while one is shown.
-    cx.timer.every(1000, (cx) => hostScope(() => {
+    // The running turn's clock, once a second while one is shown. Its task says whether this copy
+    // still runs (budget.js stopped).
+    this.mem.clock = cx.timer.every(1000, (cx) => hostScope(() => {
       if (this.forgotten) return;
-      // This copy is alive; an earlier copy in this pane that a reload replaced lets go
-      // (budget.js sweepGhosts), unless this timer itself was held up (a sleep).
-      if (this.mem) { const at = Date.now(); if (this.lastTick == null || at - this.lastTick <= TICK_GAP) sweepGhosts(this.mem, at); this.mem.beat = at; pruneWindow(); }
+      // This copy is alive; the copies a reload replaced let go (budget.js sweepGhosts), unless
+      // this timer itself was held up (a sleep). A read of the scripts that one of them began
+      // ended with it: the next to need them begins its own.
+      if (this.mem) { const at = Date.now(); if ((this.lastTick == null || at - this.lastTick <= TICK_GAP) && sweepGhosts(this.mem, at)) coreRun = sharedRun(10000); this.mem.beat = at; pruneWindow(); }
       this.watchRead(cx);
       this.lookWatch(cx);
       this.wsTend(cx);
