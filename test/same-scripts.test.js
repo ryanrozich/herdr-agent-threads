@@ -73,6 +73,24 @@ test("the scripts are found beside a newer folder of another version", async () 
   expect(serverCalls()).toEqual(["same"]);
 });
 
+// An update puts the new files in the mod's folder before Herdr puts new panes in the old ones'
+// places. A pane of the old version goes on with its own scripts until then.
+test("a server that ends is started again from the same version, also when the mod's folder holds another by then", async () => {
+  const file = await second();
+  const n = starts();
+  const b = await firstPane(file);
+  expect(await waitFor(() => onServer(b.v))).toBe(true);
+  const f = join(app, "mods/agent-threads/core/read.js");
+  const was = readFileSync(f, "utf8");
+  try {
+    writeFileSync(f, `${was}// the next version\n`);
+    await stopServers();
+    expect(await waitFor(() => starts() === n + 1 && windowState().ws?.up, 30000)).toBe(true);
+    expect(readdirSync(cache()).filter((x) => x.startsWith("core-")).length).toBe(1);
+    expect(serverCalls().includes("remote.sh")).toBe(false);
+  } finally { writeFileSync(f, was); }
+});
+
 // One byte of a script, of the same length; a script gone; no .hash, or another's: a copy that was cut short.
 test.each([
   ["with one character changed", (d) => { const f = join(d, "core/read.js"); const s = readFileSync(f, "utf8"); writeFileSync(f, `${s.slice(0, 5)}${s[5] === "x" ? "y" : "x"}${s.slice(6)}`); }],
@@ -95,8 +113,12 @@ test("a pane that is gone has no place to tell the link that connects again", as
   localMachine({ idleMs: 30000 });
   const a = localPane(fixture("--only", "3"));
   expect(await waitFor(() => onServer(a.v), 30000)).toBe(true);
+  // With another pane there, the link goes on until that one's timer lets it go.
+  const b = localPane(fixture("--only", "2"));
+  expect(await waitFor(() => onServer(b.v), 30000)).toBe(true);
   const { cursor } = windowState().ws.subs.get(a.v);
   expect(cursor()).toBeTruthy();
+  const link = windowState().ws;
   a.v.close();
-  expect(cursor()).toBeNull();
+  expect([cursor(), link.subs.has(a.v)]).toEqual([null, false]);
 });

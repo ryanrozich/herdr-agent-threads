@@ -10,6 +10,7 @@
 // The answer is let go after that hour, and at once when the switch is turned on by hand (a
 // person who has just installed Node). No timers and no Herdr imports here.
 import { windowPanes, windowState } from "./budget.js";
+import { REMOTE_FILES } from "./remote.js";
 import { WsLink, BACKOFF } from "./wslink.js";
 
 export const LOCAL_NO_MS = 60 * 60 * 1000;
@@ -59,20 +60,24 @@ export function clearLocalNo() {
 // scripts' folder when no server runs (exit 7). Anything else goes on to hello, which says what
 // is missing: the scripts, or the Node to run them.
 export const WS_FIRST = 'd="$HOME/.cache/agent-threads/core-$2"; if [ "$(cat "$d/.hash" 2> /dev/null)" = "$2" ]; then sh "$d/core/rpc.sh" --ws; c=$?; [ $c = 7 ] && printf "%s\\n" "$d"; case $c in 0 | 7) exit $c ;; esac; fi\n';
-// The call before that one, in a window that has not read the mod's scripts yet: to read all of them
-// and work out their hash takes a pane about 2 s. sh -c WS_SAME same <mod's folder>
+// The call before that one, while this evaluation of the mod has not read its scripts: to read all
+// of them and work out their hash takes a pane about 2 s. sh -c WS_SAME same <mod's folder>
 // <name> ... compares each script with the copy in one of the three newest folders here, by size
-// and checksum. Where they are the same, that folder's hash is the scripts' own, and it ends as
-// above: 0 with the server's line, 7 with the folder. Anything else (an update, a script gone, no
-// Node) is exit 1, and the scripts are read. It writes nothing.
-export const WS_SAME = 'm=$1; shift; a=$(cd "$m" && cksum "$@" 2> /dev/null) || exit 1; c="$HOME/.cache/agent-threads"; for f in $(cd "$c" 2> /dev/null && ls -td core-* 2> /dev/null | head -n 3); do d="$c/$f"; [ "core-$(cat "$d/.hash" 2> /dev/null)" = "$f" ] && [ "$(cd "$d" && cksum "$@" 2> /dev/null)" = "$a" ] || continue; sh "$d/core/rpc.sh" --ws; r=$?; [ $r = 7 ] && printf "%s\\n" "$d"; case $r in 0 | 7) exit $r ;; esac; exit 1; done; exit 1';
+// and checksum. Where all are the same, it says that folder, then ends as above: 0 with the
+// server's line, 7 with none. Anything else (an update, a script gone, no Node) is exit 1, and
+// the scripts are read. It writes nothing.
+const WS_SAME = 'm=$1; shift; a=$(cd "$m" && cksum "$@" 2> /dev/null) || exit 1; c="$HOME/.cache/agent-threads"; for f in $(cd "$c" 2> /dev/null && ls -td core-* 2> /dev/null | head -n 3); do d="$c/$f"; [ "core-$(cat "$d/.hash" 2> /dev/null)" = "$f" ] && [ "$(cd "$d" && cksum "$@" 2> /dev/null)" = "$a" ] || continue; printf "%s\\n" "$d"; sh "$d/core/rpc.sh" --ws; r=$?; case $r in 0 | 7) exit $r ;; esac; exit 1; done; exit 1';
+// The hash that call found, kept for this evaluation: a link opened again asks for the same
+// version (WS_FIRST), also when the mod's folder holds another one by then.
+let sameHash = null;
+export const sameArgs = (folder) => (sameHash ? ["-c", `${WS_FIRST}exit 1`, "same", "again", sameHash] : ["-c", WS_SAME, "same", folder, ...REMOTE_FILES]);
 // What it said: { info } (the server's line), { dir, hash } with no server running, or null.
 export function sameSaid(r) {
-  const info = parseWsInfo(r);
-  if (info) return { info };
-  const dir = r?.code === 7 ? String(r.stdout).trim() : "";
-  const hash = /\/core-([0-9a-f]+)$/.exec(dir)?.[1];
-  return hash ? { dir, hash } : null;
+  if (r?.code !== 0 && r?.code !== 7) return null;
+  const at = /^(\/.*\/core-([0-9a-f]+))$/m.exec(String(r.stdout));
+  if (at) sameHash = at[2];
+  const info = parseWsInfo({ ...r, stdout: String(r.stdout).trim().split("\n").pop() });
+  return info ? { info } : at && r.code === 7 ? { dir: at[1], hash: at[2] } : null;
 }
 // The server's host, port and token in what core/rpc.sh --ws gave, with its process and run (pid,
 // gen), which the link holds hello's answer against (wslink.js), or null. A daemon writes all of
@@ -160,6 +165,8 @@ export function leaveLink(owner) {
   const w = windowState();
   const link = w.ws;
   w.ws = null;
+  // It follows nothing for this pane when it connects again before it is let go.
+  link.subs.delete(owner);
   if (windowPanes().some((p) => p !== owner)) (w.wsLeft ??= []).push(link);
   else link.close();
 }

@@ -87,7 +87,7 @@ export const onServer = (v) => { const s = v.current(); return settled(v) && s.s
 export const onReader = (v) => settled(v) && !v.current().srv;
 // The calls this computer's session server took (hello, the scripts' write, core/rpc.sh), as the
 // harness logs them: each one's last field ("same" for the look at the scripts in place,
-// once for each evaluation of the mod, "remote.sh" for hello, "sh" for the write, else the
+// while the pane has not read them, "remote.sh" for hello, "sh" for the write, else the
 // request's line).
 export const serverCalls = () => H.log.filter((e) => e[0] === "exec-local").map((e) => e[3]);
 export const hellos = () => serverCalls().filter((x) => x === "remote.sh").length;
