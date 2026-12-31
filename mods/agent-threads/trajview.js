@@ -16,6 +16,7 @@ import { feedHas } from "./ledgerfeed.js";
 import { timelineHit, tlBox, tornPoints, polyRows, tlStrip, hatchLines, tlNumbers, tlBar, tlOver, tlRow, tlPathOf, tlDraw, TL_MADE, TL_LANES, TL_MIN_W, TL_H, TL_GUT, TL_AX, TL_TK, TL_LT, TL_LANE, TL_PT, TL_ROWS_MIN } from "./timeline.js";
 import { paintKit, ICON, PANE_FRAME, now } from "./shared.js";
 import { START_W } from "./ledger.js";
+import { landSide } from "./placeside.js";
 // A stroked path (the timeline's hatched breaks, TRD-23), where Herdr has one.
 const strokeKit = () => (gpuiKit.PathBuilder?.stroke ? gpuiKit : null);
 // A row's mark by the pane's width (the icon square, or the kind's word from 900 px).
@@ -479,6 +480,7 @@ export class TrajViewMethods {
     const rcols = mark.form === "word" ? { ...cols, markW: mark.w } : cols;
     const at = home();
     // The first draw shows the selected row (the newest heading when none is selected).
+    landSide(this, shown);
     if (!this.tscrolled && shown.length) { this.tscrollTo ??= sel; this.tscrolled = true; }
     // The list grew since: the newest turns alone until the first build ends, the turns read so
     // far until the read does. At the end of each, once, the selected row is shown again, unless
@@ -577,10 +579,12 @@ export class TrajViewMethods {
       if (j >= 0) {
         this.tasking = true;
         askRow(j, shown);
+        this.tgone = goTo;
         this.after(cx, 16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
-          // another turn. Nor over the reader's move since.
-          if (cut !== this.tcut || moves !== this.tmoves) return;
+          // another turn. Nor over the reader's move since, nor another row gone to since: the place taken
+          // over from the pane before (landSide) can come while the newest row's repeat waits.
+          if (cut !== this.tcut || moves !== this.tmoves || goTo !== this.tgone) return;
           const now = this.ledgerShown?.shown ?? [];
           const at = place(goTo, now);
           if (at >= 0) askRow(at, now);

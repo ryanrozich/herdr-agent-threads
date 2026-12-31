@@ -48,7 +48,7 @@ function waiting(p, now) {
   if (p.dockSaw?.over) return moves(p) ? null : p.dockSaw;
   const went = p.viewWent;
   if (!went || went.moves !== moves(p) || !same(wholeKey(p, p.tsel), went.was.row)) return null;
-  return now - went.at < LANDING_MS || p.tback || p.tscrollTo != null || p.ledgerJob ? went.was : null;
+  return !went.landed || now - went.at < LANDING_MS || p.tback || p.tscrollTo != null || p.ledgerJob ? went.was : null;
 }
 // What Inspector p shows, for the one that comes after an update; null when it knows no session yet.
 export function viewOf(p, now) {
@@ -102,11 +102,21 @@ export function seatSide(p, picked, now = Date.now()) {
     p.tnewest = ownKey(p, k.newest) ?? p.tnewest ?? null;
     p.tfollow = k.follow;
     p.tmoved = k.moved;
-    p.tscrollTo = ownKey(p, k.mid) ?? row;
-    p.viewWent = { was: k, moves: moves(p), at: now, sent: false };
+    p.viewWent = { was: k, moves: moves(p), at: now, sent: false, landed: false };
   }
   p.dockSaw = p.viewFrom = p.viewAsked = null;
   return false;
+}
+// Its list goes where it was once it has that row (trajview.js ledgerList): after quick updates it can have none
+// for some seconds, and a row asked for in an empty list is let go.
+export function landSide(p, rows) {
+  const went = p.viewWent;
+  if (!went || went.landed || !rows.length) return;
+  const key = ownKey(p, went.was.mid) ?? ownKey(p, went.was.row);
+  const gone = went.moves !== moves(p) || !same(wholeKey(p, p.tsel), went.was.row);
+  if (!gone && p.ledgerAt(rows, key) >= 0) p.tscrollTo = key;
+  else if (!gone && p.ledgerShown?.partial) return;
+  went.landed = true;
 }
 // The turn a pane went back to is no pick: noted as sent (main.js syncSel), or it would take the other pane
 // off its own place. true while it cannot be noted yet.

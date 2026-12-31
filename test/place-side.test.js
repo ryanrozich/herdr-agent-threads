@@ -2,7 +2,7 @@
 // was scrolled, the filters, the detail, and whether it follows. With the Chat beside it: neither takes the other
 // off its place. How an update replaces the panes: test/place-harness.js.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { fixture, setup, H } from "./render-harness.js";
+import { draw, fixture, setup, H } from "./render-harness.js";
 import { session } from "./endwin-harness.js";
 import { sleep } from "./local-harness.js";
 import { build, chat, choose, cleanup, endwin, go, held, open, place, stop, turnAt, until, world } from "./place-harness.js";
@@ -251,6 +251,100 @@ test("a turn picked in the Chat while it waits goes over it", async () => {
   H.state.shared["threads.turnSel"] = { t4: { key: "0:20", id: null, by: "another", at: Date.now(), pane: "chat" } };
   expect(await until(() => listed(now) && !now.v.dockSaw)).toBe(true);
   expect(seen(now)).toEqual({ row: "60", follow: true });
+});
+
+// The list of the next pane gets only what cut says of its rows, until it is let go.
+function cutList(Build, cut) {
+  const { ledgerList } = Build.prototype;
+  const on = { cut, draws: 0 };
+  Build.prototype.ledgerList = function (t, all, i, ...rest) {
+    if (!on.cut) return ledgerList.call(this, t, all, i, ...rest);
+    on.draws++;
+    const was = this.ledgerShown, part = on.cut(all);
+    this.ledgerShown = { ...was, shown: part, partial: true };
+    try { return ledgerList.call(this, t, part, part.length - 1, ...rest); } finally { this.ledgerShown = was; }
+  };
+  return on;
+}
+test.each([["no rows yet", () => []], ["only its newest rows yet", (all) => all.slice(-20)]])("a list with %s when the place is taken goes to the same rows once it has them", async (_name, cut) => {
+  world(session(60));
+  const was = await openSide(await build());
+  const row = pick(was, 100);
+  scroll(was, 30);
+  const mid = named(was, rows(was)[40].key);
+  const Build = await build();
+  const on = cutList(Build, cut);
+  const now = side(Build);
+  expect(await until(() => now.v.viewWent && on.draws > 3)).toBe(true);
+  const list = asks(now);
+  on.cut = null;
+  expect(await until(() => list.length > 0)).toBe(true);
+  await until(() => false, 200);
+  expect([seen(now).row, new Set(list)]).toEqual([row, new Set([mid])]);
+});
+
+test("replaced after a while with no rows yet, it hands on the scroll it was given", async () => {
+  world(session(60));
+  const was = await openSide(await build());
+  pick(was, 100);
+  scroll(was, 30);
+  const mid = named(was, rows(was)[40].key);
+  const Build = await build();
+  const on = cutList(Build, () => []);
+  const now = side(Build);
+  expect(await until(() => now.v.viewWent && on.draws > 3)).toBe(true);
+  const given = now.v.viewWent.was;
+  expect(given.mid).toBeTruthy();
+  expect(now.v.sideView(Date.now() + 20000)?.mid).toEqual(given.mid);
+  // Once it has gone there, what it shows is the reader's.
+  const list = asks(now);
+  on.cut = null;
+  expect(await until(() => list.length > 0)).toBe(true);
+  expect(list).toContain(mid);
+  expect(now.v.viewWent.landed).toBe(true);
+});
+
+test("the repeat of an ask goes nowhere once another row was asked for, and to its row when the same was", async () => {
+  world(session(60));
+  const p = await openSide(await build());
+  await until(() => false, 200);
+  const [one, two] = [rows(p)[40].key, rows(p)[100].key];
+  // One draw that asks for this row, and the repeat it leaves for 16 ms later.
+  const ask = (key) => {
+    p.cx.timers = p.cx.timers.filter((t) => t.ms !== 16);
+    p.v.tscrollTo = key;
+    draw(p.v, p.cx);
+    const mine = p.cx.timers.filter((t) => t.ms === 16);
+    expect(mine.length).toBeGreaterThan(0);
+    return () => { for (const t of mine) t.fn(p.cx); };
+  };
+  const list = asks(p);
+  const again = ask(one);
+  ask(one);
+  list.length = 0;
+  again();
+  expect(list).toEqual([named(p, one)]);
+  ask(two);
+  list.length = 0;
+  again();
+  expect(list).toEqual([]);
+});
+
+test("a wheel over a list that has no rows yet is the reader's: the place is not gone to after it", async () => {
+  world(session(60));
+  const was = await openSide(await build());
+  pick(was, 100);
+  scroll(was, 30);
+  const mid = named(was, rows(was)[40].key);
+  const Build = await build();
+  const on = cutList(Build, () => []);
+  const now = side(Build);
+  expect(await until(() => now.v.viewWent && on.draws > 3)).toBe(true);
+  now.v.trajMoved();
+  const list = asks(now);
+  on.cut = null;
+  await until(() => false, 400);
+  expect(list).not.toContain(mid);
 });
 
 test("one replaced after it went to its row, before the list was laid out, hands on the scroll it was given", async () => {
