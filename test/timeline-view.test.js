@@ -483,9 +483,15 @@ test("timeline view: at 2,000 turns the strip has numbers, thinned to every k-th
     };
   });
   const view = (shown) => {
-    H.rec = [];
-    b.timelineView(theme, { totals: { heads }, sessions: b.sessions, whole: b.current()?.turns ?? null, partial: false }, shown, 0, trajInks(theme, true));
-    const c = H.rec;
+    // Placed over several draws, as a pane draws them.
+    let c = null;
+    let draws = 0;
+    do {
+      expect(++draws).toBeLessThan(500);
+      H.rec = [];
+      b.timelineView(theme, { totals: { heads }, sessions: b.sessions, whole: b.current()?.turns ?? null, partial: false }, shown, 0, trajInks(theme, true));
+      c = H.rec;
+    } while (b.tlJob);
     H.rec = null;
     return words(own(c, "th-tl-labels"));
   };
@@ -544,9 +550,14 @@ test("timeline view: at 2,000 turns the selected step's outline is around its tu
   });
   for (const ti of [0, 1233, 1999]) {
     const key = `tr:0:${ti}:1`;
-    H.rec = [];
-    b.timelineView(theme, { totals: { heads }, sessions: b.sessions, whole: b.current()?.turns ?? null, partial: false }, [{ key }], 0, trajInks(theme, true));
-    const c = H.rec;
+    let c = null;
+    let draws = 0;
+    do {
+      expect(++draws).toBeLessThan(500);
+      H.rec = [];
+      b.timelineView(theme, { totals: { heads }, sessions: b.sessions, whole: b.current()?.turns ?? null, partial: false }, [{ key }], 0, trajInks(theme, true));
+      c = H.rec;
+    } while (b.tlJob);
     H.rec = null;
     const L = b.tlModel.L;
     const T = TL.tlBox(L, ti);

@@ -93,3 +93,23 @@ export function carryIds(dropped, kept, before = null) {
   }
   return out.size ? out : null;
 }
+
+// Pi names a session file "<start time>_<id>.jsonl", the time with "-" for ":" and ".".
+export const PI_FILE = /\/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)_([^/]+)\.jsonl$/;
+// Antigravity's CLI writes a conversation to <data>/brain/<id>/.system_generated/logs/
+// transcript_full.jsonl (transcript.jsonl beside it cuts long fields).
+export const AGY_FILE = /\/brain\/([0-9A-Za-z_-]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/;
+// A session's id from its file: a Claude Code file is named for it, a Codex file ends with it
+// (rollout-<time>-<id>.jsonl), a Pi file with it (<time>_<id>.jsonl), and an OpenCode "file"
+// carries it after the "#".
+export function idOfFile(file) {
+  const f = file ?? "";
+  if (f.includes(".db#")) return f.slice(f.lastIndexOf("#") + 1);
+  const pi = PI_FILE.exec(f);
+  if (pi) return pi[2];
+  const other = AGY_FILE.exec(f);
+  if (other) return other[1];
+  const name = f.split("/").pop().replace(/\.jsonl$/, "");
+  const m = /^rollout-.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(name);
+  return m ? m[1] : name;
+}
