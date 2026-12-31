@@ -3,6 +3,7 @@
 // (<session>/subagents/agent-<id>.jsonl, and one folder deeper for an agent of a workflow run). The
 // session server reads it only by the session's path with the agent's id beside it (docs/protocol.md
 // "One of a session's agents"), so the path is taken apart here, where every request is made.
+// An agent of a Codex or an OpenCode session is a session of its own, and is read as any.
 // No Herdr imports. Tested under bun (test/agentaddr.test.js).
 const AGENT_FILE = /^(.+)\/subagents\/(?:workflows\/([0-9A-Za-z_-]{1,80})\/)?agent-([0-9A-Za-z_-]{1,80})\.jsonl$/;
 
@@ -22,6 +23,14 @@ export function agentFile(file, agent, flow = null) {
   return back.file === file && back.agent === agent && (back.run ?? null) === (flow ?? null) ? path : null;
 }
 
+// The path the pane holds an agent of any of them by: x is its entry in the reply of agents, file its
+// session's. null when the entry names none.
+export function agentPath(file, harness, x, flow = null) {
+  if (harness === "opencode") return /^[0-9A-Za-z_-]{1,80}$/.test(x?.id ?? "") && file.includes("#") ? `${file.slice(0, file.lastIndexOf("#"))}#${x.id}` : null;
+  if (harness === "codex") return /^\/.+\.jsonl$/.test(x?.file ?? "") && x.file !== file ? x.file : null;
+  return agentFile(file, x?.id, flow);
+}
+
 // What core/extract.sh is asked besides, where the pane reads the file itself: an agent's lines are
 // all marked as a side chain, and left out without it.
 export const sideArgs = (file) => (addrOf(file).agent ? ["claude", "agent"] : []);
@@ -30,5 +39,9 @@ export const sideArgs = (file) => (addrOf(file).agent ? ["claude", "agent"] : []
 // older server would answer for the session itself, so nothing about an agent is asked of it.
 export const LIST_REV = 1;
 export const READ_REV = 2;
-export const listOk = (caps) => (caps?.agents?.rev ?? 0) >= LIST_REV;
-export const readOk = (caps) => (caps?.agents?.rev ?? 0) >= READ_REV;
+// Whose sessions have agents to list. A server says for whom it can (harnesses, revision 3): one
+// that says nothing of it can for Claude Code alone.
+export const LISTED = new Set(["claude", "codex", "opencode"]);
+const revFor = (caps, harness) => (harness === "claude" || caps?.agents?.harnesses?.includes?.(harness) ? caps?.agents?.rev ?? 0 : 0);
+export const listOk = (caps, harness = "claude") => revFor(caps, harness) >= LIST_REV;
+export const readOk = (caps, harness = "claude") => revFor(caps, harness) >= READ_REV;

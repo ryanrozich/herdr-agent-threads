@@ -8,12 +8,11 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { run, setShared, shared, theme } from "herdr";
-import { addrOf, agentFile, listOk, readOk } from "./agentaddr.js";
+import { addrOf, agentPath, LISTED, listOk, readOk } from "./agentaddr.js";
 import { agentCount, agentGroups, agentPanel, agentStands } from "./agentlist.js";
 import { harnessOfFile } from "./harness.js";
 import { TOP_BAND } from "./shared.js";
 import { droppedOf, letSession } from "./budget.js";
-import { keepsSteps } from "./core/steps.js";
 import { parseSettings } from "./settings.js";
 
 // shared(AGENTS_KEY)[terminal]: { at, own } while the list has the Inspector's place, for the Chat and
@@ -83,13 +82,13 @@ export function agentHooks(P, got) {
 export class AgentViewMethods {
   // The session whose agents these are: the pane's, or while one agent is open, the one it is of.
   agentsOf() { return this.agentIn?.of ?? this.current(); }
-  agentsCan(s) { return Boolean(s?.file) && !this.pinnedPane && keepsSteps(harnessOfFile(s.file)) && addrOf(s.file).agent == null; }
+  agentsCan(s) { return Boolean(s?.file) && !this.pinnedPane && LISTED.has(harnessOfFile(s.file)) && addrOf(s.file).agent == null; }
   // How this pane asks a session's server (main.js, by agentHooks). On another machine the reads of
   // the session itself find out that its server is gone, and that it is back: a question about
   // agents that fails leaves the server and the machine as they are (rpcOn), and none is asked
   // while the server is off.
   agentsIo(s) { return { caps: s.on && !io.serverOn(s.on) ? null : io.capsOn(s.on), ask: (f) => io.rpcOn(s.on, "agents", { ...io.serverAddr(s.file), ...f }, this) }; }
-  agentsAsk(s) { return this.agentsCan(s) && listOk(this.agentsIo(s).caps); }
+  agentsAsk(s) { return this.agentsCan(s) && listOk(this.agentsIo(s).caps, harnessOfFile(s.file)); }
   // Whether an agent with no end on disk is at work: as long as the session's agent runs in its
   // terminal, as for the marks in the Chat (agentWorks). Not by its turn: a background agent goes
   // on after it. While one agent is open, res is that one's: then as it was when it was opened.
@@ -281,8 +280,9 @@ export class AgentViewMethods {
     if (this.agentIn) return;
     const s = this.agentsOf();
     const flow = this.agv?.run ?? null;
-    const path = agentFile(s?.file, agent, flow);
-    if (!path || !readOk(this.agentsIo(s).caps)) { this.say("This session server cannot read an agent yet", "info", cx); return; }
+    const harness = harnessOfFile(s?.file);
+    const path = s && agentPath(s.file, harness, (flow ? this.agv.one?.reply : this.agv?.all)?.agents.find((x) => x.id === agent) ?? { id: agent }, flow);
+    if (!path || !readOk(this.agentsIo(s).caps, harness)) { this.say("This session server cannot read an agent yet", "info", cx); return; }
     this.agentIn = { agent, run: flow, of: { file: s.file, on: s.on ?? null }, name: "", stands: null, works: this.agentsWork(), program: this.pane()?.program?.key, was: Object.fromEntries(KEPT.map((k) => [k, this[k]])), dropped: this.sessions.map(droppedOf) };
     // Held through the visit, with the reader's place in it: pick lets go of what is listed.
     this.sessions = [];

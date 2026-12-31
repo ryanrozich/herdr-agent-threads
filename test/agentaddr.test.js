@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { addrOf, agentFile, listOk, readOk, sideArgs } from "../mods/agent-threads/agentaddr.js";
+import { addrOf, agentFile, agentPath, listOk, readOk, sideArgs } from "../mods/agent-threads/agentaddr.js";
 import { capabilities, check } from "../mods/agent-threads/server/protocol.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 
@@ -50,4 +50,22 @@ test("with no server the pane's own reader reads an agent, also a run's, but no 
   symlinkSync(fork, link);
   expect(read(link).stdout.trim()).toBe('{"k":"missing"}');
   rmSync(dirname(session), { recursive: true });
+});
+
+test("an agent of a Codex or an OpenCode session is held by a path of its own, and one of Claude Code as before", () => {
+  const roll = "/w/.codex/sessions/2026/12/31/rollout-1.jsonl";
+  expect(agentPath(roll, "codex", { id: "t2", file: "/w/.codex/sessions/2027/01/01/rollout-2.jsonl" })).toBe("/w/.codex/sessions/2027/01/01/rollout-2.jsonl");
+  for (const file of [undefined, "", "rollout-2.jsonl", "/w/x.txt", 7, roll]) expect(agentPath(roll, "codex", { id: "t2", file })).toBe(null);
+  expect(agentPath("/w/a#b/opencode.db#ses_1", "opencode", { id: "ses_2" })).toBe("/w/a#b/opencode.db#ses_2");
+  for (const id of [undefined, "", "a b", "x'y", "a#b"]) expect(agentPath("/w/opencode.db#ses_1", "opencode", { id })).toBe(null);
+  expect(agentPath("/w/opencode.db", "opencode", { id: "ses_2" })).toBe(null);
+  expect(agentPath(S, "claude", { id: "a2" }, "wf_1")).toBe(agentFile(S, "a2", "wf_1"));
+});
+
+test("nothing is asked for a Codex or an OpenCode session of a server that does not say it can", () => {
+  for (const h of ["codex", "opencode"]) {
+    expect([listOk(capabilities(), h), readOk(capabilities(), h)]).toEqual([true, true]);
+    for (const agents of [{ rev: 2 }, { rev: 3, harnesses: ["claude"] }, { rev: 3, harnesses: 5 }]) expect([listOk({ agents }, h), readOk({ agents }, h)]).toEqual([false, false]);
+  }
+  expect([listOk(capabilities(), "pi"), listOk({ agents: { rev: 2 } }, "claude")]).toEqual([false, true]);
 });
