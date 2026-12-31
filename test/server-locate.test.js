@@ -362,6 +362,9 @@ test("a session made by a Pi that a tool of this one ran is not a /new: the name
   put(file, `{}\n${answer("toolUse")}`, at(1));
   put(child, "{}\n", at(3));
   expect(await ask()).toMatchObject({ id: ID(1), via: "argv" });
+  // Pi can write more than plain fields after the reason.
+  put(file, answer("toolUse").replace('"durationMs":20', '"diagnostics":[{"type":"note","details":{"n":1}}]'), at(1));
+  expect(await ask()).toMatchObject({ id: ID(1), via: "argv" });
   // An older answer's call is over.
   put(file, `${answer("toolUse")}${answer("aborted")}`, at(1));
   expect(await ask()).toMatchObject({ id: ID(2), file: child, via: "folder" });
@@ -435,6 +438,18 @@ test("a Pi's own session is found also when the folder's list takes seconds", as
     late = 0;
     expect(await look(["pi", "--session", ID(1)])).toMatchObject({ kind: "found", id: ID(2), via: "folder" });
   } finally { Date.now = real; }
+});
+
+test("of two sessions /new made that were last written in the same second, the one made later is the Pi's", async () => {
+  const { findSession } = await import("../mods/agent-threads/core/locate.js");
+  const dir = "/w/sessions";
+  const [own, two, three] = [1, 2, 3].map((n) => `${dir}/2026-11-12T09-0${n}-00-000Z_${ID(n)}.jsonl`);
+  for (const pair of [[two, three], [three, two]]) for (const name of [ID(1), own]) {
+    const r = await findSession({ home: "/w", claudeHome: null, key: (x) => x, script: async (_, [op]) => ({
+      etime: "900-00:00:00", "pi-dir": dir, list: `${pair.map((f) => `70 9 ${f}\n`).join("")}50 9 ${own}\n`, "pi-peers": "0", "pi-calls": "no", mtimes: `50 ${own}\n`,
+    })[op] ?? null }, { harness: "pi", pid: 7, cwd: "/w", cwds: ["/w"], argv: ["pi", "--session", name], current: null });
+    expect(r).toMatchObject({ id: ID(3), via: "folder" });
+  }
 });
 
 // A PATH with the programs the lookup's scripts run, but for those named, and with stand-ins
