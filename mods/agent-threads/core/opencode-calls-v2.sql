@@ -22,7 +22,15 @@ c as (
   select json_extract(x.value,'$.id') id, x.value v
   from session_message m, json_each(m.data,'$.content') x
   where m.session_id = :sid and m.type = 'assistant' and json_extract(x.value,'$.type') = 'tool'
-    and json_extract(x.value,'$.id') in (select id from want)),
+    and json_extract(x.value,'$.id') in (select id from want)
+  union all
+  -- A shell command the person typed after "!", by its row's id.
+  select m.id, json_object('name', 'shell', 'time', json_extract(m.data,'$.time'), 'state', json_object(
+    'status', case json_extract(m.data,'$.status') when 'running' then 'running' else 'completed' end,
+    'input', json_object('command', json_extract(m.data,'$.command')),
+    'content', json_array(json_object('type', 'text', 'text', json_extract(m.data,'$.output.output'))),
+    'metadata', json_object('exit', json_extract(m.data,'$.exit'))))
+  from session_message m where m.id in (select id from want) and m.session_id = :sid and m.type = 'shell'),
 t as (
   select id, v, json_extract(v,'$.name') tool, json_extract(v,'$.state.status') status,
     (select group_concat(json_extract(t.value,'$.text'), char(10)) from json_each(json_extract(v,'$.state.content')) t
