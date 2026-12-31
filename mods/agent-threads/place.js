@@ -6,7 +6,7 @@
 // nothing to the ones that go.
 import { droppedOf, windowState } from "./budget.js";
 import { leaveReach, reachPlace } from "./endwin.js";
-import { TOP_BAND } from "./shared.js";
+import { TALL_TOP } from "./shared.js";
 
 // How long a place waits for the copy that takes it. Longer, a Chat opened anew would go there.
 const OVER_FRESH_MS = 10000;
@@ -41,7 +41,7 @@ export function placeOver(terminal, now = Date.now()) {
   return new Set(all.map((x) => x.pane).filter(Boolean)).size > 1 ? null : all.at(-1) ?? null;
 }
 
-// The first item of the list with its top clear of the floating header, and how far down it is ({ key, y }), as
+// The first item of the list with its top clear of the floating header, or where a jump puts a tall turn, and how far down it is ({ key, y }), as
 // Herdr laid the list out last. null: none on the screen, as in the middle of a long one.
 export function anchorOf(p) {
   const [rows, pre, [from, to]] = [p.rowsMemo ?? [], p.preArr, p.viewRange ?? [0, 0]];
@@ -50,7 +50,7 @@ export function anchorOf(p) {
     const y = Math.round(pre[i] - (p.listOff ?? 0));
     // An item that comes along with the one before it (main.js landTop) is not landed on by itself.
     const led = (rows[i - 1]?.kind === "wtop" || rows[i - 1]?.kind === "afold") && rows[i - 1].turnKey === rows[i].key;
-    if (y >= TOP_BAND && !led && /(^|:)\d+:\d+(?=:|$)/.test(rows[i].key)) return y < (p.listH || Infinity) ? { key: rows[i].key, y } : null;
+    if (y >= TALL_TOP && !led && /(^|:)\d+:\d+(?=:|$)/.test(rows[i].key)) return y < (p.listH || Infinity) ? { key: rows[i].key, y } : null;
   }
   return null;
 }

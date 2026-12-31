@@ -15,7 +15,7 @@ import { windowState } from "../mods/agent-threads/budget.js";
 setDefaultTimeout(TEST_LIMIT_MS);
 setup();
 const { anchorOf, keepOver, placeOver } = await import("../mods/agent-threads/place.js");
-const { TOP_BAND } = await import("../mods/agent-threads/shared.js");
+const { TALL_TOP, TOP_BAND } = await import("../mods/agent-threads/shared.js");
 let shown = [];
 afterEach(async () => {
   for (const p of shown) { try { p.v.close(); } catch { /* emptied already */ } }
@@ -330,6 +330,8 @@ test("what is kept of the height: the first item clear of the header, and where 
   const pre = [0, 10, 110, 410, 430, 450, 550, 650];
   const at = (listOff, more = {}) => anchorOf({ rowsMemo: rows, preArr: pre, viewRange: [1, 7], listOff, listH: 500, ...more });
   expect(at(110 - TOP_BAND)).toEqual({ key: "md:0:1:0", y: TOP_BAND });
+  // A turn taller than the list, where a jump put its top; not one a pixel further up.
+  expect([at(110 - TALL_TOP), at(111 - TALL_TOP)]).toEqual([{ key: "md:0:1:0", y: TALL_TOP }, { key: "0:3", y: 470 }]);
   // Neither a line that names no turn nor an item that lands with the one before it.
   expect(at(120)).toEqual({ key: "0:3", y: 430 });
   // In the middle of a long item, whose next one is below the pane, and before the list was laid out.
@@ -349,6 +351,23 @@ test("the Chat goes to that item at that height, by its turn's number in the new
   await open(Build);
   expect(await until(() => asked.length > 0)).toBe(true);
   expect(asked).toEqual([{ key, how: "land", at: 210, or: [key, key] }]);
+});
+
+test.each([["the newest turn", 0], ["a turn in the middle", 5]])("%s, taller than the pane and where a jump put it, is there again at the same height", async (_name, back) => {
+  world(fixture("--extra", "12"));
+  const was = await open(await build());
+  const key = choose(was, back + 1);
+  // Its list as Herdr laid it out: the turn before covers the first pixels, and no other turn is on the screen.
+  const rows = was.v.rowsMemo, i = rows.findIndex((r) => r.key === key), before = rows[i - 1].key;
+  Object.assign(was.v, { topKey: before, preArr: Float64Array.from({ length: rows.length + 1 }, (_, j) => j * 2000), viewRange: [i - 1, i + 1], listOff: i * 2000 - TALL_TOP, listH: 700 });
+  const Build = await build();
+  const asked = [];
+  const { keepAt } = Build.prototype;
+  Build.prototype.keepAt = function (p) { asked.push(p.scrollTo); return keepAt.call(this, p); };
+  const now = await open(Build);
+  expect(await until(() => asked.length > 0)).toBe(true);
+  expect(asked[0]).toMatchObject({ key, how: "land", at: TALL_TOP });
+  expect(place(now)).toEqual({ turn: turnAt(now, key), follow: false });
 });
 
 const seen = (p) => ({ sessions: p.v.sessions.length, si: p.v.sel ? Number(p.v.sel.split(":")[0]) : null, turn: turnAt(p, p.v.sel), follow: Boolean(p.v.follow) });
