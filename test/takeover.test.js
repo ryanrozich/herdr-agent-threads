@@ -151,3 +151,24 @@ test("a pane that let its session go for the window's memory, or whose transcrip
   a.v.current().missing = false;
   w.release();
 });
+
+test("a pane a dock move opened has the session before it closes the Chat, also when its lookup has not begun", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  w.hold();
+  H.state.shared["threads.dockMove"] = { "m1/t4": { id: "m", to: "bottom", mode: "tab", term: "p1", at: Date.now(), phase: "saved", from: null, chat: "p2", pin: null, before: ["p1", "p2"], view: null } };
+  const v = unsliced(new Threads());
+  views.push(v);
+  const cx = makeCx();
+  // Herdr has not come to the pane's lookup yet.
+  cx.spawn = () => {};
+  H.state.props = { ...PROPS, view: "trajectory", dock: "bottom", move: "m" };
+  v.init(H.state.props, cx);
+  expect(v.current()).toBe(null);
+  const from = H.log.length;
+  cx.flush(0);
+  expect(H.log.slice(from).filter(([k, n]) => k === "run" && n === "pane.close").map((e) => e[2])).toEqual([{ pane: "p2" }]);
+  expect(v.current()).toBe(a.v.current());
+  w.release();
+});
