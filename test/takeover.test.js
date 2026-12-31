@@ -201,26 +201,27 @@ test("the sender rules of the session stay while the new pane has not read its s
   expect(await relayed(13)).toMatchObject({ kind: "peer", name: "relay" });
 });
 
-test("a Chat that takes a session already read opens as after its own read: a kept place waits for its rows", async () => {
+test("a Chat that takes a session already read stands at its end with no loading state over it, and at a place kept from the Chat before", async () => {
   const w = machine();
   const a = open();
   expect(await waitFor(() => quiet(a))).toBe(true);
   w.hold();
   const b = open();
   await beat();
-  expect([b.v.current()?.id, b.v.openActive(), b.v.opening?.list === b.v.sessions]).toEqual([ID, true, true]);
-  // The Chat before it stood on an older turn.
-  a.v.sel = "0:2";
-  a.v.follow = false;
-  a.v.topKey = "0:2";
-  a.v.putKeep();
-  const c = open();
-  await beat();
-  c.v.poll(c.cx);
-  c.cx.flush(200);
-  // Not taken while nothing is laid out, and taken as the opening ends.
-  expect([c.v.current()?.id, c.v.openActive(), c.v.keepPlace?.sel, c.v.scrollTo ?? null]).toEqual([ID, true, "0:2", null]);
-  c.v.openFinish();
-  expect([c.v.sel, c.v.follow, c.v.toBottom, c.v.scrollTo?.key]).toEqual(["0:2", false, false, "0:2"]);
+  expect([b.v.current()?.id, b.v.follow, b.v.toBottom, b.v.openHold, b.v.openActive()]).toEqual([ID, true, true, true, false]);
+  const next = async (kept) => {
+    Object.assign(a.v, kept);
+    a.v.putKeep();
+    const c = open();
+    await beat();
+    c.v.poll(c.cx);
+    c.cx.flush(200);
+    expect(c.v.current()?.id).toBe(ID);
+    const at = [c.v.sel, c.v.follow, c.v.toBottom, c.v.scrollTo?.key ?? null];
+    c.v.close();
+    return at;
+  };
+  // It stood on an older turn.
+  expect(await next({ sel: "0:2", follow: false, topKey: "0:2" })).toEqual(["0:2", false, false, "0:2"]);
   w.release();
 });
