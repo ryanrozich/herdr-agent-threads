@@ -118,7 +118,7 @@ import {
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { decide, dividerLabel } from "./session.js";
-import { claudePaths, findSession, listMtimes } from "./core/locate.js";
+import { claudePaths, etimeMs, findSession, listMtimes, opencodeAttach } from "./core/locate.js";
 import { SEARCH_PAUSE_MS, ServerSearch, newSince, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, hashOfDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
@@ -1290,7 +1290,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   const first = { what: "Program in pane", detail: `${what}${pid ? ` · pid ${pid}` : ""}`, ok: Boolean(other || claude) };
   // A step that ends in a time is worded here, in this computer's clock.
   const tried = r.tried.map(({ at: ts, ...step }) => (ts == null ? step : { ...step, detail: `${step.detail}${when(ts)}` }));
-  return { ...r, ...(other ? { harness, claude: false, live: true } : { claude, live }), pid, cwd, tried: [first, ...tried] };
+  return { ...r, ...(other ? { harness, claude: false, live: true } : { claude, live }), pid, cwd, tried: [first, ...tried], root: claudePaths(at?.home ?? home(), at ? null : claudeHome).root, attached: Boolean(opencodeAttach(argv)) };
 }
 
 // What the lookup (core/locate.js, io) runs and reads, here or on the machine at names. claudeHome
@@ -16911,4 +16911,4 @@ export default class Threads extends View {
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
 for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods, ReadTurnMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
-agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn });
+agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn, ageOf: async (on, ...a) => { const b = ["age", ...a], r = await (on ? shOn(await atOf(on), "locate.sh", b, null, 1, true) : runSh(null, "locate.sh", b)); return r.code ? null : etimeMs(r.stdout); } });

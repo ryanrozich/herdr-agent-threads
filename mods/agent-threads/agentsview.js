@@ -24,6 +24,8 @@ const AGENTS_KEY = "threads.agentsByTerminal";
 export const AGENTS_AGAIN_MS = 2000;
 export const AGENTS_IDLE_MS = 15000;
 export const AGENTS_LAST_MS = 30000;
+// How long the age of the session's program is kept.
+export const AGE_MS = 300000;
 const SHARE = 20;
 // A question with no answer after this long is lost, and asked again.
 const LOST_MS = 30000;
@@ -88,6 +90,26 @@ export class AgentViewMethods {
   // agents that fails leaves the server and the machine as they are (rpcOn), and none is asked
   // while the server is off.
   agentsIo(s) { return { caps: s.on && !io.serverOn(s.on) ? null : io.capsOn(s.on), ask: (f) => io.rpcOn(s.on, "agents", { ...io.serverAddr(s.file), ...f }, this) }; }
+  agentsRes() { return this.agentIn ? this.agentIn.was.res : this.res; }
+  // How long the oldest program that works on the session has run, in ms: an agent that wrote last
+  // before it began was cut off (docs/protocol.md, age). null where the terminal only shows what
+  // another process runs, where the session is a guess, or where that is not known: then none is
+  // called cut off. Asked for again at times, since an older program can end before this one. One
+  // that comes to the session later cuts off nothing: its agents write after that.
+  // look: whether it may be asked for now. Without it only what is known already is given.
+  async agentsAge(s, a, look = true) {
+    const res = this.agentsRes();
+    const harness = harnessOfFile(s.file);
+    const of = { claude: res?.via === "record" && [res.root, res.id], codex: res?.via === "open file" && [s.file], opencode: !res?.attached && !res?.guess && [] }[harness];
+    if (!of || !res?.pid || res.file !== s.file || !(io.capsOn(s.on)?.agents?.rev >= 4)) return null;
+    // One that fails later leaves what is known. From before the question: a slow link makes no program younger.
+    const at = Date.now();
+    if (look && (a.pid !== res.pid || at - a.aged >= AGE_MS)) {
+      const age = await io.ageOf(s.on, harness, `${res.pid}`, ...of).catch(() => null);
+      Object.assign(a, { pid: res.pid, aged: at, began: age != null ? at - age : a.pid === res.pid ? a.began : null });
+    }
+    return a.pid !== res.pid || a.began == null ? null : Math.max(0, Date.now() - a.began);
+  }
   agentsAsk(s) { return this.agentsCan(s) && listOk(this.agentsIo(s).caps, harnessOfFile(s.file)); }
   // Whether an agent with no end on disk is at work: as long as the session's agent runs in its
   // terminal, as for the marks in the Chat (agentWorks). Not by its turn: a background agent goes
@@ -140,6 +162,8 @@ export class AgentViewMethods {
     if (this.trajPane && !here) return;
     if (!this.agv) this.agv = { key, at: 0, more: {}, run: this.agentIn?.run ?? null };
     const a = this.agv;
+    // Another program is there: what the one before it left behind is asked for at once.
+    if (a.by !== this.agentsRes()?.pid) a.at = 0;
     const version = this.current()?.version;
     if (!agentsDue(a, { now: Date.now(), shown: here, version, far: Boolean(s.on) })) return;
     this.agentsRead(cx, s, a, version);
@@ -147,14 +171,26 @@ export class AgentViewMethods {
   agentsRead(cx, s, a, version) {
     const began = Date.now();
     a.busy = began;
+    a.by = this.agentsRes()?.pid;
     const flow = a.run;
     const mine = () => !this.forgotten && this.agv === a && a.busy === began;
     cx.spawn(async (cx) => {
       let lost = false;
       try {
         const { ask } = this.agentsIo(s);
-        const all = await ask({});
-        const one = flow && mine() ? await ask({ run: flow }) : null;
+        // Made anew for each question: it grows while one is on its way.
+        const old = async (look) => { const age = await this.agentsAge(s, a, look); return age == null ? {} : { age }; };
+        const first = await old(false);
+        const was = a.began;
+        let all = await ask(first);
+        // Only one that seems to be at work can have been cut off. The lookup can take seconds, so
+        // a list that shows nothing yet shows this reply first.
+        if (mine() && (all.states?.open || all.runs?.some((r) => r.state === "open"))) {
+          if (!a.all) { a.all = all; a.got = Date.now(); cx.notify(); }
+          const then = await old(true);
+          if (then.age != null && (first.age == null || Math.abs(a.began - was) > 5000) && mine()) all = await ask(then);
+        }
+        const one = flow && mine() ? await ask({ run: flow, ...(await old(false)) }) : null;
         if (!mine()) return;
         Object.assign(a, { all, got: Date.now(), one: one && { run: flow, reply: one }, err: null });
       } catch (e) {
