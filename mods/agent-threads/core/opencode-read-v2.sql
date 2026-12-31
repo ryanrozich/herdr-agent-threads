@@ -1,6 +1,8 @@
--- agent-threads: one read of an OpenCode 2.x session, from session_message (opencode.sh read).
+-- agent-threads: one read of an OpenCode 2.x session, from session_message and
+-- session_part (opencode.sh read).
 -- Same bindings and output as opencode-read.sql: :sid the session, :off the settled prompts to
--- skip, :win how many prompts to read, :think 1 to keep the model's reasoning. 2.x keeps a whole message in one row, typed user,
+-- skip, :win how many prompts to read, :think 1 to keep the model's reasoning. 2.x keeps a message in one row, and
+-- from 2.4 what a reply holds in rows of session_part (held, below). The rows are typed user,
 -- assistant, idle, system or compaction, in seq order. A reply has no parent id: it belongs to
 -- the prompt before it. A queued prompt gets its row only once the turn before it ends, and an
 -- "idle" row follows the last turn of a run. Selects named fields only: tool input and output
@@ -41,12 +43,20 @@ done as (
   where err is not null or idle is not null or (finish is not null and finish <> 'tool-calls')
     or (wtype = 'compaction' and cstatus = 'completed')),
 settled as (select coalesce(max(un), :off - 1) un from done),
+-- What a reply holds, in order. From 2.4 each part is a row of session_part, and the message's own
+-- content is empty. An older message has them all in its content, and one written by both has the
+-- parts first, as OpenCode itself reads them.
+held as (
+  select m.un, m.seq, m.id, m.data, p.ordinal ord, p.data v
+  from msgs m cross join session_part p on p.message_id = m.id where m.type = 'assistant'
+  union all
+  select m.un, m.seq, m.id, m.data, 100000 + c.key, c.value
+  from msgs m, json_each(m.data,'$.content') c where m.type = 'assistant'),
 items as (
-  select m.un, m.seq, m.id, c.key ord, json_extract(c.value,'$.type') ty, c.value v,
-    json_extract(m.data,'$.finish') not in ('tool-calls','unknown','length') and json_extract(m.data,'$.error') is null ans
-  from msgs m, json_each(m.data,'$.content') c
-  where m.type = 'assistant' and (json_extract(c.value,'$.type') in ('text','tool')
-    or (:think = 1 and json_extract(c.value,'$.type') = 'reasoning'))),
+  select un, seq, id, ord, json_extract(v,'$.type') ty, v,
+    json_extract(data,'$.finish') not in ('tool-calls','unknown','length') and json_extract(data,'$.error') is null ans
+  from held
+  where json_extract(v,'$.type') in ('text','tool') or (:think = 1 and json_extract(v,'$.type') = 'reasoning')),
 thoughts as (
   select un, seq, id, ord, json_extract(v,'$.time.completed') ended,
     trim(replace(coalesce(json_extract(v,'$.text'), ''), '[REDACTED]', ''), char(9,10,13,32)) t
