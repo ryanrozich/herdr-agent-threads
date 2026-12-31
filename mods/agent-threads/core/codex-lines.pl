@@ -79,9 +79,11 @@ sub looked {
   my @all = commands($s) or return 0;
   my @names = map { name($_->[1]) } @all;
   return 0 if grep { /^(?:exit|return|exec)$/ } @names;
+  # A trap that ends the shell itself gives a code of its own.
+  return 0 if grep { $names[$_] eq "trap" && $all[$_][1] =~ /\b(?:exit|return)\b/ } 0 .. $#all;
   my @by;
   # A shell told to stop at the first failure can have ended at any of them.
-  if ($s =~ /\bset\s+-\w*e|errexit|pipefail/) { @by = grep { $_ ne "set" } @names }
+  if ($s =~ /\bset\s+(?:[-+]\w+\s+)*-\w*e|errexit|pipefail/) { @by = grep { $_ ne "set" } @names }
   else {
     my $i = $#all;
     while (1) {
@@ -95,6 +97,8 @@ sub looked {
   return 0 if grep { $_ !~ $LOOKS && $_ !~ $PLAIN } @by;
   # cd could not go there: the search never ran.
   return 0 if grep({ $_ eq "cd" } @by) && $line =~ /\bcd:(?:\d+:)? /;
+  # The shell itself refused: a pattern that matches no file (zsh), a file it could not open.
+  return 0 if $line =~ /(?:"|\\n)(?:[^"\\ ]*\/)?(?:ba|z|da)?sh:(?:\d+:| line \d+:| \d+:)/;
   return 1;
 }
 # The text between a JSON string's quotes, as far as commands needs it.

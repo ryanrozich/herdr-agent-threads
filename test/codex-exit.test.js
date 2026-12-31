@@ -128,13 +128,14 @@ const LET_OFF = [
   "git grep teapot", "git -C shelf diff --exit-code", "git --no-pager diff --quiet", "diff a.txt b.txt", "cmp a b", "diff <(sort a) <(sort b)",
   "cd shelf && rg teapot", "cd shelf &&\n  rg 'a|b' src", "echo looking; rg \"cup; bowl && plate\" src", "cat shelf.txt | grep teapot", "bun test; rg teapot",
   "false || rg teapot", "rg a && rg b", "rg teapot 2>&1", "rg teapot 2>/dev/null", "rg teapot \\\n  src", "rg teapot # then the cups", "set -e\ncd shelf\nrg teapot", "rg \"a\\\"b\"",
-  "rg teapot\n", "rg $(cat names) src",
+  "rg teapot\n", "rg $(cat names) src", "trap 'rm -f tmp.txt' EXIT; rg teapot", "set -u; bun test; rg teapot",
 ];
 const FAILED = [
   "bun test", "ls nowhere", "test -f shelf", "false", "", "node -e 'process.exit(1)' # rg", "rg teapot | head -1", "rg teapot; bun test", "bun test && rg teapot", "bun test && cd shelf && rg teapot",
   "! rg teapot", "grep x f && exit 1", "check || exit 1; rg teapot", "for f in a b; do rg x $f; done", "if true; then rg x; fi", "(cd shelf && bun test)",
   "set -e; bun test; rg teapot", "set -euo pipefail\nbun test | rg teapot", "cat <<X\nrg\nX\nrg teapot", "echo `date`; rg teapot", "echo 'open; rg teapot", "rg (teapot", "git status", "git log --grep=x",
   "xargs grep x", "rgx teapot", "echo grep", "A=$(bun test) && rg teapot",
+  "set -u -e; bun test; rg teapot", "set -x +u -eo pipefail; bun test; rg teapot", "trap 'exit 1' EXIT; rg teapot",
 ];
 test("only a named search or comparison that gave the code 1 is let off, in perl and in Node alike", () => {
   const texts = [...LET_OFF, ...FAILED];
@@ -147,10 +148,14 @@ test("only a named search or comparison that gave the code 1 is let off, in perl
   }
 });
 
-test("every other code counts, a search's own too, and so does a folder that was not there", () => {
+test("every other code counts, a search's own too, and so does a search that never ran: no such folder, or the shell refused", () => {
   for (const [line, f] of [
     [ran(2, "rg teapot"), true], [ran(143, "rg teapot"), true], [ran(-1, "rg teapot"), true], [ran(0, "bun test"), false],
     [ran(1, "cd nowhere && rg x", "zsh:cd:1: no such file or directory: nowhere"), true], [ran(1, "cd nowhere && rg x", "bash: line 1: cd: nowhere: No such file or directory"), true],
+    // The shell's own word at the start of a line: a pattern that matches no file, a file it cannot open.
+    [ran(1, "rg x src/*.jsx", "zsh:1: no matches found: src/*.jsx"), true], [ran(1, "echo a\nrg x src/*.jsx", "a\nzsh:2: no matches found: src/*.jsx\n"), true],
+    [ran(1, "grep x < gone", "/bin/bash: line 1: gone: No such file or directory"), true], [ran(1, "rg x > /no/y", "sh: 1: cannot create /no/y: Directory nonexistent"), true],
+    [ran(1, "cat log.txt; rg x", "the log says zsh:1: no matches found"), false], [ran(1, "cat log.txt; rg x", "run.sh: 3 books"), false],
     [ran(1, "rg x", "", { command: ["rg", "x"] }), true],
     [ran(null, "rg x", "", { status: "declined" }), true], [ran(null, "rg x", "", { status: "completed" }), false],
     // The words in a command's text or output are not the line's own.

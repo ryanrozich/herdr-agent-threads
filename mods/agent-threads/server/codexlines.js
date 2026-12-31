@@ -62,8 +62,9 @@ function looked(s, line) {
   if (!all.length) return false;
   const names = all.map((c) => name(c[1]));
   if (names.some((n) => /^(?:exit|return|exec)$/.test(n))) return false;
+  if (names.some((n, i) => n === "trap" && /\b(?:exit|return)\b/.test(all[i][1]))) return false;
   let by = [];
-  if (/\bset\s+-\w*e|errexit|pipefail/.test(s)) by = names.filter((n) => n !== "set");
+  if (/\bset\s+(?:[-+]\w+\s+)*-\w*e|errexit|pipefail/.test(s)) by = names.filter((n) => n !== "set");
   else {
     for (let i = all.length - 1; ; i--) {
       by.push(names[i]);
@@ -73,6 +74,7 @@ function looked(s, line) {
   }
   if (!by.length || !LOOKS.test(names.at(-1))) return false;
   if (by.some((n) => !LOOKS.test(n) && !PLAIN.test(n))) return false;
+  if (/(?:"|\\n)(?:[^"\\ ]*\/)?(?:ba|z|da)?sh:(?:\d+:| line \d+:| \d+:)/.test(line)) return false;
   return !(by.includes("cd") && /\bcd:(?:\d+:)? /.test(line));
 }
 const plain = (t) => t.replace(/\\(?:u[0-9A-Fa-f]{4}|(.))/g, (_, c) => (c === undefined ? "?" : c === "n" ? "\n" : /^["\\/]$/.test(c) ? c : " "));
