@@ -110,13 +110,13 @@ test("OpenCode 2.x: the same, and a call starts when it ran, not when the model 
 // has no times: a read cannot come back to it once another turn came after it, and it would have a
 // start without an end for good.
 test("OpenCode 2.x: a typed shell command has its times and its outcome once it has ended", () => {
-  const row = (id, seq, status, exit) => [id, SID, "shell", seq, T0 + seq * 1000, JSON.stringify({ command: "SECRET-ARGS", status, ...(exit == null ? {} : { exit }),
-    time: { created: T0 + seq * 1000, ...(status === "running" ? {} : { completed: T0 + seq * 1000 + 250 }) } })];
+  const row = (id, seq, status, exit, ended = true) => [id, SID, "shell", seq, T0 + seq * 1000, JSON.stringify({ command: "SECRET-ARGS", status, ...(exit == null ? {} : { exit }),
+    time: { created: T0 + seq * 1000, ...(status === "running" || !ended ? {} : { completed: T0 + seq * 1000 + 250 }) } })];
   const shell = (...ends) => {
     const path = db2([]);
     const db = new Database(path);
     db.run("delete from session_message");
-    ends.forEach(([status, exit], i) => db.run("insert into session_message values (?, ?, ?, ?, ?, ?)", row(`msg_s${i}`, i + 1, status, exit)));
+    ends.forEach(([status, exit, ended], i) => db.run("insert into session_message values (?, ?, ?, ?, ?, ?)", row(`msg_s${i}`, i + 1, status, exit, ended)));
     db.close();
     const s = readOpenCode(path);
     return s.turns.map((t, i) => ledgerTurn(s, t, i, i === s.turns.length - 1, {}).head.steps.filter((r) => r.tool).map((r) => [r.start, r.dur, r.lk, resultText(r)])[0]);
@@ -124,6 +124,10 @@ test("OpenCode 2.x: a typed shell command has its times and its outcome once it 
   expect(shell(["exited", 0], ["exited", 2], ["running"])).toEqual([[0, 250, "tool", "ok"], [0, 250, "failed", "failed"], [null, null, "running", "Running, no result yet"]]);
   // It ran on while another turn came: no times, and its own read says what came of it.
   expect(shell(["running"], ["exited", 0])[0]).toEqual([null, null, "tool", "not recorded"]);
+  // It ended and its end time is missing: the same as the last row and with another after it.
+  const last = shell(["exited", 0, false])[0];
+  expect(last).toEqual([null, null, "tool", "not recorded"]);
+  expect(shell(["exited", 0, false], ["exited", 0])[0]).toEqual(last);
 });
 
 // A finished call with no time to use: its end is missing or before its start (the clock was set
