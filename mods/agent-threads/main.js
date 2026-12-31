@@ -118,7 +118,7 @@ import {
   noteSkip, skipNote, markTurn, STEP_TEXT,
 } from "./core/turns.js";
 import { decide, dividerLabel } from "./session.js";
-import { claudePaths, findSession, listMtimes } from "./core/locate.js";
+import { claudePaths, etimeMs, findSession, listMtimes, opencodeAttach } from "./core/locate.js";
 import { SEARCH_PAUSE_MS, ServerSearch, newSince, turnMatch } from "./search.js";
 import { splitAddress, fileKey, sessionKeyOn, hasher, hashOrder, sharedRun, parseHello, serverSaid, packedArgs, PACK_OPS, REMOTE_FILES, coreDir, hashOfDir, bootArgs, packArgs, packedBoot, UNBOOT_NO, SERVER_V, rpcReq, parseServerHello, imageFolder, imageLines, fetchImages } from "./remote.js";
 // The session server's wire form (server/protocol.js: pure, no imports), for sessions read
@@ -138,7 +138,7 @@ import {
 import { openLines, openCounts, newestPrompt, figRuns, NAMES_KEY, canRename, paneTitle, nameStep, commandTaker, commandName, openerSelf, openerPlan, aloneColumn, TO_CHAT, IN_PALETTE } from "./ui.js";
 import { chartModel, CHART } from "./chart.js";
 import { BURN } from "./core/burn.js";
-import { maybe, paintKit, ICON, TOP_BAND, TALL_TOP, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
+import { AGENTS_KEY, maybe, paintKit, ICON, TOP_BAND, TALL_TOP, CARD_BAR_W, CARD_KEYS, PANE_FRAME, tilde, now, Popup, rowTurnKey, PILL_H, PILL_GAP, FLASH } from "./shared.js";
 import { inOrder, placesAfter } from "./places.js";
 import { CardMethods, CardParts, RULE_FIELDS, SENDER_FIELDS, SENDER_TYPES, fieldTag } from "./card.js";
 import { TrajViewMethods } from "./trajview.js";
@@ -146,6 +146,8 @@ import { HoldMethods } from "./hold.js";
 import { DockMethods } from "./dock.js";
 import { keysAway } from "./sideclose.js";
 import { TabViewMethods } from "./tabview.js";
+import { AgentViewMethods, agentHooks } from "./agentsview.js";
+import { addrOf, sideArgs } from "./agentaddr.js";
 import { SchemaViewMethods } from "./schemaview.js";
 import { JsonViewMethods } from "./jsonview.js";
 import { RailMethods } from "./rail.js";
@@ -209,6 +211,7 @@ import { askFree, busyError, busySaid, noRoom, noteBusy, whenFree } from "./busy
 import { apartOf } from "./core/held.js";
 import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
+import { lateChange } from "./latechange.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -1090,7 +1093,7 @@ async function rpcOn(on, op, fields, owner = null, ms = null) {
   // unpack is asked for again plain, and so is every one after it in this window; the same where
   // the script there takes one argument only (its exit 2), as one from before -z does.
   const send = async () => {
-    const ask = (...z) => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields)), ...z], ms, follow ? 1 : 2, follow || Boolean(fields.since));
+    const ask = (...z) => shOn(at, "core/rpc.sh", [JSON.stringify(rpcReq(op, fields)), ...z], ms, follow ? 1 : 2, follow || fields.since || op === "agents");
     if (!PACK_OPS.has(op) || windowState().noPack) return ask();
     const r = await ask("-z");
     const args = r?.code === 0 ? packedArgs(r.stdout) : null;
@@ -1112,7 +1115,7 @@ async function rpcOn(on, op, fields, owner = null, ms = null) {
   let j = lineOf(r);
   if (!j && !SERVER_WHY[r?.code] && r?.code !== 127) j = lineOf((r = await send()));
   if (!j) {
-    if (at.m?.server) { Object.assign(at.m, { server: false, serverWhy: SERVER_WHY[r?.code] ?? "no answer" }); serverOff(on); }
+    if (at.m?.server && op !== "agents") { Object.assign(at.m, { server: false, serverWhy: SERVER_WHY[r?.code] ?? "no answer" }); serverOff(on); }
     throw new Error(`The session server on ${on} did not answer (exit ${r?.code}): ${clean(r?.stderr) || "no message"}`);
   }
   serverOffs().delete(on);
@@ -1186,7 +1189,7 @@ const serverRev = (on, op) => (srvUp(on) && Number((on ? machines().get(on)?.m?.
 // database and id.
 function serverAddr(file) {
   const harness = harnessOfFile(file);
-  return harness === "opencode" ? { file, harness, db: dbOfFile(file), oid: idOfFile(file) } : { file, harness };
+  return harness === "opencode" ? { file, harness, db: dbOfFile(file), oid: idOfFile(file) } : { ...addrOf(file), harness };
 }
 // owner: the pane that asks (its entry in the window's registry), so that its question is taken for lost
 // when it closes (onceask.js).
@@ -1293,7 +1296,7 @@ async function resolveOn(at, address, claudeHome, current, shown, left) {
   const first = { what: "Program in pane", detail: `${what}${pid ? ` · pid ${pid}` : ""}`, ok: Boolean(other || claude) };
   // A step that ends in a time is worded here, in this computer's clock.
   const tried = r.tried.map(({ at: ts, ...step }) => (ts == null ? step : { ...step, detail: `${step.detail}${when(ts)}` }));
-  return { ...r, ...(other ? { harness, claude: false, live: true } : { claude, live }), pid, cwd, tried: [first, ...tried] };
+  return { ...r, ...(other ? { harness, claude: false, live: true } : { claude, live }), pid, cwd, tried: [first, ...tried], root: claudePaths(at?.home ?? home(), at ? null : claudeHome).root, attached: Boolean(opencodeAttach(argv)) };
 }
 
 // What the lookup (core/locate.js, io) runs and reads, here or on the machine at names. claudeHome
@@ -1320,7 +1323,7 @@ function readArgs(file, offset, chunk) {
   const h = harnessOfFile(file);
   if (h === "opencode") return [SCRIPT("core/opencode.sh"), "read", dbOfFile(file), idOfFile(file), String(offset), String(chunk)];
   if (h === "codex" || h === "pi" || h === "cursor" || h === "antigravity") return [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), h];
-  return [SCRIPT("core/extract.sh"), file, String(offset), String(chunk)];
+  return [SCRIPT("core/extract.sh"), file, String(offset), String(chunk), ...sideArgs(file)];
 }
 // The output ceiling of a read on another machine (extract.sh's sixth argument, opencode.sh
 // read's fifth): Herdr brings back about 6 MiB from there, and past that the call fails whole.
@@ -1352,7 +1355,7 @@ const TURN_RESTARTS = 4;
 function remoteReadArgs(file, offset, chunk) {
   const h = harnessOfFile(file);
   if (h === "opencode") return ["core/opencode.sh", "read", dbOfFile(file), idOfFile(file), String(offset), String(chunk), String(REMOTE_OUT)];
-  return ["core/extract.sh", file, String(offset), String(chunk), h, "", String(REMOTE_OUT)];
+  return ["core/extract.sh", file, String(offset), String(chunk), h, sideArgs(file)[1] ?? "", String(REMOTE_OUT)];
 }
 // Calls on another machine: at most this many ids a calls.sh job (each result is cut to 24,576
 // characters, its input too: 40 x 2 x 24,576 is about 2 MiB before JSON escaping).
@@ -1792,6 +1795,7 @@ export default class Threads extends View {
         else { this.read(cx); cx.notify(); }
       }
       this.poll(cx);
+      this.agentsTick(cx);
       // A backstop for the page before a session held by its end, when no draw asked.
       this.olderDue = false;
       try { this.olderCheck(cx); } catch { /* the next tick asks again */ }
@@ -2907,7 +2911,7 @@ export default class Threads extends View {
   // trajPaneOpen, either dock.
   trajBottomId() { const e = shared(TRAJ_MAP_KEY)?.[this.terminal]; return e?.dock === "bottom" ? e.pane : null; }
   trajRightOpen() { return this.trajBottomId() ? null : this.trajPaneOpen(); }
-  status() { return this.pane()?.status ?? this.term()?.status ?? null; }
+  termStatus() { return this.pane()?.status ?? this.term()?.status ?? null; }
 
   resolve(cx) {
     // A pane on another machine's terminal that is no longer in the window (it left, or the
@@ -3027,9 +3031,9 @@ export default class Threads extends View {
   }
 
   pinnedResult() {
-    if (this.terminal && !this.term()) return { kind: "gone" };
+    if (this.terminal && !this.term() && !this.agentIn) return { kind: "gone" };
     const harness = harnessOfFile(this.pinned);
-    const r = { kind: "found", id: idOf(this.pinned), file: this.pinned, via: this.pinnedVia, harness, claude: harness === "claude", live: true, pid: null, guess: false, tried: [] };
+    const r = { kind: "found", id: idOf(this.pinned), file: this.pinned, via: this.pinnedVia, harness, claude: harness === "claude", live: this.agentLive(), over: this.agentIn, pid: null, guess: false, tried: [] };
     return this.pinnedOn ? { ...r, on: this.pinnedOn } : r;
   }
 
@@ -3077,7 +3081,7 @@ export default class Threads extends View {
       else this.res = r;
       return;
     }
-    const ended = r.live ? null : "exited";
+    const ended = r.live ? null : r.over ? "over" : "exited";
     switch (decide(r, cur && { id: cur.id, file: cur.file, guess: Boolean(this.res.guess) })) {
       case "same":
         this.res = { ...r, ...this.endState(ended) };
@@ -3738,7 +3742,8 @@ export default class Threads extends View {
             if (t.answeredBy) t.answeredBy = Math.max(0, t.answeredBy - cut) || null;
           }
           markTurn(t, s.senders);
-          if (s.turns[t.n - 1]) other = true;
+          // Above every version a draw between two pages can have built it at.
+          if (s.turns[t.n - 1]) { other = true; t.v = Math.max(t.v, s.version + 1); }
           s.turns[t.n - 1] = t;
           grew = true;
         }
@@ -5249,6 +5254,9 @@ export default class Threads extends View {
         f.rows.length = f.row;
         f.railRows.length = f.rail;
         if (job.sizes.length > f.row) job.sizes.length = f.row;
+        // Rows that waited to be sized and are made again (jobGoesOn) can differ from the last
+        // build's, which they were counted as so far: a tool's late result among them.
+        job.same = Math.min(job.same, f.row);
       } else if (f) {
         // buildRows takes the kept rows as they are now, and a text can have come into one since
         // the build began (textInView).
@@ -5354,7 +5362,11 @@ export default class Threads extends View {
     if (job.from.si !== L) return false;
     const turns = S[L].turns;
     if (turns.length < job.lens[L]) return false;
-    return job.from.ti <= this.firstChanged(turns, job.lens[L], job.vers[L], job.open);
+    const near = this.firstChanged(turns, job.lens[L], job.vers[L], job.open);
+    const safe = lateChange(this, L, near, Math.max(job.vers[L], job.late ?? 0), job.from.rows);
+    // One among the rows built but not sized yet: that slice is built again, once for each change.
+    if (safe < near && safe >= job.from.ti) { job.sizing = null; job.late = S[L].version; }
+    return job.from.ti <= safe;
   }
 
   // The first turn that can have changed since a build that had n turns, at session version ver,
@@ -5393,7 +5405,7 @@ export default class Threads extends View {
     const turns = S[L].turns;
     const was = b.lens[L];
     if (turns.length < was || was < 2) return null;
-    const safe = this.firstChanged(turns, was, b.vers[L], b.open);
+    const safe = lateChange(this, L, this.firstChanged(turns, was, b.vers[L], b.open), b.vers[L], this.baseRows);
     for (let k = b.marks.length - 1; k >= 0; k--) {
       const m = b.marks[k];
       if (m.ti <= safe) return { ...m, marks: b.marks.slice(0, k) };
@@ -9556,7 +9568,7 @@ export default class Threads extends View {
       // the answer has one: a paste let in as working is not then judged by an older state.
       const gate = canQuote({
         panelOpen: this.settingsOpen || this.choosing, exists: Boolean(this.term()), ended: this.res.ended,
-        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: quoteForeground(info, p, remote), status: (remote ? info.status?.state : null) ?? this.status(),
+        pane: Boolean(pane), moved: Boolean(me && p && p.tab !== me.tab), answered: answered || !remote, fg: quoteForeground(info, p, remote), status: (remote ? info.status?.state : null) ?? this.termStatus(),
       });
       if (!gate.ok) {
         if (gate.why === "panel") { this.quoting = null; record({ ...base("panel"), pasted: false }); return; }
@@ -10314,7 +10326,7 @@ export default class Threads extends View {
         if (this.outlined()) return this.leaveOutline(null);
         if (this.sel && this.open.has(this.sel)) { this.toggle(this.sel, cx); return true; }
         if (this.view === "pinned" && !this.pinnedPane) { this.setView("all"); return true; }
-        return false;
+        return this.agentBack(cx);
     }
     if (name.startsWith("go:")) {
       this.editorFocused = false;
@@ -10418,7 +10430,7 @@ export default class Threads extends View {
         // A closed pane takes no command, and waits for none again (forget).
         if (this.forgotten) return;
         const sideIds = new Set([PIN_MAP_KEY, TRAJ_MAP_KEY].flatMap((k) => Object.values(shared(k) ?? {})).map((v) => v.pane));
-        if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY), sideIds, side: Boolean(this.sideKey()), name: c })) this.command(c, cx);
+        if (commandTaker({ panes: panes(), me: this.me(), byTerminal: shared(MAP_KEY), trajByTerminal: shared(TRAJ_MAP_KEY), pinnedByTerminal: shared(PIN_MAP_KEY), sideIds, side: Boolean(this.sideKey()), name: c, agents: shared(AGENTS_KEY) })) this.command(c, cx);
       }
     });
   }
@@ -11723,7 +11735,7 @@ export default class Threads extends View {
     const me = this.me();
     if (!me?.pane || !("name" in me)) return;
     const s = this.current();
-    const view = this.trajPane ? "trajectory" : this.pinnedPane ? "pinned" : "chat";
+    const view = this.trajPane ? this.agentsPane() : this.pinnedPane ? "pinned" : "chat";
     // The Chat waits for its agent: a pane still finding its session has none to name.
     const known = Boolean(s) || (this.res?.harness && HARNESS[this.res.harness]);
     const want = view !== "chat" || known ? paneTitle({ view, agent: this.agent().name, title: s?.title }) : null;
@@ -11760,6 +11772,7 @@ export default class Threads extends View {
       .child(h_flex().absolute().top(0).left(0).right(0).h(TOP_BAND).pl(8).pr(10).gap(6).items_center()
         .child(this.pinnedPane ? this.pinCount(t) : this.floatState(t))
         .when(this.catchingUp(), (el) => el.child(this.catchSign(t).bg(t.background)))
+        .children(this.agentsChip(t))
         .child(div().flex_1())
         // The Pinned pane's unpin and All turns stay shown: All turns is its way back.
         .when(this.pinnedPane, (el) => el.children(this.headerButtons().map((b) => this.headButton(t, b).bg(t.background))))
@@ -12842,7 +12855,7 @@ export default class Threads extends View {
     if (late) late.done = true;
     // The cut this frame lays out (capSpan).
     this.capLaid = this.capSpan;
-    const dim = Boolean(this.res.ended);
+    const dim = this.res.ended && !this.agentIn;
     const sticky = this.stickyDay();
     this.stickyShown = sticky?.key ?? null;
     this.stickyNow = sticky;
@@ -14550,7 +14563,7 @@ export default class Threads extends View {
     const copied = this.copied?.id === `prompt:${key}`;
     return el.when(Boolean(agent), (e) => e.ml(-4))
       .when(icons, (e) => e.child(box(copied ? "check" : "copy", copied ? t.ansi2 : hot ? t.dim : null)).child(div().w(2).flex_none())
-        .child(box("pin", hot && this.isPinnedTurn(turn) ? t.accent : hot ? t.dim : null)).child(div().w(4).flex_none()))
+        .child(this.agentIn ? div().w(ICON_BOX) : box("pin", hot && this.isPinnedTurn(turn) ? t.accent : hot ? t.dim : null)).child(div().w(4).flex_none()))
       .child(div().flex_none().w(L.tw).whitespace_nowrap().overflow_hidden().when(lit, (e) => e.text_color(t.dim)).when(!agent, (e) => e.text_right()).child(text));
   }
 
@@ -15953,7 +15966,7 @@ export default class Threads extends View {
   // back to that pin about a second after End, Home or a rail tick moved it (the owner, with
   // the column and the Trajectory open). Each pane takes only the other's turn.
   syncSel() {
-    if (!this.terminal || this.launcher || this.pinnedPane) return false;
+    if (!this.terminal || this.launcher || this.pinnedPane || this.agentIn) return false;
     if (!this.trajPane) this.trajOpen = Boolean(this.trajPaneOpen());
     if (!this.trajPane && !this.trajOpen) return false;
     // The row a dock move left goes first: a turn picked in the Chat since then is taken over it.
@@ -16975,4 +16988,5 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, SchemaViewMethods, JsonViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods, ReadTurnMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, SchemaViewMethods, JsonViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods, ReadTurnMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn, ageOf: async (on, ...a) => { const b = ["age", ...a], r = await (on ? shOn(await atOf(on), "locate.sh", b, null, 1, true) : runSh(null, "locate.sh", b)); return r.code ? null : etimeMs(r.stdout); } });

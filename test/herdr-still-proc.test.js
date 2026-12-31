@@ -108,7 +108,8 @@ fill "$(cat "$d/before")" "$run/code" "$run/x"
 echo > "$d/ready"
 exec /bin/sleep 30`);
   stub(bin, "uname", "echo Linux");
-  stub(bin, "Xvfb", `touch "$HERDR_STILL_X11/X\${1#:}"; exec /bin/sleep 30`);
+  // As the real one: its lock beside the socket's folder names its own process.
+  stub(bin, "Xvfb", `echo $$ > "$HERDR_STILL_X11/../.X\${1#:}-lock"; touch "$HERDR_STILL_X11/X\${1#:}"; exec /bin/sleep 30`);
   // The script needs a timeout of its own PATH too; macOS has none.
   stub(bin, "timeout", '[ "$1" = -k ] && shift 2\nshift\nexec "$@"');
   const r = spawnSync(SH, [join(co, "test/herdr-still.sh"), join(root, "test/fixtures/session.jsonl"), join(d, "s.png")], {

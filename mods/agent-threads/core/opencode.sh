@@ -14,7 +14,7 @@
 #   opencode.sh calls <db> <session> <call id>...   those calls' input and output, as calls.sh prints them
 #   opencode.sh bytes <db> <session>                how many bytes the session's own messages and parts take
 #   opencode.sh has <db> <session>                  1 when the session has a message in either layout, else 0
-#   opencode.sh agents <db> <session> [max]         the sessions it started and those started, a line each (see there)
+#   opencode.sh agents <db> <session> [max] [cut]   the sessions it started and those started, a line each (see there)
 # OpenCode 2.x keeps sessions in session_v2 and session_message, and 1.x in session, message and
 # part. The tables decide which: 2.x copies 1.x sessions into its own tables and stops writing
 # the old ones. 1.19 already has an empty session_message, so it takes both.
@@ -208,14 +208,19 @@ agents)
   # The sessions this one started, and those they started: first how many there are in each
   # state, then the newest <max> of them, a line each, with what each did last. By the index on
   # parent_id, so the other sessions are not read.
-  db=$1 sid=$2 max=${3:-200}
+  # cut: of 1.x, one that goes on by its messages and was written last before that time, in ms, was
+  # cut off (server/agents.js cutOf). 2.x runs its sessions in a service that goes on when the
+  # terminal's program ends, so there it says nothing.
+  db=$1 sid=$2 max=${3:-200} cut=${4:-0}
   case $sid in "" | *[!0-9A-Za-z_-]*) echo "bad session id" >&2; exit 2 ;; esac
   case $max in "" | *[!0-9]*) echo "bad limit" >&2; exit 2 ;; esac
+  case $cut in "" | *[!0-9]*) echo "bad time" >&2; exit 2 ;; esac
   [ -f "$db" ] || exit 0
   # A look that fails (a locked database) is no answer.
   have=$(q "$db" "select name from sqlite_master where type='table' and name in ('session_v2','session_message','session_part','session','message');") || exit 3
   have=" $(printf '%s' "$have" | tr '\n' ' ') "
-  s=
+  s=''
+  wrote=0
   case $have in *" message "*) case $have in *" session "*) s=session ;; esac ;; esac
   case $have in *" session_message "*) case $have in *" session_v2 "*) s=session_v2 ;; esac ;; esac
   [ -n "$s" ] || exit 0
@@ -258,6 +263,17 @@ agents)
         when json_extract(data,'\$.error.name') = 'MessageAbortedError' then 'stopped' when json_extract(data,'\$.error.name') is not null then 'failed'
         when json_extract(data,'\$.time.completed') is not null and coalesce(json_extract(data,'\$.finish'), 'tool-calls') <> 'tool-calls' then 'done' else 'open' end
       from message where session_id = s.id and json_valid(data) order by time_created desc, id desc limit 1), 'open')"
+    # Its row's time moves with a prompt, and not with what is written after that: a message and its
+    # parts have times of their own. The newest message's are asked for, by its index and theirs.
+    newest="from message where session_id = s.id order by time_created desc, id desc limit 1"
+    for k in message part; do
+      timed=$(q "$db" "select count(*) from pragma_table_info('$k') where name = 'time_updated';") || exit 3
+      [ "$timed" = 1 ] || continue
+      if [ $k = message ]; then wrote="$wrote, coalesce((select time_updated $newest), 0)"
+      else wrote="$wrote, coalesce((select max(time_updated) from part where message_id = (select id $newest)), 0)"; fi
+    done
+    # Nothing is replaced where there is nothing to look for.
+    state="replace($state, case when max(s.time_updated, $wrote) < $cut then 'open' else '' end, 'stopped')"
     model=$(said modelID) effort=$(said variant) agent="coalesce(k.agent, $(said agent))"
     items="select m.n, p.id o, p.data v from (select id, row_number() over (order by time_created, id) n from message where session_id = k.id and $role = 'assistant' order by n desc limit 3) m join part p on p.message_id = m.id where json_valid(p.data)"
     name="json_extract(v,'\$.tool')"
@@ -266,7 +282,7 @@ agents)
   kids="with recursive kin(id) as (select id from $s where parent_id = '$sid'
         union select s.id from $s s join kin on s.parent_id = kin.id),
       k as (select s.id, s.parent_id up, s.title, $(col agent) agent, $(col model) model, s.time_created t0,
-        max(s.time_updated, coalesce($(col time_idle), 0), coalesce($(col time_busy), 0)) t, $state state
+        max(s.time_updated, coalesce($(col time_idle), 0), coalesce($(col time_busy), 0), $wrote) t, $state state
       from kin join $s s on s.id = kin.id where s.id <> '$sid' order by t desc, s.id limit"
   # Both at one moment.
   q "$db" "begin;

@@ -16,6 +16,9 @@
 # closed port as a courtesy to programs that read them; they are not a network limit.
 # HERDR_STILL_SHOW_ENV=1 prints that environment and exits, starting nothing; HERDR_STILL_X11
 # is where the display's socket appears (/tmp/.X11-unix), for test/herdr-still.test.js.
+# HERDR_STILL_SCENE: a script that runs in place of the still, in the same window (test/walk/scene.sh);
+# <out.png> is then a folder. HERDR_STILL_PATH and HERDR_STILL_LIBS: folders the app finds programs and
+# libraries in as well.
 set -u
 usage() { sed -n '11,13p' "$0" >&2; exit 2; }
 fail() { echo "herdr-still: $*" >&2; exit 1; }
@@ -62,7 +65,7 @@ APID=""
 # cleanup. The app itself is started without one, with X=exec so its pid is the app's.
 X=""
 appenv() {
-  $X env -i PATH="$RIG/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 HOME="$R" TMPDIR="$R/tmp" \
+  $X env -i ${HERDR_STILL_LIBS:+"LD_LIBRARY_PATH=$HERDR_STILL_LIBS"} PATH="${HERDR_STILL_PATH:+$HERDR_STILL_PATH:}$RIG/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 HOME="$R" TMPDIR="$R/tmp" \
     XDG_CONFIG_HOME="$R/config" XDG_DATA_HOME="$R/data" XDG_CACHE_HOME="$R/cache" XDG_STATE_HOME="$R/state" XDG_RUNTIME_DIR="$R/run" \
     DISPLAY=":$n" HERDR_APP_HOME="$A" HC_SESSION="still$n" DO_NOT_TRACK=1 HERDR_TELEMETRY=0 \
     HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 NO_PROXY= "$@" 3>&-
@@ -82,8 +85,9 @@ h() {
 WPID=""
 DONE=""
 cleanup() {
-  # A deadline that passes during cleanup cannot cut it short.
-  trap '' USR1
+  # A deadline that passes during cleanup cannot cut it short, nor a second signal: Ctrl+C reaches this
+  # script and the one that started it, which then ends it as well.
+  trap '' USR1 HUP INT TERM
   [ -n "$DONE" ] && return
   DONE=1
   [ -n "$WPID" ] && kill "$WPID" 2> /dev/null
@@ -134,14 +138,28 @@ v=$(appenv timeout 30 "$APP" --version 2> /dev/null | awk 'NR == 1 { print $NF }
 if [ "$THEME" = light ]; then printf '{ "zoom": 1, "appearance": "light" }\n'; else printf '{ "zoom": 1 }\n'; fi > "$A/settings.json"
 printf '{"state":"windowed","bounds":[40.0,40.0,%s.0,%s.0]}\n' "$W" "$H" > "$A/window.json"
 
-while [ -e "$X11/X$n" ] && [ $n -lt 140 ]; do n=$((n + 1)); done
-Xvfb ":$n" -screen 0 "$((W + 80))x$((H + 80))x24" -nolisten tcp > "$R/xvfb.log" 2>&1 &
-XPID=$!
-i=0
-while [ ! -e "$X11/X$n" ]; do
-  i=$((i + 1))
-  [ $i -le 20 ] || fail "the virtual display :$n did not start: $(tail -3 "$R/xvfb.log")"
-  sleep 0.5
+SCENE=${HERDR_STILL_SCENE:-}
+# shellcheck source=test/walk/scene.sh
+[ -z "$SCENE" ] || { . "$SCENE"; scene_home; }
+
+# Another run can take the number between the look and the start. The display is ours when its lock names
+# our own process: a scene presses and types there. Taken by another, the next free number is tried.
+display() {
+  while [ -e "$X11/X$n" ] && [ $n -lt 140 ]; do n=$((n + 1)); done
+  Xvfb ":$n" -screen 0 "$((W + 80))x$((H + 80))x24" -nolisten tcp > "$R/xvfb.log" 2>&1 3>&- &
+  XPID=$!
+  i=0
+  until [ -e "$X11/X$n" ] && [ "$(cat "${X11%/*}/.X$n-lock" 2> /dev/null | tr -d ' ')" = "$XPID" ]; do
+    i=$((i + 1))
+    kill -0 "$XPID" 2> /dev/null || { XPID=""; return 1; }
+    [ $i -le 20 ] || fail "the virtual display :$n did not start: $(tail -3 "$R/xvfb.log")"
+    sleep 0.5
+  done
+}
+tries=0
+until display; do
+  tries=$((tries + 1))
+  [ $tries -lt 5 ] || fail "the virtual display :$n did not start: $(tail -3 "$R/xvfb.log")"
 done
 
 # In the run's folder: the core it starts names only the rig in its command line, but keeps the
@@ -164,6 +182,7 @@ check() {
   [ "$er" = "[]" ] || fail "Herdr reports errors ($1): $er"
 }
 check start
+[ -z "$SCENE" ] || { scene_run; exit $?; }
 
 h "do" space.new --name still --folder "$R/code" --tab still --argv '["/bin/sh"]' > /dev/null || fail "space.new failed"
 h ls > "$R/ls.json" || fail "ls failed"
