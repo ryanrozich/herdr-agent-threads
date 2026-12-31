@@ -78,8 +78,25 @@ def clips:
          paths: $paths}
     end;
 
+# The skill command as it was typed. Pi puts the skill's whole text in its place (agent-session.js
+# _expandSkillCommand), and the arguments after it. Only that form as a whole counts, by Pi's own
+# rule for it (parseSkillBlock): a prompt that holds such a block among other words stays as it is.
+# locate.sh pi-label does the same for a session's name.
+def as_typed:
+  . as $t
+  | (if startswith("<skill name=\"") then (capture("\\A<skill name=\"(?<n>[^\"\\n]+)\" location=\"[^\"\\n]+\">\\nReferences are relative to ") // null) else null end) as $head
+  | if $head == null then $t
+    else ($t | split("\n</skill>")) as $p
+      | (($p | length) - 1) as $last
+      | (first(range(1; $last + 1) as $i
+          | if $i == $last and $p[$i] == "" then ""
+            elif ($p[$i] | startswith("\n\n")) and ($i < $last or ($p[$i] | length) > 2) then " " + ($p[$i:] | join("\n</skill>") | .[2:])
+            else empty end) // null) as $args
+      | if $args == null then $t else "/skill:" + $head.n + $args end
+    end;
+
 def prompt($l; $m):
-  ($m.content | text_of | clips) as $c
+  ($m.content | text_of | as_typed | clips) as $c
   | $c.t as $t
   | ($m.content | images) as $blocks
   | (($c.paths | map(mime_of)) + $blocks) as $img

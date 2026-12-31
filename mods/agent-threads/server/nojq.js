@@ -495,8 +495,21 @@ function clips(t) {
   }
   return { t: out, paths: ms.map((m) => m[0]) };
 }
+// extract-pi.jq as_typed: the skill command as it was typed.
+const PI_SKILL = /^<skill name="([^"\n]+)" location="[^"\n]+">\nReferences are relative to /;
+const PI_SKILL_END = "\n</skill>";
+function piTyped(t) {
+  const head = PI_SKILL.exec(t);
+  if (!head) return t;
+  for (let i = t.indexOf(PI_SKILL_END); i >= 0; i = t.indexOf(PI_SKILL_END, i + 1)) {
+    const at = i + PI_SKILL_END.length;
+    if (at === t.length) return `/skill:${head[1]}`;
+    if (t.startsWith("\n\n", at) && t.length > at + 2) return `/skill:${head[1]} ${t.slice(at + 2)}`;
+  }
+  return t;
+}
 function piPrompt(l, m, emit) {
-  const c = clips(piText(get(m, "content")));
+  const c = clips(piTyped(piText(get(m, "content"))));
   const blocks = piImages(get(m, "content"));
   const img = [...c.paths.map(piMime), ...blocks];
   if (len(c.t) === 0 && img.length === 0) return;
@@ -980,7 +993,7 @@ const OTHER = {
     const r = opt(() => {
       const c = get(v, "message", "content");
       const t = typeof c === "string" ? c : join(each(c).filter((b) => get(b, "type") === "text").map((b) => get(b, "text")), " ");
-      return slice(t, 0, 100);
+      return slice(typeof t === "string" ? piTyped(t) : t, 0, 100);
     });
     return r === NONE ? [] : [tostr(r)];
   }),

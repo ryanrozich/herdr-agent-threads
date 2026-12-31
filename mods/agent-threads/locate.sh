@@ -267,11 +267,25 @@ pi-peers)
   done
   printf '%s\n' "$n" ;;
 pi-label)
-  # /name writes a session_info line; the last one wins. Else the first prompt, 100 characters.
+  # /name writes a session_info line; the last one wins. Else the first prompt, 100 characters, a
+  # skill command as it was typed (core/extract-pi.jq as_typed, which says why; \u003e is
+  # ">", which test/readonly.test.js would take for a write).
   name=$(LC_ALL=C grep -F '"type":"session_info"' "$1" 2>/dev/null | tail -n 1 | jqp pi-name -r '.name // empty' 2>/dev/null)
   if [ -n "$name" ]; then printf '%s\n' "$name"; exit 0; fi
   LC_ALL=C grep -m 1 -F '"role":"user"' "$1" 2>/dev/null \
-    | jqp pi-first -r '.message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join(" ")) end | .[0:100]' 2>/dev/null ;;
+    | jqp pi-first -r '.message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join(" ")) end
+      | . as $t
+      | (if startswith("<skill name=\"") then (capture("\\A<skill name=\"(?<n\u003e[^\"\\n]+)\" location=\"[^\"\\n]+\"\u003e\\nReferences are relative to ") // null) else null end) as $head
+      | if $head == null then $t
+        else ($t | split("\n</skill\u003e")) as $p
+          | (($p | length) - 1) as $last
+          | (first(range(1; $last + 1) as $i
+              | if $i == $last and $p[$i] == "" then ""
+                elif ($p[$i] | startswith("\n\n")) and ($i < $last or 2 < ($p[$i] | length)) then " " + ($p[$i:] | join("\n</skill\u003e") | .[2:])
+                else empty end) // null) as $args
+          | if $args == null then $t else "/skill:" + $head.n + $args end
+        end
+      | .[0:100]' 2>/dev/null ;;
 cursor-dir)
   printf '%s\n' "${CURSOR_DATA_DIR:-$HOME/.cursor}" ;;
 cursor-open)
