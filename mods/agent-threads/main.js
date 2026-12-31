@@ -202,7 +202,7 @@ import { askAgain, askEarly } from "./early.js";
 import { askFree, busyError, noRoom, noteBusy, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
 import { keepOver } from "./place.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, pagesOn, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder(keepOver);
@@ -2620,17 +2620,32 @@ export default class Threads extends View {
   // The pins key: "claude:<id>" here, "<machine>|claude:<id>" for a session on another machine.
   sessionKey(s) { return sessionKeyOn(s.on, harnessOfFile(s.file), s.id); }
 
+  pinsIn(s) { return this.pinStore.sessions[this.sessionKey(s)]?.pins ?? []; }
+  // Gives a pin the number of its turn. A session shown by its tail does not know its turns'
+  // numbers: the pin keeps the one it has. One made then has none (togglePin) until it is known:
+  // every pane fills it in for itself, and the pane that made the pin saves it, at its next 1 s
+  // tick (savePins).
+  numberPin(s, pin, turn) {
+    if (s.endTail) return;
+    const n = turn.n + droppedOf(s);
+    const k = this.sessionKey(s);
+    if (pin.n == null && this.pinNums.has(`${k} ${pin.id}`)) {
+      this.pinNums.set(`${k} ${pin.id}`, { k, id: pin.id, n });
+      this.pinDueAt ??= Date.now();
+    }
+    pin.n = n;
+  }
   // The pins of every session in the pane, oldest turn first: { pin, s, si, turn, key, state }.
   // Their place in this order is their number (1 to 7) and digit key.
   pinnedAll() {
     // No terminal status in the key: whether a pin's turn is live does not depend on it
     // (isLive), and reading it here, once per row drawn, read Herdr's panes thousands of
     // times a draw in a long session.
-    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}.${pinsComing(this, s) ? 1 : 0}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
+    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}.${pinsComing(this, s) ? 1 : 0}.${pinSeen(s)}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
     if (this.pinMemoKey === memoKey) return this.pinMemo;
     const out = [];
     this.sessions.forEach((s, si) => {
-      const pins = this.pinStore.sessions[this.sessionKey(s)]?.pins ?? [];
+      const pins = this.pinsIn(s);
       if (!pins.length) return;
       const ids = turnIds(s.turns, pins.map((p) => p.id), idsBefore(s));
       // A session the memory guard cut (budget.js trim): its turns are numbered from 1 in the
@@ -2639,6 +2654,10 @@ export default class Threads extends View {
       const dropped = droppedOf(s);
       for (const pin of pins) {
         let turn = ids.get(pin.id) ?? null;
+        // One held beside the run is in no list of a Chat's: only the Pinned pane shows it. Its
+        // number is known all the same.
+        if (turn && turn.n < 1 && !this.pinnedPane) { this.numberPin(s, pin, turn); turn = null; }
+        const had = turn ? null : pinHad(s, pin);
         // A pin brought to a copy (carryPins) whose prompts were given new times: the turn of
         // the pin's number with the same prompt is its turn, and the pin takes its id. Not in a
         // tail (s.endTail), whose turns' numbers are not known.
@@ -2655,18 +2674,7 @@ export default class Threads extends View {
           }
         }
         const key = turn ? `${si}:${turn.n}` : null;
-        // A session shown by its tail does not know its turns' numbers: the pin keeps the one it
-        // has. One made then has none (togglePin) until it is known: every pane fills it in for
-        // itself, and the pane that made the pin saves it, at its next 1 s tick (savePins).
-        if (turn && !s.endTail) {
-          const n = turn.n + dropped;
-          const k = this.sessionKey(s);
-          if (pin.n == null && this.pinNums.has(`${k} ${pin.id}`)) {
-            this.pinNums.set(`${k} ${pin.id}`, { k, id: pin.id, n });
-            this.pinDueAt ??= Date.now();
-          }
-          pin.n = n;
-        }
+        if (turn) this.numberPin(s, pin, turn);
         const live = turn ? this.isLive(s, si, placeOf(s.turns, turn.n)) : false;
         // An open, selected turn is being read, so nothing in it is new.
         if (turn && !live && key === this.sel && this.open.has(key)) {
@@ -2675,7 +2683,7 @@ export default class Threads extends View {
         }
         // A session shown by its tail (endwin.js) is not read yet, nor one whose turns before are on
         // their way to this Pinned pane: a pin before the turns held is not gone.
-        out.push({ pin, s, si, turn, key, state: pinState({ turn, loaded: s.loaded && !s.endTail && !pinsComing(this, s), live, seen: pin.seen, n: pin.n, dropped }) });
+        out.push({ pin, s, si, turn, key, state: had === false && this.pinnedPane ? "gone" : pinState({ turn, loaded: s.loaded && !s.endTail && (had === "big" || !pinsComing(this, s)), live, seen: pin.seen, n: pin.n, dropped }) });
       }
     });
     out.sort(byTime);
@@ -2787,6 +2795,7 @@ export default class Threads extends View {
     const p = this.pinnedList()[i];
     if (!p) return false;
     // Also a pin of a Pinned pane whose turns are on their way already (pinsComing).
+    if (!p.turn && cx && p.state === "loading" && pinGo(this, p.s, p.pin)) { this.olderCheck(cx); return true; }
     if (!p.turn && p.state === "loading" && this.reachFor(p.s, p.pin.n, cx, { pin: p.pin })) return true;
     if (!p.turn) {
       // Before the turns held: they load back to it, and the pin is gone to then (endwin.js).
@@ -3693,6 +3702,7 @@ export default class Threads extends View {
         // turn's pieces: another pane joining the session meanwhile can trim it (joined).
         let other = false;
         for (const w of r.turns ?? []) {
+          passedBy(s, w.n);
           // A turn before the ones held changed: its rows from the server are asked for again.
           // One held beside the run (core/held.js) is taken as it is now.
           if (w.n <= droppedOf(s)) { feedStale(s, w.n); sumsMoved(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
@@ -3862,6 +3872,7 @@ export default class Threads extends View {
       pane: this, caps: capsOn(s.on), live,
       ask: (f) => held(() => ask(f)),
       big: (n, on = live) => this.serverTurn(s, addr, n, on, held),
+      turn: (f, first) => this.serverTurn(s, { ...addr, ...f }, f.n, live, held, first),
       mark: (t) => markTurn(t, s.senders),
       count: () => this.countRules(s),
       sleep: (ms) => cx.sleep(ms),
@@ -4205,7 +4216,9 @@ export default class Threads extends View {
   // that asked still stands; once it does not (its pane closed, or it was superseded) no further
   // piece is asked for and the answer is null. ask: how each piece is asked for. A read's goes
   // through heldAsk, as its pages do, so one that is slow to come is not a read that stopped.
-  async serverTurn(s, addr, n, live = () => true, ask = (call) => call()) {
+  // first: given each first piece's reply, which of a turn asked for by its id (addr.turn_id) says
+  // what the text is as of, or that there is none.
+  async serverTurn(s, addr, n, live = () => true, ask = (call) => call(), first = null) {
     let json = "";
     let tv = null;
     let restarts = 0;
@@ -4218,7 +4231,7 @@ export default class Threads extends View {
         tv = null;
         continue;
       }
-      if (!json) tv = r.tv ?? null;
+      if (!json) { tv = r.tv ?? null; first?.(r); if (r.n === null) return null; }
       json += r.json ?? "";
       if (json.length >= r.of || !r.json) break;
     }
@@ -4368,7 +4381,7 @@ export default class Threads extends View {
     // Turns that came (k below 0) leave the rows of the ones held as they are, but for their numbers.
     // A Chat back from its own Inspector lets them go.
     if (!(k < 0) || !this.traj) this.sweepLedger(s);
-    this.moveKeys((x) => shiftKey(x, si, k, apartOf(s?.turns)));
+    this.moveKeys((x) => shiftKey(x, si, k, apartKeys(this, s)));
   }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
   moveKeys(sh) {
@@ -15973,7 +15986,7 @@ export default class Threads extends View {
     const s = this.sessions[si];
     if (!s || !id) return null;
     const turn = turnIds(s.turns, [id], idsBefore(s)).get(id);
-    return turn ? `${si}:${turn.n}` : null;
+    return turn && (turn.n >= 1 || this.pinnedPane) ? `${si}:${turn.n}` : null;
   }
 
   // Whether the Chat's list shows a turn: one it hides (an agent turn while those are hidden,
