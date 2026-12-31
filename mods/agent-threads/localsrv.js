@@ -123,14 +123,11 @@ export function startedLate() {
 export function lateServer(pane, s, cx) {
   if (windowState().wsLate === "due" && pane.localOn()) pane.after(cx, WS_LATE_MS + 100, (cx) => goOver(pane, s, cx));
 }
-// The pane goes over with session s once the link is up. Down again because the pane that asked closed
-// meanwhile (leaveLink: due once more), it asks once more itself.
+// The pane goes over with session s once the link is up.
 async function goOver(pane, s, cx) {
   if (pane.current() !== s || !pane.localOn()) return;
-  const up = await pane.wsUp(cx);
-  if (pane.forgotten || pane.current() !== s || s.srv) return;
-  if (!up) lateServer(pane, s, cx);
-  else if (s.loaded) pane.read(cx);
+  if (!(await pane.wsUp(cx)) || pane.forgotten || pane.current() !== s || s.srv) return;
+  if (s.loaded) pane.read(cx);
   else pane.retryRead(cx);
 }
 const NO_LINK = { request: () => Promise.reject(Object.assign(new Error("No connection to this computer's session server"), { lost: true })), up: false, ready: () => Promise.resolve(false) };
@@ -181,6 +178,7 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
   // (localNo, which has its own wait): one more. A link closed before either (the switch, its
   // pane) counts as neither.
   link.start().then((up) => {
+    if (link.left) return;
     if (up) { w.wsFails = 0; w.wsDownAt = null; w.wsLate = null; }
     else if (w.wsLate === "due") return;
     else if (link.downAt != null && !w.localNo) { w.wsFails = (w.wsFails ?? 0) + 1; w.wsLate = null; }
@@ -198,6 +196,12 @@ export function leaveLink(owner) {
   const link = w.ws;
   w.ws = null;
   if (w.wsLate) w.wsLate = "due"; // the one more try ends with this pane: another pane's to make
+  // Left, it is no failure, and what it says from now on is no answer: its start gives up by itself, often before
+  // another pane's timer ends it, since the window has no link then (main.js startServerNow). Whoever waits for
+  // it hears that in a timer that is not its own.
+  link.left = true;
+  link.onDown = null;
+  if (link.waiters.length) for (const p of windowPanes()) if (p !== owner) p.linkHeld = true;
   // It follows nothing for this pane when it connects again before it is let go.
   link.subs.delete(owner);
   if (windowPanes().some((p) => p !== owner)) (w.wsLeft ??= []).push(link);
@@ -212,6 +216,11 @@ export function linkTurn(pane, again) {
   if (!pane.linkHeld) return null;
   return new Promise((resolve) => { (pane.linkWaits ??= []).push(() => resolve(again())); });
 }
+// Whether link is up, once it says so. One that its pane left while others waited for it (leaveLink) has not
+// failed: again() asks for the next one, each pane in its own timer (linkTurn). Told no, a pane would first read
+// a long session whole by itself. An update makes each pane twice, and the first link can be a pane's that
+// closes at once.
+export const upOrNext = (link, again) => link.ready().then((up) => (link.left ? again() : up));
 // How long past its own limit (WsLink.open) a link may still be opening.
 const STUCK_MS = 3000;
 // From each pane's 1 s timer (by): ends the links left by their panes. A pane that followed its session
