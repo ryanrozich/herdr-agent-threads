@@ -77,6 +77,8 @@ export function newSession(id, file, on = null) {
     burn: null, burnSettled: null,
     // The last settled turn as it stood there, while one that goes on has its place (goOn).
     whole: null,
+    // Each turn that still ran at the last settle, with what a later prompt's answer or stop changes on it.
+    ran: null,
   };
 }
 
@@ -888,6 +890,7 @@ function applyOne(s, e) {
     case "settle":
       s.settled = s.turns.length;
       s.whole = null;
+      s.ran = s.open.map((t) => [t, { done: false, interrupted: t.interrupted, endTs: t.endTs, durationMs: t.durationMs, answeredBy: null }]);
       // The chart as it stood here, for the next read, which takes the tail again (rewindTail).
       if (s.burn) s.burnSettled = burnCopy(s.burn, s.burnSettled);
       if (e.id) s.anchor = e.id;
@@ -947,6 +950,8 @@ export function rewindTail(s) {
     s.turns[i] = Object.assign(s.whole, { n, sender, agent, v: s.version + 1 });
   }
   s.whole = null;
+  // A later prompt's end closes them too, and that prompt can go on after all (a refused call).
+  for (const [t, was] of s.ran ?? []) if (t.done) Object.assign(t, was, { v: s.version + 1 });
   // Written over the series in use, so a read with many tails makes no new array each time.
   s.burn = s.burnSettled ? burnCopy(s.burnSettled, s.burn) : null;
   // OpenCode can shorten a session in the middle of a turn, and settle it there: that turn runs on.

@@ -13,13 +13,34 @@ msgs as (
   from message m join win u on u.id = case json_extract(m.data,'$.role')
     when 'user' then m.id else json_extract(m.data,'$.parentID') end
   where m.session_id=:sid),
--- A turn is finished when its last reply stopped, was aborted or failed.
 last as (
-  select un, data, row_number() over (partition by un order by mt desc, id desc) r
+  select un, id, uid, data, row_number() over (partition by un order by mt desc, id desc) r
   from msgs where role='assistant'),
+-- A shell command the person typed after "!": OpenCode writes a prompt with this text of its own, and
+-- the command is the call that answers it, in a reply that never gets a finish.
+shells as (
+  select u.n un, json_extract(c.data,'$.state.input.command') cmd, json_extract(c.data,'$.state.status') st
+  from win u cross join part t on t.message_id = u.id cross join msgs a on a.un = u.n and a.role = 'assistant'
+    cross join part c on c.message_id = a.id
+  where json_extract(t.data,'$.text') = 'The following tool was executed by the user' and json_extract(t.data,'$.synthetic') = 1
+    and json_extract(c.data,'$.type') = 'tool'),
+-- The last replies with a call that ended the turn, which only the call's error says: the person
+-- refused it or closed the question it asked (OpenCode's own words; a refusal with a message has
+-- other ones, and OpenCode goes on), or stopped a command that runs as a subagent.
+cut as (
+  select l.un, max(json_extract(p.data,'$.state.error') = 'Cancelled') stopped
+  from last l cross join part p on p.message_id = l.id
+  where l.r = 1 and json_extract(p.data,'$.type') = 'tool' and json_extract(p.data,'$.state.status') = 'error'
+    and (json_extract(p.data,'$.state.error') like 'The user rejected permission to use this specific tool call.%'
+      or json_extract(p.data,'$.state.error') = 'The user dismissed this question'
+      or (json_extract(p.data,'$.state.error') = 'Cancelled'
+        and exists (select 1 from part x where x.message_id = l.uid and json_extract(x.data,'$.type') = 'subtask')))
+  group by l.un),
+-- A turn is finished when its last reply stopped, was aborted or failed.
 fin as (
-  select un, json_extract(data,'$.error.name') err, json_extract(data,'$.time.completed') done,
-    json_extract(data,'$.finish') finish
+  select un, case when un in (select un from cut where stopped) then 'MessageAbortedError' else json_extract(data,'$.error.name') end err,
+    json_extract(data,'$.time.completed') done,
+    case when un in (select un from shells where st <> 'running') then 'stop' else json_extract(data,'$.finish') end finish
   from last where r = 1),
 done as (
   select un, done from fin
@@ -29,7 +50,7 @@ parts as (
   select p.id, p.message_id, json_extract(p.data,'$.type') ty, p.data
   from part p join msgs m on m.id = p.message_id
   where p.session_id=:sid
-    and (json_extract(p.data,'$.type') in ('text','tool','file','compaction')
+    and (json_extract(p.data,'$.type') in ('text','tool','file','compaction','subtask')
       or (:think = 1 and json_extract(p.data,'$.type') = 'reasoning'))),
 -- The prompts that shorten the session: 1 the person's (/compact), 2 OpenCode's own (auto), when the
 -- model's context is full in the middle of a turn.
@@ -37,24 +58,28 @@ comps as (
   select p.message_id, 1 + coalesce(json_extract(p.data,'$.auto'),0) by_whom
   from win u cross join part p on p.message_id = u.id where json_extract(p.data,'$.type') = 'compaction'),
 -- The prompts a turn ends with: an abort (stopped), or the last reply's stop. OpenCode goes on after
--- its own summary, and a /compact comes after the turn's end.
+-- its own summary, and a /compact comes after the turn's end. A refused call ends the turn too, but
+-- settles nothing (done): with OpenCode's setting continue_loop_on_deny it goes on.
 ended as (
   select f.un, u.t, u.id, coalesce(f.done, u.t) at, coalesce(f.err = 'MessageAbortedError', 0) stopped
   from fin f join win u on u.n = f.un left join comps c on c.message_id = u.id
   where (f.err is not null and coalesce(c.by_whom, 0) <> 1)
-    or (c.by_whom is null and f.done is not null and f.finish is not null and f.finish <> 'tool-calls')),
+    or (c.by_whom is null and f.done is not null and (f.finish <> 'tool-calls' or f.un in (select un from cut)))),
 thoughts as (
   select id, message_id, json_extract(data,'$.time.end') ended,
     trim(replace(coalesce(json_extract(data,'$.text'), ''), '[REDACTED]', ''), char(9,10,13,32)) t
   from parts where ty = 'reasoning'),
 ev as (
-  -- The prompt: its typed text and the image types. Image data stays in the database.
+  -- The prompt: its typed text and the image types. Image data stays in the database. A command that
+  -- runs as a subagent (/review) has its name alone, and a shell command its line.
   select m.un, m.ut, m.uid, 0 ord, m.mt, m.id mid, '' pid,
     json_object('k','p','o','human','ts', strftime('%Y-%m-%dT%H:%M:%fZ', m.mt / 1000.0, 'unixepoch'),
       't', substr(coalesce((select group_concat(json_extract(x.data,'$.text'), char(10)) from parts x
         where x.message_id = m.id and x.ty = 'text'
         and coalesce(json_extract(x.data,'$.synthetic'),0) = 0
-        and coalesce(json_extract(x.data,'$.ignored'),0) = 0), ''), 1, 200000))
+        and coalesce(json_extract(x.data,'$.ignored'),0) = 0),
+        (select '/' || json_extract(x.data,'$.command') from parts x where x.message_id = m.id and x.ty = 'subtask'),
+        (select '!' || cmd from shells where un = m.un), ''), 1, 200000))
     || '' line,
     (select json_group_array(json_extract(x.data,'$.mime')) from parts x
       where x.message_id = m.id and x.ty = 'file' and json_extract(x.data,'$.mime') like 'image/%') imgs,

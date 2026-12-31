@@ -243,8 +243,8 @@ test("the session server counts each call once, and sends the turn again each ti
     step();
     const r = await ask(since);
     since = r.cursor;
-    // The kept turn is the reader's own, and no client's.
-    expect("whole" in r.session).toBe(false);
+    // The kept turns are the reader's own, and no client's.
+    expect(["whole" in r.session, "ran" in r.session]).toEqual([false, false]);
     tools.push(r.turns.map((t) => fromWire(t).tools)[0] ?? null);
     // Nothing new is no new version: the turn is not sent again.
     expect((await ask(since)).turns).toEqual([]);
