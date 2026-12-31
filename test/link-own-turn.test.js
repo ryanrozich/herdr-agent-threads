@@ -4,8 +4,10 @@
 // pane, and draws that one: a Chat read each new turn at once, and showed it with its next own draw.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { fakeMachine, fixture, H, localMachine, makeCx, setup, Threads, unsliced } from "./render-harness.js";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { claude, CWD, ID, record } from "./locate-homes.js";
-import { cleanup, localPane, onServer, serverCalls, sleep, waitFor } from "./local-harness.js";
+import { cleanup, localPane, newWindow, onServer, serverCalls, sleep, waitFor } from "./local-harness.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { localLink } from "../mods/agent-threads/localsrv.js";
@@ -69,22 +71,27 @@ test("what the opening begins after an answer the panes share is begun in the li
   expect(begun).toEqual(["chat"]);
 });
 
-// main.js localWsInfo itself, in a home with no scripts yet: it reads them (readCore), says hello, puts them
-// in place (machineOf) and asks for the server. This stays above any test that has the scripts read already.
+// main.js localWsInfo itself, in a home with no scripts yet: it reads them (readCore), says hello ("remote.sh"),
+// puts them in place (machineOf, "sh") and asks for the server ("--ws"). It first compares the scripts ("same")
+// unless they are read already, so that call is not looked at.
 test("the look for this computer's server goes on after each answer the panes share in a sleep of its own pane", async () => {
   localMachine();
+  // Not the window an earlier file left, which can say that the scripts are to be written again.
+  newWindow();
   const waits = [];
   const wake = () => { for (const r of waits.splice(0)) r(); };
   const { v } = localPane(fixture("--only", "3"), (_v, cx) => { cx.sleepHook = () => new Promise((r) => waits.push(r)); });
-  // Sleeps end until the call that is said comes, and none after it. The calls a second later.
-  const upTo = async (n) => {
-    expect(await waitFor(() => { if (serverCalls().length < n) wake(); return serverCalls().length >= n; })).toBe(true);
+  // Sleeps end until this holds, and none after it. The calls a second after what is out then is done.
+  const upTo = async (there, done = there) => {
+    expect(await waitFor(() => { if (!there()) wake(); return there(); })).toBe(true);
+    expect(await waitFor(done)).toBe(true);
     await sleep(1000);
-    return serverCalls().join(" ");
+    return serverCalls().filter((c) => c !== "same").join(" ");
   };
-  // "same" compares the scripts in place with the mod's own, "sh" puts them there, "--ws" asks for the server.
-  expect(await upTo(1)).toBe("same");
-  expect(await upTo(3)).toBe("same remote.sh sh");
+  expect(await upTo(() => windowState().ws != null)).toBe("");
+  const kept = join(H.local.root, ".cache/agent-threads");
+  const inPlace = () => existsSync(kept) && readdirSync(kept).some((n) => /^core-[0-9a-f]+$/.test(n) && existsSync(join(kept, n, "core/rpc.sh")));
+  expect(await upTo(() => serverCalls().includes("sh"), inPlace)).toBe("remote.sh sh");
   expect(await waitFor(() => { wake(); return onServer(v); }, 30000)).toBe(true);
   expect(serverCalls()).toContain("--ws");
 });
