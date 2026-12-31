@@ -170,8 +170,9 @@ import("./build.js")
   .then((m) => { built = parseBuild(m?.BUILD) ? m.BUILD : null; })
   .catch(() => { built = null; });
 import { isDiagram, drawDiagram } from "./diagram.js";
-import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, staleSums, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
+import { BUDGET, GHOST_MS, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
+import { sumsMoved } from "./oldsums.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
 import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
@@ -2838,6 +2839,20 @@ export default class Threads extends View {
   sessionKey(s) { return sessionKeyOn(s.on, harnessOfFile(s.file), s.id); }
 
   pinsIn(s) { return this.pinStore.sessions[this.sessionKey(s)]?.pins ?? []; }
+  // Gives a pin the number of its turn. A session shown by its tail does not know its turns'
+  // numbers: the pin keeps the one it has. One made then has none (togglePin) until it is known:
+  // every pane fills it in for itself, and the pane that made the pin saves it, at its next 1 s
+  // tick (savePins).
+  numberPin(s, pin, turn) {
+    if (s.endTail) return;
+    const n = turn.n + droppedOf(s);
+    const k = this.sessionKey(s);
+    if (pin.n == null && this.pinNums.has(`${k} ${pin.id}`)) {
+      this.pinNums.set(`${k} ${pin.id}`, { k, id: pin.id, n });
+      this.pinDueAt ??= Date.now();
+    }
+    pin.n = n;
+  }
   // The pins of every session in the pane, oldest turn first: { pin, s, si, turn, key, state }.
   // Their place in this order is their number (1 to 7) and digit key.
   pinnedAll() {
@@ -2857,8 +2872,9 @@ export default class Threads extends View {
       const dropped = droppedOf(s);
       for (const pin of pins) {
         let turn = ids.get(pin.id) ?? null;
-        // One held beside the run is in no list of a Chat's: only the Pinned pane shows it.
-        if (turn && turn.n < 1 && !this.pinnedPane) turn = null;
+        // One held beside the run is in no list of a Chat's: only the Pinned pane shows it. Its
+        // number is known all the same.
+        if (turn && turn.n < 1 && !this.pinnedPane) { this.numberPin(s, pin, turn); turn = null; }
         const had = turn ? null : pinHad(s, pin);
         // A pin brought to a copy (carryPins) whose prompts were given new times: the turn of
         // the pin's number with the same prompt is its turn, and the pin takes its id. Not in a
@@ -2876,18 +2892,7 @@ export default class Threads extends View {
           }
         }
         const key = turn ? `${si}:${turn.n}` : null;
-        // A session shown by its tail does not know its turns' numbers: the pin keeps the one it
-        // has. One made then has none (togglePin) until it is known: every pane fills it in for
-        // itself, and the pane that made the pin saves it, at its next 1 s tick (savePins).
-        if (turn && !s.endTail) {
-          const n = turn.n + dropped;
-          const k = this.sessionKey(s);
-          if (pin.n == null && this.pinNums.has(`${k} ${pin.id}`)) {
-            this.pinNums.set(`${k} ${pin.id}`, { k, id: pin.id, n });
-            this.pinDueAt ??= Date.now();
-          }
-          pin.n = n;
-        }
+        if (turn) this.numberPin(s, pin, turn);
         const live = turn ? this.isLive(s, si, placeOf(s.turns, turn.n)) : false;
         // An open, selected turn is being read, so nothing in it is new.
         if (turn && !live && key === this.sel && this.open.has(key)) {
@@ -3908,12 +3913,12 @@ export default class Threads extends View {
           passedBy(s, w.n);
           // A turn before the ones held changed: its rows from the server are asked for again.
           // One held beside the run (core/held.js) is taken as it is now.
-          if (w.n <= droppedOf(s)) { feedStale(s, w.n); staleSums(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
+          if (w.n <= droppedOf(s)) { feedStale(s, w.n); sumsMoved(s); if (!turnBy(s.turns, w.n - droppedOf(s))) continue; }
           const t = w?.big ? await this.serverTurn(s, addr, w.n, live, (call) => this.heldAsk(io, cx, call)) : fromWire(w);
           if (!live()) return null;
           const cut = droppedOf(s);
           // Let go of while its pieces came (another pane's trim): its rows from the server too.
-          if (w.n <= cut) { feedStale(s, w.n); staleSums(s); markTurn(t, s.senders); if (takeApart(s, t)) grew = true; continue; }
+          if (w.n <= cut) { feedStale(s, w.n); sumsMoved(s); markTurn(t, s.senders); if (takeApart(s, t)) grew = true; continue; }
           t.v += vbase;
           if (cut) {
             t.n -= cut;
@@ -4072,7 +4077,7 @@ export default class Threads extends View {
     return {
       pane: this, caps: capsOn(s.on), live,
       ask: (f) => held(() => ask(f)),
-      big: (n) => this.serverTurn(s, addr, n, live, held),
+      big: (n, on = live) => this.serverTurn(s, addr, n, on, held),
       turn: (f, first) => this.serverTurn(s, { ...addr, ...f }, f.n, live, held, first),
       mark: (t) => markTurn(t, s.senders),
       sleep: (ms) => cx.sleep(ms),
@@ -4187,7 +4192,7 @@ export default class Threads extends View {
       const addr = serverAddr(s.file);
       const caps = capsOn(s.on);
       const io = {
-        caps, far: Boolean(s.on), senders: this.feedSenders(), room: () => (this.mem ? makeRoom(s) : Infinity),
+        pane: this, caps, far: Boolean(s.on), senders: this.feedSenders(), room: () => (this.mem ? makeRoom(s) : Infinity),
         ask: (op, f) => rpcOn(s.on, op, { ...addr, ...f }, this),
         live: () => !this.forgotten && this.sessions.includes(s),
         sleep: (ms) => cx.sleep(ms),

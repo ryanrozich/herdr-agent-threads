@@ -175,6 +175,8 @@ export class TrajViewMethods {
     this.tlJob = D.J;
     if (D.wait) {
       this.tlWait = true;
+      // A strip of another session is let go of, or the next draw would begin its build again.
+      this.tlModel = null;
       return waiting("Laying out the timeline…");
     }
     const M = D.M;

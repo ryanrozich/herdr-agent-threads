@@ -4,8 +4,8 @@
 // machine (test/endwin-harness.js). Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { fakeMachine, frameTree, H, setup } from "./render-harness.js";
-import { claudeOn, cleanup, endServer, ID2, idle, older, paneOn, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
+import { allPins, fakeMachine, frameTree, H, keyEv, PINS, saved, setup } from "./render-harness.js";
+import { claudeOn, cleanup, endServer, heldRead, ID2, idle, older, paneOn, place, prompts, range, secondPane, session, sleep, turnLines, waitFor } from "./endwin-harness.js";
 import { cutHead, dropApart, droppedOf, putApart, sessionBytes } from "../mods/agent-threads/budget.js";
 import { apartOf } from "../mods/agent-threads/core/held.js";
 import { letGo, passedBy, winOf } from "../mods/agent-threads/endwin.js";
@@ -671,3 +671,38 @@ test("with an old pin beside the run, the Chat's turns far from the newest still
   expect(prompts(w.s)).toEqual(range(501, 700));
   expect(shown(w)[0].slice(0, 2)).toEqual([100, "prompt 100"]);
 });
+
+test("a pin made while only the session's end was read gets its number, also when its turn is held only for the Pinned pane by then", async () => {
+  delete H.recordFiles[PINS];
+  const file = claudeOn(fakeMachine("m1"), session(400));
+  const held = heldRead();
+  endServer("m1", { opts: held.opts });
+  try {
+    const { v, cx } = await paneOn("m1/t4", (x) => x.current()?.loaded && x.current().endTail && x.pinsRead);
+    v.pinColClosed = true;
+    const s = v.current();
+    const { prompt } = s.turns[1];
+    const n = Number(prompt.slice(7));
+    v.sel = "0:2";
+    v.key(keyEv("p"), cx);
+    expect(v.pinnedAll().map((p) => [p.turn?.prompt, p.pin.n])).toEqual([[prompt, null]]);
+    // The other pane reads the pins from the file.
+    expect(await waitFor(() => H.recordFiles[PINS]?.includes(prompt))).toBe(true);
+    const side = await secondPane("m1/t4", "pinned", (x) => x.current()?.loaded && x.pinsRead);
+    expect(side.v.pinnedAll().length).toBe(1);
+    // Each pane's look at its older turns, and its 1 s tick, which saves the pins.
+    const tick = () => { for (const w of [side, { v, cx }]) { w.v.olderCheck(w.cx); for (const x of w.cx.everies) if (x.ms === 1000) x.fn(w.cx); } };
+    // So many turns come before the whole file is read that the pin's is not among the newest.
+    appendFileSync(file, turnLines(401, 420));
+    held.release();
+    expect(await waitFor(() => { if (!s.endTail) tick(); return !s.endTail && idle(v) && apartOf(s.turns)?.size === 1; }, 30000)).toBe(true);
+    expect([droppedOf(s) >= n, v.pinnedAll().map((p) => [p.turn, p.pin.n])]).toEqual([true, [[null, n]]]);
+    tick();
+    expect(allPins(await saved()).map((p) => [p.text, p.n])).toEqual([[prompt, n]]);
+    // Going to it loads back to its turn.
+    v.goPin(0, cx);
+    expect(await waitFor(() => { v.olderCheck(cx); return v.findTurn(v.sel)?.prompt === prompt; }, 20000)).toBe(true);
+  } finally {
+    held.release();
+  }
+}, 60000);
