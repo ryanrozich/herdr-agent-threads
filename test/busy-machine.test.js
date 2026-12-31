@@ -179,9 +179,10 @@ test("a record that has to be read apart waits for room as well", async () => {
 
 test("a pane that knows its session and has not read it says the words, and reads it by itself once there is room", async () => {
   const { m, v, cx, said } = await paneOn(true, true);
-  // The look finds room, and the read after it does not.
+  // The look finds room, and the read after it does not. The machine has a session server: its follow
+  // waits for the first read, and makes none.
   const read = v.read;
-  v.read = function (cx) { m.full = this.current()?.loaded ? m.full : (this.tried ??= true); return read.call(this, cx); };
+  v.read = function (cx) { m.full = true; windowState().machines.get("m1").m.server = true; return read.call(this, cx); };
   m.full = false;
   expect(await waitFor(() => Boolean(v.current()?.error), 25000)).toBe(true);
   const cards = [];
