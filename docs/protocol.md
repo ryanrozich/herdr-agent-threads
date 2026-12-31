@@ -750,7 +750,7 @@ A push follows whenever the session is past the subscription's cursor (with `sea
 | `new` | Other transcripts appeared in the session's folder. | `fresh` (their paths) and `cursor`. |
 | `ended` | The transcript went away. | `cursor` and `missing: true`. With `search`, `cursor` is the subscription's own, and may be `null`. |
 | `matches` | Only for a subscription with `search`: its matches, or what changed in them. | See "A search's pushes". |
-| `failed` | Only for a subscription to one of a session's agents, forked from another, whose transcript is gone or cannot be read: which turns are the agent's own is not known. Sent once; the server keeps trying, and the turns come when it can read them. | `code` and `message`, as in an error reply. |
+| `failed` | Only for a subscription to one of a session's agents, forked from another, whose transcript is gone or cannot be read: which turns are the agent's own is not known. Sent once; the server keeps trying, and the turns come when it can read them. Not sent with `search`: such a subscription has no push until then. | `code` and `message`, as in an error reply. |
 
 After an `appended`, `updated`, `replaced` or `matches` push the subscription's cursor is the push's `ok.cursor`. `new`, `ended` and `failed` leave it where it was. When an `appended` or `updated` push has a `next` that is not `null`, its turns did not all fit: pull the rest with `turns`, sending the push's `since` and that `next`.
 

@@ -197,11 +197,10 @@ function serveConn(socket, head, server, tokenOk, track, known) {
       if (req.credits) credits = req.credits;
       // One of the session's agents is looked up first; the subscription begins when it is found.
       if (req.agent != null) {
-        track(server.sided(req).catch(() => null).then((own) => {
-          if (ended) return;
-          if (own) subscribed(own);
-          else write(JSON.stringify(failure(idOf(req), "read_failed", NO_AGENT, req.v)));
-        }));
+        track(server.sided(req).then((own) => {
+          if (!own) throw new Error(NO_AGENT);
+          if (!ended) subscribed(own);
+        }).catch((err) => { if (!ended) write(JSON.stringify(failure(idOf(req), "read_failed", err.message, req.v))); }));
         return;
       }
       subscribed(req);

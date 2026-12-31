@@ -1542,9 +1542,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   }
 
   // A request that names one of the session's agents, with that agent's transcript as its file:
-  // from there on it is a session like any other. null when the transcript is not there.
+  // from there on it is a session like any other. null when the transcript is not there; throws
+  // when its meta.json does not say what it is.
   async function sided(req) {
-    const side = await agentLists.find(req.file, { agent: req.agent, run: req.run ?? null });
+    const side = await agentLists.find(req.file, { agent: req.agent, run: req.run ?? null }).catch((err) => { throw Object.assign(new ReadFailed(0, ""), { message: err.message }); });
     return side && { ...req, file: side.path, side, of: { file: req.file, agent: req.agent, run: req.run ?? null } };
   }
 
