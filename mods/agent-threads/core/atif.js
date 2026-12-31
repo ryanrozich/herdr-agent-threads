@@ -19,7 +19,7 @@
 // - A step's end (end_ts), a call's input summary (tool_call.extra.input), a result's time
 //   (result_ts) and whether it failed, under Harbor's name tool_result_is_error (true or
 //   false when the reader knows, left out when it does not). OpenCode's, Pi's and Antigravity's
-//   readers give no result events, so for those three the command line takes both from calls.sh
+//   result events are for the pane, so for those three the command line takes both from calls.sh
 //   (OpenCode: a call's error state or a shell call's non-zero exit code; Pi: the result's
 //   isError; Antigravity: true for an ERROR or FAILED step, else left out; and the end time,
 //   when it is not before the call's start). The panel's reader keeps no arguments, so
@@ -406,9 +406,10 @@ export async function main(argv, print = (t) => process.stdout.write(`${JSON.str
     const fresh = () => Object.assign(newSession(id, path), { keepWakes: true, offset: from() });
     // A replaced file's skipped lines are not the new one's.
     const restart = () => { for (const k of skipped) if (k.startsWith(`${path}:`)) skipped.delete(k); return fresh(); };
-    // Pi: the export takes each call's outcome and time from calls.sh alone (below), which
-    // reads the whole result. The reader's short result events and call times are for the pane.
-    const event = agent === "pi" ? (e) => (e.k === "x" ? null : e.k === "u" ? { ...e, ts: undefined } : e) : null;
+    // OpenCode, Pi and Antigravity: the export takes each call's outcome and time from calls.sh
+    // alone (below), which reads the whole result. The reader's result events and call times are
+    // for the pane.
+    const event = OUTCOME_FROM_CALLS.has(agent) ? (e) => (e.k === "x" ? null : e.k === "u" ? { ...e, ts: undefined } : e) : null;
     const extract = (s, chunk) => {
       if (agent === "opencode") return sh("opencode.sh", ["read", db, sid, String(s.offset), String(chunk)]);
       return (agent === "cursor" && chunk > LINE_MAX && stepPast(s, path))
@@ -456,7 +457,7 @@ export async function main(argv, print = (t) => process.stdout.write(`${JSON.str
         const r = results.get(x.id) ?? {};
         if (x.k === "out") {
           r.out = x.out;
-          // OpenCode's, Pi's and Antigravity's readers give no result events, so their
+          // OpenCode's, Pi's and Antigravity's result events are left out here (read), so their
           // calls' outcome and end time are these, and a call with an out line has a result.
           // Every other agent's stay as its reader has them.
           if (OUTCOME_FROM_CALLS.has(agent)) {

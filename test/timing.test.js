@@ -69,7 +69,7 @@ test("a call's sheet has its turn, start, end, time, wait and result, and says w
   expect(rowsOf(sheet.blocks[0])).toEqual({ Turn: "1", Started: `${clock(10)}, 0:10 into the turn`, Ended: clock(70), Took: "1m 00s", Waited: "5.0s", Result: "ok" });
   expect(sheet.blocks[0].note).toBe("The times are the session's own time stamps: when the call's line and its result's line were written.");
   // Pi says how long each of several calls ran (core/together.js).
-  expect(callTiming(h, bash, null, true).blocks[0].note).toBe("The times are the session's own time stamps, and for calls Pi made at once its own figure for how long each ran.");
+  expect(callTiming(h, bash, null, "pi").blocks[0].note).toBe("The times are the session's own time stamps, and for calls Pi made at once its own figure for how long each ran.");
   // A call that started while another was running waited on nothing, and a failed one says so.
   expect(rowsOf(callTiming(h, read).blocks[0])).toMatchObject({ Waited: "none: it started while another call was running", Result: "failed", Took: "1m 20s" });
   expect(callTiming(h, read).blocks[0].rows.find((r) => r.label === "Result").bad).toBe(true);

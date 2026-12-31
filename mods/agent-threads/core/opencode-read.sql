@@ -74,6 +74,13 @@ thoughts as (
   select id, message_id, json_extract(data,'$.time.end') ended,
     trim(replace(coalesce(json_extract(data,'$.text'), ''), '[REDACTED]', ''), char(9,10,13,32)) t
   from parts where ty = 'reasoning'),
+-- Each call's times and outcome, as opencode-calls.sql reads them: a time counts when it is a
+-- number above 0, and an end only when it is not before the start.
+calls as (
+  select id, message_id, data, json_extract(data,'$.state.status') status,
+    case when json_type(data,'$.state.time.start') in ('integer','real') and json_extract(data,'$.state.time.start') > 0 then json_extract(data,'$.state.time.start') end t0,
+    case when json_type(data,'$.state.time.end') in ('integer','real') and json_extract(data,'$.state.time.end') > 0 then json_extract(data,'$.state.time.end') end t1
+  from parts where ty = 'tool'),
 ev as (
   -- The prompt: its typed text and the image types. Image data stays in the database. A command that
   -- runs as a subagent (/review) has its name alone, and a shell command its line.
@@ -99,11 +106,25 @@ ev as (
     case when x.ty = 'text' and json_extract(m.data,'$.finish') not in ('tool-calls','unknown','length')
       and json_extract(m.data,'$.error') is null then json_object('k','t','a',1,'t', substr(json_extract(x.data,'$.text'), 1, 200000))
       when x.ty = 'text' then json_object('k','t','t', substr(json_extract(x.data,'$.text'), 1, 200000))
-      else json_object('k','u','n', json_extract(x.data,'$.tool'), 'id', json_extract(x.data,'$.callID'), 'st', json_extract(x.data,'$.state.status')) end, null, 0
-  from msgs m join parts x on x.message_id = m.id
+      else json_object('k','u','n', json_extract(x.data,'$.tool'), 'id', json_extract(x.data,'$.callID'), 'st', json_extract(x.data,'$.state.status'),
+        'ts', case when c.t0 is null then null else strftime('%Y-%m-%dT%H:%M:%fZ', c.t0 / 1000.0, 'unixepoch') end) end, null, 0
+  from msgs m join parts x on x.message_id = m.id left join calls c on c.id = x.id
   where m.role = 'assistant' and x.ty in ('text','tool')
     and coalesce(json_extract(m.data,'$.summary'),0) = 0
     and (x.ty <> 'text' or (coalesce(json_extract(x.data,'$.synthetic'),0) = 0 and length(json_extract(x.data,'$.text')) > 0))
+  union all
+  -- A finished call's end, and whether it failed (null when the session does not say), after its call.
+  -- done: it ended, also where its end time is missing or before its start.
+  select m.un, m.ut, m.uid, 1, m.mt, m.id, c.id || 'x',
+    json_object('k','x','done',1,'id', json_extract(c.data,'$.callID'),
+      'ts', case when c.t1 >= coalesce(c.t0, 0) then strftime('%Y-%m-%dT%H:%M:%fZ', c.t1 / 1000.0, 'unixepoch') end,
+      'f', json(case when c.status = 'error' then 'true'
+      when coalesce(json_extract(c.data,'$.tool'), '') = '' and json_type(c.data,'$.state.metadata.exit') in ('integer','real') then 'null'
+      when coalesce(json_extract(c.data,'$.tool'), '') not in ('bash','shell') then 'false'
+      when json_type(c.data,'$.state.metadata.exit') in ('integer','real') then case when json_extract(c.data,'$.state.metadata.exit') <> 0 then 'true' else 'false' end
+      else 'null' end)), null, 0
+  from msgs m join calls c on c.message_id = m.id
+  where m.role = 'assistant' and c.status in ('completed','error') and coalesce(json_extract(m.data,'$.summary'),0) = 0
   union all
   -- The model's reasoning, only when asked for (:think, for the Inspector's Thinking tab): its
   -- text without the mark a provider leaves for what it hid, or w for a finished block with none.

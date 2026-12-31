@@ -239,6 +239,7 @@ const AGY = [
   { type: "PLANNER_RESPONSE", step_index: 3, created_at: TS, content: "Answer", input_tokens: 5, output_tokens: 6 },
   { type: "PLANNER_RESPONSE", step_index: 4, content: "", tool_calls: [{ name: "run_command", args: {} }, "bad", { args: {} }], cache_read_tokens: 1 },
   { type: "PLANNER_RESPONSE", step_index: "5", status: "ERROR", error: "failed", tool_calls: [{ name: "x" }] },
+  { type: "PLANNER_RESPONSE", step_index: 6, content: "Next.", tool_calls: { k: { name: "x" } } },
   { type: "GENERIC", step_index: 5, content: "out" },
 ];
 test("extract-agy.jq and its Node copy give the same events", () => {
