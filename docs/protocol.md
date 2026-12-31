@@ -490,7 +490,7 @@ A step (`tr`) also has:
 | `sub` | For a subagent call: `{ "state", "tokens", "span" }`. `span` is the time in ms from the call's line to its result's, or `null` when either has no time; the row's `dur` is the subagent's own figure for its run where it gave one, which can be longer. A row from a server before `span` has none. `"bg": true` (left out otherwise) marks one started in the background with no figure of its run: its `dur` is `null`, and the time from its call to its result is not its run's. |
 | `sender` | For a prompt from another agent, or one a sender rule marked: the sender's name, else `null`. |
 | `rule` | `true` for a prompt typed in the terminal that a sender rule marked as an agent's. A row from a server before this field has none. |
-| `notice` | `true` for a turn that started by itself (a task notification, a goal). |
+| `notice` | `true` for a turn that started by itself (a task notification, a goal, a Pi extension's message). |
 | `open` | `true` for a call with no result yet. |
 | `noResult` | `true` for a subagent whose outcome was not recorded. |
 | `lastAt`, `interrupted` | For a call with no result in a turn that is not running: the turn's last recorded event, and whether the turn was interrupted. |
