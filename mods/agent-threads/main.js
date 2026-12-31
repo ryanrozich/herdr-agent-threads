@@ -3349,7 +3349,7 @@ export default class Threads extends View {
     }
     this.res = { ...r, ...this.endState(ended) };
     // A reader who left the newest turn stays where they are through a move to a copy.
-    if (!moved) this.follow = true;
+    if (!moved) { this.follow = true; this.keepPlace = null; }
     if (back && s.loaded) this.followNewest();
     this.known.add(fileKey(r.on, r.file));
     this.watch(dirname(r.file), cx);

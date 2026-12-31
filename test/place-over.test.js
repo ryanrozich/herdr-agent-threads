@@ -350,3 +350,35 @@ test("the Chat goes to that item at that height, by its turn's number in the new
   expect(await until(() => asked.length > 0)).toBe(true);
   expect(asked).toEqual([{ key, how: "land", at: 210, or: [key, key] }]);
 });
+
+const seen = (p) => ({ sessions: p.v.sessions.length, si: p.v.sel ? Number(p.v.sel.split(":")[0]) : null, turn: turnAt(p, p.v.sel), follow: Boolean(p.v.follow) });
+// The terminal goes on in another session, as after a /clear.
+async function cleared(p) {
+  p.v.pinned = session(7, { id: "0a1b2c3d-0000-4000-8000-0000000000b7" });
+  p.v.resolve(p.cx);
+  expect(await until(() => p.v.sessions.length === 2 && p.v.sessions.every((s) => s.loaded) && !p.v.openActive())).toBe(true);
+}
+
+test("a /clear while such a turn loads back: the Chat stays at the new session's end, as with no update", async () => {
+  const was = await farBack();
+  await cleared(was);
+  expect(seen(was)).toEqual({ sessions: 2, si: 1, turn: 7, follow: true });
+  await farBack();
+  const now = await open(held(await build()));
+  expect(Boolean(now.v.keepBack)).toBe(true);
+  await cleared(now);
+  go();
+  await until(() => false, 1500);
+  expect([seen(now), now.v.keepBack]).toEqual([{ sessions: 2, si: 1, turn: 7, follow: true }, null]);
+});
+
+test("a /clear while the list opens: the Chat is at the new session's end", async () => {
+  world(fixture("--extra", "12"));
+  const was = await open(await build());
+  choose(was, 5);
+  const now = chat(await build());
+  expect(await until(() => now.v.keepPlace)).toBe(true);
+  await cleared(now);
+  await until(() => false, 500);
+  expect(seen(now)).toEqual({ sessions: 2, si: 1, turn: 7, follow: true });
+});

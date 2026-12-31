@@ -78,6 +78,8 @@ export function placeStep(p, k, now = Date.now()) {
 // tail, endwin.js endTail) or the place's turns are loading back, "gone" when k has numbers of a tail that
 // is no longer shown, else "now" (with what is held, when no more comes).
 function placeState(p, k) {
+  // The terminal went on in another session since (a /clear): the Chat is at that one's end.
+  if (Array.isArray(k.sessions) && k.sessions.length && (k.sessions.at(-1)?.id ?? null) !== (p.current()?.id ?? null)) return "gone";
   for (const was of Array.isArray(k.sessions) ? k.sessions : []) {
     const s = p.sessions.find((x) => x.id === was.id);
     if (!s || (was.tail ?? null) === (s.endTail?.size ?? null)) continue;
