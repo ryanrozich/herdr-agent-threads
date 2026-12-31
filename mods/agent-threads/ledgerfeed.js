@@ -206,6 +206,14 @@ export function feedReady(s, cut = droppedOf(s)) {
   const f = FEEDS.get(s);
   return cut <= 0 || Boolean(f && (f.cap > cut || (f.lo === (f.cap || 1) && f.hi >= cut)));
 }
+// The rows of turn n (its number in the whole session) as the server gave them, for a pane that takes
+// the turn in (ledgerkeep.js): null when they are not here, may have changed since, or can change
+// yet (a subagent's end comes late).
+export function feedGroup(s, n) {
+  const f = FEEDS.get(s);
+  const g = f?.groups[n];
+  return g?.head && !(f.redo && n >= f.redo) && !(f.late && n >= f.late) && !f.subs.has(n) && !g.steps.some((r) => r.sub) ? g : null;
+}
 // How many of the oldest turns of s are not listed, for lack of room in the window's budget.
 export function feedLeft(s, cut = droppedOf(s)) {
   const f = FEEDS.get(s);

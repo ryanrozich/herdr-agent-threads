@@ -254,18 +254,23 @@ async function main() {
   let idle = null;
   let quitting = false;
   let follow = null;
+  let link = null;
   const quit = (code = 0) => {
     if (quitting) return;
     quitting = true;
     try { follow?.kill(); } catch {}
-    server.close();
+    const ending = server.close({ mute: true });
+    link?.close();
     // Only while the lock is still this daemon's.
     if (lockOwner() === process.pid) dropOwn();
-    process.exit(code);
+    // The scripts it runs end first; a client gets no reply meanwhile, as from a daemon that is gone.
+    if (ending) ending.finally(() => process.exit(code));
+    else process.exit(code);
   };
   const arm = () => {
     if (idle) clearTimeout(idle);
     idle = null;
+    if (quitting) return;
     // Armed while an index is built too (no request ends when it does), and checked again then.
     if (inflight === 0) idle = setTimeout(() => { if (inflight === 0 && !server.waiting()) quit(0); else arm(); }, idleMs);
   };
@@ -332,6 +337,7 @@ async function main() {
   };
   listenWs(server, { track }).then((w) => {
     if (quitting) { w.close(); return; }
+    link = w;
     wsInfo = { host: w.host, port: w.port, token: w.token, pid: process.pid, gen: server.gen };
     try { writeWs(); } catch (e) { process.stderr.write(`agent-threads: the WebSocket's file: ${e.message}\n`); }
   }, (e) => process.stderr.write(`agent-threads: no WebSocket: ${e.message}\n`));

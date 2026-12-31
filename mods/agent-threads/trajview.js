@@ -498,22 +498,28 @@ export class TrajViewMethods {
     // else is. Kept until that list is laid out, so a draw Herdr stops asks again. A row asked for
     // and shown before then is where the reader is. "center" is the one ask that lands a row at the
     // same place from above it and from below: the row half a view under the reader's brings theirs
-    // to the top (less than a row past it).
+    // to the top (less than a row past it); the first row is asked for itself, so its top is not cut.
     // After a restart (trajPlace) not before its session is read and the rows of all it brought are
     // built; a row that did not come back leaves the reader at the end.
+    const toTop = (at) => (at ? Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)) : 0);
+    // A row asked for is the reader's place too, until a layout has shown it: a page of older turns
+    // can come before that (a draw Herdr stopped), or before the row is built. Dropped, it left the
+    // list where the next page found it. mid: at the view's middle, as it was asked for.
+    if (goTo && (j >= 0 || (this.ledgerShown?.partial && !this.tback?.again))) this.tback = { end: false, key: goTo, mid: true };
+    const spot = (at) => (this.tback.mid ? at : toTop(at));
     const again = this.tback?.again != null;
     const back = j >= 0 || (!this.ledgerShown?.partial && !(again && (!shown.length || this.ledgerJob || this.againOn()))) ? this.tback : null;
     if (back && j < 0) {
       let at = back.end ? shown.length - 1 : place(back.key, shown);
       if (at < 0 && again) at = shown.length - 1;
-      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+      if (at >= 0) this.tAsk(spot(at), "center");
     }
     // Until then it is asked for too, each time rows come in over the ones built, once its row is
     // among them: the rows of the older turns can be long on their way from another machine.
     const wait = back ? null : this.tback;
     if (wait && !goTo && this.tbackN !== shown.length) {
       const at = wait.end ? shown.length - 1 : place(wait.key, shown);
-      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+      if (at >= 0) this.tAsk(spot(at), "center");
     }
     this.tbackN = wait ? shown.length : null;
     // The first build puts older turns in over the rows built so far, and Herdr keeps the list's
