@@ -50,6 +50,7 @@ import { ended, runsOn } from "./again.js";
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 import { apartOf, placeOf, turnBy } from "./held.js";
 import { hash } from "./ids.js";
+import { failedBy, noteRan, runs } from "./ran.js";
 import { ranFor } from "./together.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
@@ -523,7 +524,7 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
       if (info && ok) {
         s.calls ??= new Map();
         if (s.calls.size >= CALLS_KEEP) s.calls.clear();
-        s.calls.set(id, { info, turn: owner });
+        s.calls.set(id, { info, turn: owner, runs: runs(name) });
       }
     }
   }
@@ -635,7 +636,7 @@ function closeOpen(s, cur, end, e) {
 
 // The events that change no turn: a turn's version (v) moves for every other one. Subagent
 // launches and notices (r, n) change what an open turn's subagent group shows: s.agentVer.
-const NO_TURN = new Set(["title", "an", "ctx", "settle", "b", "r", "n", "w"]);
+const NO_TURN = new Set(["title", "an", "ctx", "settle", "b", "r", "n", "w", "y"]);
 
 // The first call of subagent id whose run is still going, or null.
 function runOf(s, id) {
@@ -692,7 +693,7 @@ function applyOne(s, e) {
   // Only between turns: a command line logged during a turn (a local /usage), with no text
   // of its own for the model, is not what the model is working on, so it never takes a row.
   if (s.pendingCmd && !s.pendingSelf && !s.open.length && !s.followActive && (e.k === "t" || e.k === "h" || e.k === "u" || e.k === "m" || e.k === "e")) promote(s);
-  if (s.pendingCmd && e.k !== "c" && e.k !== "title" && e.k !== "an" && e.k !== "r" && e.k !== "n" && e.k !== "x") s.pendingCmd = null;
+  if (s.pendingCmd && e.k !== "c" && e.k !== "title" && e.k !== "an" && e.k !== "r" && e.k !== "n" && e.k !== "x" && e.k !== "y") s.pendingCmd = null;
   if (s.pendingSelf) {
     const above = s.turns[s.turns.length - 1];
     // A count the row above already has is not work: Codex writes its last one again.
@@ -936,12 +937,17 @@ function applyOne(s, e) {
       s.calls.delete(e.id);
       c.info.rt = ms(e.ts);
       ranFor(s, c.info, e.ms, s.calls); // Pi's own time for the call (ms)
-      c.info.f = typeof e.f === "boolean" ? e.f : null;
+      const f = failedBy(c, e);
+      c.info.f = typeof f === "boolean" ? f : null;
       // The first line of its result (Claude Code's and Pi's readers), for the Trajectory's row.
       if (typeof e.o === "string" && e.o) c.info.o = [...e.o].slice(0, 80).join(""); // characters, as extract.jq counts them
       s.xTurn = c.turn;
       return;
     }
+    // A command of a Codex call ended: kept for the call's result.
+    case "y":
+      if (s.calls) noteRan(s.calls.values(), e);
+      return;
     case "title":
       if (e.t) s.title = e.t;
       return;
