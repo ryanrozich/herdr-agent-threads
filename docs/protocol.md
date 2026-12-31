@@ -437,6 +437,7 @@ A heading (`trh`) also has:
 | --- | --- |
 | `ts`, `t0` | When the turn started, in milliseconds since 1970, or `null`. |
 | `span` | Milliseconds from the start to the turn's last recorded event, or `null`. |
+| `seen` | `true` when the turn's start is only when its prompt was first seen (Cursor). The time worked in `totals` leaves such a turn out. Absent otherwise. |
 | `total` | Milliseconds the turn took, for a turn that ended or was interrupted, else `null`. |
 | `tokens` | The turn's tokens. |
 | `calls`, `fails` | Its calls, and how many failed. |
