@@ -149,45 +149,64 @@ function hcSplit(t) {
 }
 
 // The messages in a peer prompt, as [name, attributes, text], the way
-// /<(agent-message|teammate-message|cross-session-message)\b([^>]*)>([\s\S]*?)(?:<\/\1>|$)/g matches them: each
-// opening tag, then its text up to the first closing tag of the same name or the end.
-const PEER_TAGS = ["agent-message", "teammate-message", "cross-session-message"];
+// /<(agent-message|teammate-message)\b([^>]*)>([\s\S]*?)(?:<\/\1>|$)/g matches them: each
+// opening tag, then its text up to the first closing tag of the same name or the end. Another
+// session's tag counts only where Claude Code writes it, at the start of a line, and so does its
+// closing tag when there is one there: a message may name either in its text.
+const SESSION_TAG = "cross-session-message";
+const PEER_TAGS = ["agent-message", "teammate-message", SESSION_TAG];
+function tagAt(t, name, pos) {
+  if (name !== SESSION_TAG) return t.indexOf(`<${name}`, pos);
+  if (pos === 0 && t.startsWith(`<${name}`)) return 0;
+  const i = t.indexOf(`\n<${name}`, Math.max(0, pos - 1));
+  return i < 0 ? -1 : i + 1;
+}
 function peerMsgs(t) {
   const out = [];
   let pos = 0;
+  // Each name's next place, looked for again only once passed: many short messages stay cheap.
+  const next = PEER_TAGS.map((n) => tagAt(t, n, 0));
+  let ownLine = true;
   while (pos < t.length) {
-    let at = -1;
-    let name = null;
-    for (const n of PEER_TAGS) {
-      const i = t.indexOf(`<${n}`, pos);
-      if (i >= 0 && (at < 0 || i < at)) { at = i; name = n; }
+    let k = -1;
+    for (let i = 0; i < next.length; i++) {
+      if (next[i] >= 0 && next[i] < pos) next[i] = tagAt(t, PEER_TAGS[i], pos);
+      if (next[i] >= 0 && (k < 0 || next[i] < next[k])) k = i;
     }
-    if (at < 0) break;
+    if (k < 0) break;
+    const name = PEER_TAGS[k];
+    const at = next[k];
     const after = at + 1 + name.length;
     if (after < t.length && WORD.test(t[after])) { pos = at + 1; continue; }
     const gt = t.indexOf(">", after);
     if (gt < 0) break;
-    const end = t.indexOf(`</${name}>`, gt + 1);
+    const line = name === SESSION_TAG && ownLine ? t.indexOf(`\n</${name}>`, gt) : -1;
+    if (name === SESSION_TAG && line < 0) ownLine = false;
+    const end = line < 0 ? t.indexOf(`</${name}>`, gt + 1) : line + 1;
     out.push([name, t.slice(after, gt), t.slice(gt + 1, end < 0 ? t.length : end)]);
     pos = end < 0 ? t.length : end + name.length + 3;
   }
   return out;
 }
-// Claude Code's notice for the model, on a message that may repeat an artifact other people wrote:
-// this tag, a line break and one sentence. It stands before an agent's reply, with or without an
-// empty line between, or after the message another session sent. unnoticed gives the message without it. The
-// same tag anywhere else, or with other words after it, is the agent's own text and stays.
+// Claude Code's notices for the model on a message that may repeat what other people wrote: a tag,
+// a line break and one sentence, given here by how it begins. BEFORE stand before an agent's
+// reply, one or both, with or without an empty line after; AFTER stands after the message another
+// session sent. unnoticed gives the message without them. The same words anywhere else are the
+// agent's own and stay, and so does a notice with nothing beside it.
 const RELAY = "<artifact-content-authored-by-others/>\n";
-const relayLine = (l) => l.includes("Artifact content written by people other than you");
-function unnoticed(text) {
+const BEFORE = [[RELAY, "This agent read Artifact content written by people other than you"], ["<remote-control-device-report/>\n", "This agent read text marked as coming from a Remote Control session"]];
+const AFTER = "The session that sent this message has handled Artifact content written by people other than you";
+function unnoticed(text, session) {
   let t = text;
-  if (t.startsWith(RELAY)) {
-    const end = t.indexOf("\n", RELAY.length);
-    if (end > 0 && relayLine(t.slice(RELAY.length, end))) t = t.slice(end).trim();
+  for (const [tag, says] of BEFORE) {
+    if (!t.startsWith(tag) || !t.slice(tag.length, tag.length + 200).trimStart().startsWith(says)) continue;
+    const end = t.indexOf("\n", tag.length);
+    t = end < 0 ? "" : t.slice(end).trim();
   }
-  const at = t.lastIndexOf(`\n${RELAY}`);
-  const line = at < 0 ? "\n" : t.slice(at + 1 + RELAY.length);
-  if (!line.includes("\n") && relayLine(line)) t = t.slice(0, at).trim();
+  if (session) {
+    const at = t.lastIndexOf(`\n${RELAY}${AFTER}`);
+    if (at >= 0 && !t.includes("\n", at + 1 + RELAY.length)) t = t.slice(0, at).trim();
+  }
   return t || text;
 }
 // What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
@@ -236,7 +255,7 @@ export function senderOf(origin, text, originName = null) {
     if (!msgs.length) return { sender: { kind: "peer", ...(originName ? { name: originName } : {}) }, body: t };
     const names = [...new Set(msgs.map((m) => attr(` ${m[1]}`, "teammate_id") ?? (originName || (attr(` ${m[1]}`, "from-name") ?? attr(` ${m[1]}`, "from")))).filter(Boolean))];
     const name = names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0];
-    const body = msgs.map((m) => unnoticed(handoff(m[2].trim()))).filter(Boolean).join("\n\n");
+    const body = msgs.map((m) => unnoticed(handoff(m[2].trim()), m[0] === SESSION_TAG)).filter(Boolean).join("\n\n");
     return { sender: { kind: "peer", ...(name ? { name } : {}) }, body: body || t.replace(/<\/?(agent|teammate|cross-session)-message\b[^>]*>/g, "").trim() };
   }
   return { sender: { kind: o }, body: t };
