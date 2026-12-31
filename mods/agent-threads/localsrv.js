@@ -179,12 +179,13 @@ export function linkTurn(pane, again) {
   if (!pane.linkHeld) return null;
   return new Promise((resolve) => { (pane.linkWaits ??= []).push(() => resolve(again())); });
 }
-// What ask() gives, gone on with in a timer of this pane's own (cx) while on() holds, else null. The
-// panes share an answer that takes long (the mod's scripts, a server's start), and what waits for one
-// goes on inside the timer of the pane that asked first. In Herdr 0.1.23 a Chat's link opened there,
-// after an update with a pane on another machine beside it, read each push at once and had none drawn.
+// What ask() gives, gone on with in a timer of this pane's own (cx) while on() holds, else null. What
+// waits for an answer goes on inside the timer it came in, and that is another pane's when the panes
+// share the question (the mod's scripts, a server's start), or when it comes over the window's link,
+// which one of them opened. In Herdr 0.1.23 a Chat that went on in there read each new turn at once,
+// and the draw it asked for never came.
 const OWN_MS = 50;
-async function ownTurn(cx, on, ask) {
+export async function ownTurn(cx, on, ask) {
   let end = null;
   ask().then((v) => { end = () => v; }, (e) => { end = () => { throw e; }; });
   while (!end) {

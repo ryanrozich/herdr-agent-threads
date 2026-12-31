@@ -1,9 +1,11 @@
-// bun test: the window's link is opened in a timer of its own pane. An answer the panes share (the mod's
-// scripts after an update) comes inside the timer of the pane that asked first, and Herdr counts what is
-// begun in there for that pane: a Chat's pushes were then read at once and drawn half a second later.
+// bun test: a pane opens the window's link, and goes on after its lookup, in a timer of its own. An answer
+// the panes share (the mod's scripts after an update) comes inside the timer of the pane that asked first,
+// and one over the link in that of the pane that opened it. Herdr counts what is begun in there for that
+// pane: a Chat's new turns were then read at once and drawn half a second later, or not at all.
 import { afterEach, expect, test } from "bun:test";
-import { setup } from "./render-harness.js";
-import { sleep } from "./local-harness.js";
+import { fakeMachine, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
+import { claude, CWD, ID, record } from "./locate-homes.js";
+import { sleep, waitFor } from "./local-harness.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { localLink } from "../mods/agent-threads/localsrv.js";
 
@@ -62,4 +64,26 @@ test("an answer that failed takes the link down, and one that never comes is wai
   await b.cx.tick();
   await sleep(5);
   expect([b.cx.waits.length, b.seen]).toEqual([0, []]);
+});
+
+test("a pane takes up the session its lookup found in a timer of its own", async () => {
+  const m = fakeMachine("m1");
+  claude(m.root, 1);
+  record(m.root, 99999442, 1);
+  H.state = {
+    terminals: [{ address: "m1/t4", status: "idle", name: "agent" }],
+    panes: [{ pane: "a0", tab: "A", terminal: "m1/t4", program: null }, { pane: "p0", tab: "A", terminal: null, mod: "agent-threads" }],
+    props: { terminal: "m1/t4", debug: true }, shared: {},
+  };
+  H.hcBy = { "m1/t4": JSON.stringify({ foreground: { cwd: CWD, name: "claude", argv: ["claude"], pid: 99999442 }, cwd: CWD }) };
+  const v = unsliced(new Threads());
+  const cx = makeCx();
+  const waits = [];
+  cx.sleepHook = () => new Promise((r) => waits.push(r));
+  v.init(H.state.props, cx);
+  try {
+    // The lookup's own commands are over long before this.
+    expect(await waitFor(() => v.current() != null, 3000)).toBe(false);
+    expect(await waitFor(() => { for (const r of waits.splice(0)) r(); return v.current()?.id === ID(1); })).toBe(true);
+  } finally { v.close(); for (const r of waits.splice(0)) r(); }
 });
