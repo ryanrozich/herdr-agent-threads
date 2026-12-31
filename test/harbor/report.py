@@ -45,6 +45,23 @@ def words(items):
     items = [x for x in items if x]
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
+def helper_links(t):
+    trees = list(tree(t))
+    ids = {h.trajectory_id for h in trees[1:]}
+    refs = [ref.trajectory_id for x in trees for s in x.steps if s.observation for r in s.observation.results for ref in (r.subagent_trajectory_ref or [])]
+    return trees[1:], refs, sum(1 for i in refs if i in ids)
+
+# The helper check: what is wrong with a file that should hold `want` helpers. The "helpers
+# deleted" control runs this same check, so it fails when the check stops noticing.
+def helper_problems(t, want):
+    helpers, refs, resolved = helper_links(t)
+    problems = []
+    if len(helpers) != want:
+        problems.append(f"{len(helpers)} nested helpers, expected {want}")
+    if resolved != len(refs) or len(refs) != want:
+        problems.append(f"{resolved} of {len(refs)} helper links resolve, expected {want} of {want}")
+    return problems
+
 def calls(t):
     return sum(len(s.tool_calls or []) for s in t.steps)
 
@@ -77,20 +94,15 @@ def report(folder, name, title, agent, loader, want):
         print(f"- Harbor's model: does not load ({type(e).__name__})\n")
         return
     trees = list(tree(t))
-    helpers = trees[1:]
+    helpers, refs, resolved = helper_links(t)
     total = sum(len(x.steps) for x in trees)
     total_calls = sum(calls(x) for x in trees)
     print(f"- Harbor's model, the main step list: {n(len(t.steps), 'step')}, {n(calls(t), 'tool call')}. `final_metrics.total_steps`: {t.final_metrics.total_steps if t.final_metrics else 'none'}.")
     print(f"- Harbor's model, every trajectory in the file: {n(total, 'step')}, {n(total_calls, 'tool call')}.")
     print(f"- Nested helpers: {len(helpers)}" + "".join(f"; `{h.trajectory_id}` {n(len(h.steps), 'step')}, {n(calls(h), 'tool call')}" for h in helpers) + ".")
-    ids = {h.trajectory_id for h in helpers}
-    refs = [ref.trajectory_id for x in trees for s in x.steps if s.observation for r in s.observation.results for ref in (r.subagent_trajectory_ref or [])]
-    resolved = sum(1 for i in refs if i in ids)
     print(f"- Helper links: {len(refs)}, of which {resolved} name a helper the file holds.")
-    if len(helpers) != want:
-        fail(f"{name}: {len(helpers)} nested helpers, expected {want}")
-    if resolved != len(refs) or len(refs) != want:
-        fail(f"{name}: {resolved} of {len(refs)} helper links resolve, expected {want} of {want}")
+    for why in helper_problems(t, want):
+        fail(f"{name}: {why}")
     out = sum(u.n_output_tokens for u in compute_model_usage(t).values())
     print(f"- Harbor's usage summary: {out} output tokens. `final_metrics.total_completion_tokens`: {t.final_metrics.total_completion_tokens}.")
     native, conv, episodes = what_tools_see(path, t, agent, loader)
@@ -106,7 +118,7 @@ def report(folder, name, title, agent, loader, want):
         print(f"- Each helper's last reply: session loader `{loader.__name__}.atif_to_native_trajectory` {loader_n} of {len(own)}; trace exporter `extract_conversations_from_trajectory` ({episodes} conversations) {conv_n} of {len(own)}.")
         readers = ["its checker", "its usage summary" if out == t.final_metrics.total_completion_tokens else None, "its session loader" if loader_n == len(own) else None, "its trace exporter" if conv_n == len(own) else None]
         skips = [None if out == t.final_metrics.total_completion_tokens else "its usage summary (in part)", None if loader_n == len(own) else "its session loader", None if conv_n == len(own) else "its trace exporter"]
-        print(f"\nDoes Harbor's count include both helpers' steps? Its main step list ({n(len(t.steps), 'step')}, {n(calls(t), 'tool call')}) and `final_metrics.total_steps` do not. Its model's full tree ({n(total, 'step')}, {n(total_calls, 'tool call')}) does. Harbor reads the helpers in {words(readers)}, and not in {words(skips)}.", end="")
+        print(f"\nDoes Harbor's count include both helpers' steps? Its main step list ({n(len(t.steps), 'step')}, {n(calls(t), 'tool call')}) and `final_metrics.total_steps` do not. Its model's full tree ({n(total, 'step')}, {n(total_calls, 'tool call')}) does. Harbor reads the helpers in {words(readers)}{f', and not in {words(skips)}' if any(skips) else ', and none of these tools miss them'}.", end="")
         if loader_n < len(own) or conv_n < len(own):
             print(f" A flat export option, with the helpers' steps inline, is {FLAT_TICKET}.", end="")
         if out != t.final_metrics.total_completion_tokens:
@@ -131,7 +143,7 @@ def controls(folder):
         code, _ = checker(gone)
         t = Trajectory.model_validate_json(gone.read_text())
         print(f"- The Claude export with its helpers deleted: Harbor's checker exit {code}; this report's helper check finds {len(list(tree(t))) - 1} helpers (expected 0 of 2, so this report, not the checker, notices lost helpers).")
-        if len(list(tree(t))) - 1 == 2:
+        if not helper_problems(t, 2):
             fail("control: the helper check did not notice deleted helpers")
     print()
 
