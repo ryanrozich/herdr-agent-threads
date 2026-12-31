@@ -121,6 +121,8 @@ test("how each version of 2.x says that a helper has ended", async () => {
   is("failed", "ses_b", { idle: 9, outcome: "failed" }, [["user", 2, {}], ["assistant", 3, stop]]);
   is("stopped", "ses_c", { idle: 9, outcome: "interrupted" }, [["user", 2, {}]]);
   is("open", "ses_d", { idle: 9, outcome: "succeeded" }, [["user", 2, {}], ["assistant", 3, stop], ["user", 10, {}]]);
+  is("open", "ses_m", { idle: 9, outcome: "succeeded" }, [["user", 2, {}], ["synthetic", 10, {}]]);
+  is("open", "ses_n", { idle: 9, outcome: "succeeded" }, [["user", 2, {}], ["assistant", 10, stop]]);
   // Copied from 1.x: neither the times nor an idle row.
   is("done", "ses_e", {}, [["user", 2, {}], ["assistant", 3, stop]]);
   is("open", "ses_f", {}, [["user", 2, {}], ["assistant", 3, { finish: "tool-calls" }]]);
