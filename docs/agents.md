@@ -4,7 +4,7 @@ Agent Threads reads the session each agent keeps on your computer. This page lis
 
 ## What each agent records
 
-Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5 and 2.2.5, Pi 1.5.0 (the terminal agent, not Pi Durable), the Cursor agent CLI 2026.11.05, and the Antigravity CLI (`agy`) 1.5.3. OpenCode 2.x moved its sessions to new tables, and the pane reads whichever the database has. None of these formats is a public promise, so a new version can change what the pane finds.
+Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5, 2.2.5 and 2.7.0, Pi 1.5.0 (the terminal agent, not Pi Durable), the Cursor agent CLI 2026.11.05, and the Antigravity CLI (`agy`) 1.5.3. OpenCode 2.x moved its sessions to new tables, and the pane reads whichever the database has. None of these formats is a public promise, so a new version can change what the pane finds.
 
 | | Claude Code | Codex | OpenCode | Pi | Cursor | Antigravity |
 |---|---|---|---|---|---|---|
