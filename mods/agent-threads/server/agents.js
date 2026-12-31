@@ -233,8 +233,11 @@ export function createAgents() {
     const path = dir && join(dir, `agent-${agent}.jsonl`);
     const st = path && await stat(path);
     if (!st) return null;
-    const meta = async (id) => (await whole(join(dir, `agent-${id}.meta.json`), META_MAX)) ?? {};
+    // One that is there and says nothing is still being written: what it will say is not known
+    // (that a fork's file begins with its caller's chat), so there is no answer yet.
+    const meta = async (id) => { const at = join(dir, `agent-${id}.meta.json`); return (await stat(at)) ? whole(at, META_MAX) : {}; };
     const m = await meta(agent);
+    if (!m) return null;
     const up = typeof m.parentAgentId === "string" && ID.test(m.parentAgentId) ? m.parentAgentId : null;
     // Its first record stays as it is while the file grows; one not whole yet is not kept.
     const first = await once(`${path}\n\n`, `${st.ino}`, async () => {
@@ -270,7 +273,9 @@ export function createAgents() {
 // by a person, and what an agent sends one is in a tag of its own. What Claude Code puts around a
 // message for the model goes: who sent it is its sender.
 const SENT = /^The coordinator sent a message while you were working:\n/;
-const DUE = /\s*Address this before completing your current task\.\s*$/;
+const DUE = "Address this before completing your current task.";
+// No pattern for that end: one that also takes the space before it is slow on a long run of spaces.
+const said = (t) => { const x = t.replace(SENT, "").trimEnd(); return x.endsWith(DUE) ? x.slice(0, -DUE.length).trimEnd() : t.replace(SENT, ""); };
 const FRAME = /^(\[Workflow harness — [a-z ]{1,40}\])[^\n]*\n/;
 const ASKED = "[Workflow harness — user request]";
 export function agentEvent({ team, from }) {
@@ -278,7 +283,7 @@ export function agentEvent({ team, from }) {
   let asked = null;
   return (e) => {
     if (e.k === "p" && !e.cmd && typeof e.t === "string") {
-      if (e.o === "peer" && !e.n && SENT.test(e.t)) e = { ...e, n: from, t: e.t.replace(SENT, "").replace(DUE, "") };
+      if (e.o === "peer" && !e.n && SENT.test(e.t)) e = { ...e, n: from, t: said(e.t) };
       else if ((e.o ?? "human") === "human" && !(team && !/^\s*<(teammate|agent)-message\b/.test(e.t))) e = { ...e, o: "peer", n: from, t: e.t.replace(FRAME, "$1\n") };
       if (e.o === "peer" && e.t.startsWith(ASKED)) { asked = e; return null; }
     }

@@ -458,7 +458,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const s = freshSession(req.file, req.harness, senders.get(key)?.rules ?? null);
       s.version = retired.has(key) ? retired.get(key) + 1 : 0;
       if (req.side) s.agentRead = req.agent;
-      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, ...sideOf(req.side ?? null), nextSide: null, of: req.of ?? null, ownAt: null, retry: null, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
+      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, ...sideOf(req.side ?? null), nextSide: null, of: req.of ?? null, ownAt: null, retry: null, why: null, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
       sessions.set(key, e);
     }
     // Its other file can be written after its transcript, and say then what it is.
@@ -509,7 +509,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // answer, or no caller to compare a copy with, nothing is read: from the top it would be the caller's chat.
   async function ownFrom(file, caller) {
     const r = await run([script("extract.sh"), file, "0", "0", "claude", "forkstart", caller], env, runMs);
-    if (r.code !== 0 || !/"k":"(fork|missing)"/.test(r.stdout) || r.stdout.includes('"caller":false')) throw new ReadFailed(r.code, r.stderr);
+    if (r.stdout.includes('"caller":false')) throw Object.assign(new ReadFailed(r.code, ""), { message: "The transcript this agent was forked from is not there" });
+    if (r.code !== 0 || !/"k":"(fork|missing)"/.test(r.stdout)) throw new ReadFailed(r.code, r.stderr);
     return forkOffset(r.stdout);
   }
   // How an entry reads one of a session's agents (server/agents.js find), or a session itself.
@@ -556,6 +557,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       } catch (err) {
         // Kept until a read gets somewhere again, for a request the tail would answer (newest).
         e.failed = true;
+        e.why = err;
         // Nothing written to a fork's file tells that its caller's can be read again.
         if (e.ownFrom && e.follows.size && !e.retry && !closed) e.retry = later(FORK_RETRY_MS, () => { e.retry = null; if (e.follows.size) pull(e); });
         if (e.done !== e.base) { fresh.failed++; e.spent += now() - t; }
@@ -1219,6 +1221,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       if (e.follows.size && !closed) pull(e).catch(() => {});
     };
     const stops = [watchSession({ file: e.file, harness: e.harness, db: e.db }, changed)];
+    if (e.side) stops.push(watchSession({ file: e.file.replace(/\.jsonl$/, ".meta.json"), harness: e.harness }, changed));
     if (e.harness !== "opencode" && !e.side) {
       stops.push(watchFolder(dirname(e.file), (paths) => {
         for (const p of paths) if (p !== e.file && !e.fresh.includes(p)) e.fresh.push(p);
@@ -1550,8 +1553,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // something to send. The connection calls take() when it has credit: the next event, made of
   // everything since the last one taken (so what happened while it had none is one event), or
   // null. Events: new (transcripts new in the folder), replaced (the subscriber's cursor is
-  // stale), ended (the file is gone), and appended or updated, whose ok is what turns { since }
-  // answers, as JSON text. close() ends it. With the request's search the events are that
+  // stale), ended (the file is gone), failed (a fork's caller cannot be read), and appended or
+  // updated, whose ok is what turns { since } answers, as JSON text. close() ends it. With the request's search the events are that
   // search's (searchpush.js): matches, replaced and ended. about: what the reply says beside sub.
   function subscribe(req, notify) {
     const e = entryOf(req);
@@ -1569,8 +1572,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       e.used = now();
       if (matches) return matches();
       const s = e.s;
-      // A fork whose start is not known has no turns to tell of yet, and is not empty.
-      if (e.ownFrom && e.failed && !s.loaded) return null;
+      // A fork whose start is not known has no turns to tell of yet, and is not empty: why is said
+      // once, and its turns come when they can be read.
+      if (e.ownFrom && e.failed && !s.loaded) {
+        if (sub.failed) return null;
+        sub.failed = true;
+        return { kind: "failed", since: sub.since, ok: JSON.stringify({ code: "read_failed", message: String(e.why?.message ?? "") }) };
+      }
+      sub.failed = false;
       if (sub.fresh.length) {
         const fresh = sub.fresh.splice(0);
         return { kind: "new", since: sub.since, ok: JSON.stringify({ fresh, cursor: cursorOf(s, GEN) }) };
