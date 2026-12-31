@@ -153,7 +153,9 @@ scene_run() {
   # The marks of the copies, and what went wrong in their code: work that Herdr stopped for taking too long, and
   # errors that its status does not name (one in a list's row). A draw it stops is in no log: marks.js says that.
   grep -o 'WALK {.*' "$OUT/app.log"
-  grep -iE 'interrupted|could not be re-rendered|ERROR herdr_shell::engine' "$OUT/app.log" | head -40 | while IFS= read -r line; do
-    printf 'WALK {"stopped":%s,"after":%s}\n' "$(printf '%s' "$line" | cut -c 1-400 | jq -Rs .)" "$(grep -F -B 40 -- "$line" "$OUT/app.log" | grep -o 'WALK {.*' | tail -1 | cut -c 6- | jq -cRs 'fromjson? // null')"
-  done
+  jq -cnR 'foreach inputs as $l ({};
+      if ($l | contains("WALK {")) then { after: (($l | sub("^.*?WALK "; "") | fromjson?) // .after) }
+      elif ($l | test("interrupted|could not be re-rendered|ERROR herdr_shell::engine"; "i")) then { after, out: { stopped: $l[0:400], after } }
+      else { after } end;
+      .out // empty)' "$OUT/app.log" | sed 's/^/WALK /'
 }

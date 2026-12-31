@@ -12,17 +12,18 @@ const VIEW = 'this.pinnedPane ? "pinned" : this.trajPane ? "inspector" : "chat"'
 // turns: said after a pane's draw when it changes: the number of the newest turn in its rows (n, null while it
 // has no session), the calls of that turn, whether it has ended, and whether the draw had "Reading session…" or
 // older rows in place of its own (cover), which can be long after the turns are there.
-// cut: said by the draw after one that did not come to its end, with the time since that one began (ms). Herdr shows
-// a red bar until then and logs nothing.
+// cut: said by the draw after one that Herdr stopped, with the time since that one began (ms). Of several in a row, since
+// the first: the red bar stays until a draw comes to its end. Herdr logs nothing. A pane that is never drawn again
+// says nothing either.
 const EDITS = (name) => [
   [TOP, `\nconst WALK_ID = Math.random().toString(36).slice(2, 6);\nconst walk = (o) => console.log("WALK " + JSON.stringify({ at: Date.now(), mod: "${name}", id: WALK_ID, ...o }));\nwalk({ mark: "loaded" });${TOP}`],
   [INIT, `${INIT}    walk({ mark: "init", view: p.view === "trajectory" ? "inspector" : p.view ?? "chat" });\n`],
   [RENDER, `\n  render(cx) {
-    if (this.walkIn) walk({ mark: "cut", view: ${VIEW}, ms: Date.now() - this.walkIn });
+    if (this.walkIn) walk({ mark: "cut", view: ${VIEW}, ms: Date.now() - (this.walkBar ||= this.walkIn) });
     this.walkIn = Date.now();
     const out = this.walkDraw(cx);
     this.walkSay();
-    this.walkIn = 0;
+    this.walkIn = this.walkBar = 0;
     return out;
   }
   walkSay() {

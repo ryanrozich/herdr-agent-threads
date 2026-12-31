@@ -93,7 +93,8 @@ const judged = (judge) => (marks, to = null, o) => {
   const bad = broken(marks, to);
   if (bad?.ok === false) return bad;
   const v = judge(marks, to ?? undefined, o);
-  if (bad && v.ok !== false) return bad;
+  if (v.ok === false) return v;
+  if (bad) return bad;
   // A short one is no fault, and is said: more of them than in the last release would be worth a look.
   const cut = bars(marks, to);
   return cut.length ? { ...v, say: `${v.say}; Herdr stopped ${cut.length === 1 ? "a draw" : `${cut.length} draws`}, a red bar for ${sec(cut[0].ms)} at the most` } : v;

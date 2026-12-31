@@ -142,6 +142,8 @@ test("a draw that Herdr stopped is a fault of its own copy when its red bar stay
   // The longest one counts, wherever it stands.
   expect(far([...farRun(900), chat(50000, "cut", { ms: 80 }), chat(51000, "cut", { ms: 300 })]).say).toContain("2 draws, a red bar for 0.3 s");
   expect(far([...farRun(900), chat(50000, "cut", { ms: 80 }), chat(51000, "cut", { ms: 3000 })]).ok).toBe(false);
+  // Another fault is said as it is, so that it is still the same one in both versions.
+  expect(far([...farRun(null), chat(50000, "cut", { ms: 80 })]).say).toBe("the Chat has its turns again after never");
 });
 
 test("an error in the log is the copy's that ran at its time", () => {
@@ -182,6 +184,17 @@ test("the marks go into main.js as it is now, and a place that is gone is named"
   const main = readFileSync(join(modDir, "main.js"), "utf8");
   expect(marked(main, "new1").match(/walk\(\{ mark: /g)).toHaveLength(4);
   expect(() => marked(main.replace("\nreleaseOlder(", "\nnoOlder("), "new1")).toThrow("releaseOlder(");
+});
+
+test("a red bar counts from the first draw that was stopped to the next one that ends", () => {
+  const text = "\nreleaseOlder(0);\nclass Pane {\n  init(_p) {\n    const p = props() ?? _p ?? {};\n  }\n  render(cx) { return this.draw(cx); }\n}\nreturn new Pane();";
+  const said = [];
+  let now = 0;
+  const pane = new Function("releaseOlder", "props", "Date", "console", marked(text, "new1"))(() => {}, () => null, { now: () => now }, { log: (l) => said.push(l) });
+  pane.forgotten = true; // says no turns
+  const at = (t, whole) => { now = t; pane.draw = () => { if (!whole) throw new Error("interrupted"); return t; }; try { return pane.render(null); } catch { return null; } };
+  expect([at(100, true), at(200), at(300), at(5000), at(6200, true), at(6300, true), at(7000), at(7100, true)]).toEqual([100, null, null, null, 6200, 6300, null, 7100]);
+  expect(marksOf(said.join("\n")).filter((m) => m.mark === "cut").map((m) => m.ms)).toEqual([100, 4800, 6000, 100]);
 });
 
 test("the made-up sessions have the turns they say, and the one with the link shows it", () => {
