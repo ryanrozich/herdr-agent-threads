@@ -250,7 +250,7 @@ test("a subagent sent on from a later turn keeps its record when the turn that l
     apply(s, { k: "u", n: "Agent", id: `toolu_${i}_again`, ts: ts(i), in: "go on with the cart test" });
     apply(s, { k: "r", id: `toolu_${i}_again`, a: "agent-shared", st: "async_launched" });
   });
-  expect(s.agents.get("toolu_39_again")).toBe(s.agents.get("toolu_1_again"));
+  expect(s.agents.get("toolu_39_again")).not.toBe(s.agents.get("toolu_1_again"));
   expect(cut(s)).toBeGreaterThan(20);
   expect(s.agents.has("toolu_1_again")).toBe(false);
   // Its notification still reaches the record the kept turn's row reads.
@@ -279,6 +279,22 @@ test("a subagent still running when its turn goes is known when it ends, and its
   for (let i = 41; i < 80; i++) for (const e of turnEvents(i)) apply(s, e);
   expect(cut(s)).toBeGreaterThan(20);
   expect(s.agentIds.has("agent-slow")).toBe(false);
+});
+
+test("subagents that end after their turns went end by the name of their call, and the next trim lets them go", () => {
+  const s = launched(40, (s, i) => {
+    if (i >= 10) return;
+    apply(s, { k: "u", n: "Agent", id: `toolu_slow_${i}`, ts: ts(i), in: "watch the cart test" });
+    apply(s, { k: "r", id: `toolu_slow_${i}`, a: `agent-slow-${i}`, st: "async_launched" });
+  });
+  const slow = () => [...s.agentIds].filter(([k]) => k.startsWith("agent-slow-")).map(([, a]) => a.st);
+  expect(cut(s)).toBeGreaterThan(20);
+  expect([s.agents.has("toolu_slow_3"), slow()]).toEqual([false, Array(10).fill("running")]);
+  for (let i = 0; i < 10; i++) apply(s, { k: "n", a: `agent-slow-${i}`, st: "completed", ms: 5000, tok: 10, c: `toolu_slow_${i}` });
+  expect(slow()).toEqual(Array(10).fill("completed"));
+  for (let i = 41; i < 80; i++) for (const e of turnEvents(i)) apply(s, e);
+  expect(cut(s)).toBeGreaterThan(20);
+  expect(slow()).toEqual([]);
 });
 
 test("a subagent that ended after its turn went is let go by a trim of turns that launched nothing", () => {

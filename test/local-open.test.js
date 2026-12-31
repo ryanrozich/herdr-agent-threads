@@ -3,7 +3,7 @@
 // process start or several, one after another, so a server that runs takes one call. A server
 // ended with no time to clean up leaves its port file behind: `core/rpc.sh --ws` connects to its
 // socket first, so the next window starts one server and its link comes up. A Node that is
-// missing or too old costs no call more, scripts in place or not, and is kept for the hour. The
+// missing or too old costs no call more than the look for the scripts, in place or not, and is kept for the hour. The
 // server is the real daemon in a home of the test's own (localMachine).
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
