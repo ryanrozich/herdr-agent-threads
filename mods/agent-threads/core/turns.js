@@ -77,6 +77,10 @@ export function newSession(id, file, on = null) {
     // its copy at the last settle (OpenCode, so about 14 KB there). Kept, and still filled,
     // after the read ends, though only the loading state draws it.
     burn: null, burnSettled: null,
+    // The last settled turn as it stood there, while one that goes on has its place (goOn).
+    whole: null,
+    // Each turn that still ran at the last settle, with what a later prompt's answer or stop changes on it.
+    ran: null,
   };
 }
 
@@ -803,8 +807,9 @@ function applyOne(s, e) {
       cur.usageLast = e.id;
       if (e.m) cur.model = e.m;
       // The loading chart (core/burn.js): only what this count adds, since an id can come again
-      // (Claude Code streams a message; Codex repeats a count).
-      if (e.ts) sessionTokens(s, ms(e.ts), shortModel(cur.model), freshTokens(e.u) - (was ? freshTokens(was) : 0));
+      // (Claude Code streams a message; Codex repeats a count). ct: a time for the chart alone, not
+      // the turn's (OpenCode's /compact).
+      if (e.ts ?? e.ct) sessionTokens(s, ms(e.ts ?? e.ct), shortModel(cur.model), freshTokens(e.u) - (was ? freshTokens(was) : 0));
       if (e.e) cur.effort = e.e;
       if (typeof e.a === "string" && e.a) cur.by = e.a;
       if (e.ts) cur.endTs = Date.parse(e.ts);
@@ -940,8 +945,28 @@ function applyOne(s, e) {
     case "ctx":
       s.ctx = { m: e.m ?? null, e: e.e ?? null };
       return;
+    // OpenCode: the prompt that comes here has nothing typed, so it makes no row (a summary of a
+    // session grown too long, or OpenCode's own line to go on by). st: whether the turn above goes
+    // on by it, also one that had ended ("go"), or runs no more, which nothing else may say ("end").
+    // ts: when, where the turn ends with it: its "d" adds the time since then to the time so far.
+    case "on": {
+      const t = goOn(s);
+      if (t && e.st === "go") {
+        if (!t.done) t.durationMs = e.ts && t.ts ? Math.max(0, Date.parse(e.ts) - t.ts) : 0;
+        t.done = false;
+        t.interrupted = false;
+        if (!s.open.includes(t)) s.open.push(t);
+        s.seg = "own";
+      } else if (t && e.st === "end") {
+        foldNote(t);
+        endSelf(s);
+      }
+      return;
+    }
     case "settle":
       s.settled = s.turns.length;
+      s.whole = null;
+      s.ran = s.open.map((t) => [t, { done: false, interrupted: t.interrupted, endTs: t.endTs, durationMs: t.durationMs, answeredBy: null }]);
       // The chart as it stood here, for the next read, which takes the tail again (rewindTail).
       if (s.burn) s.burnSettled = burnCopy(s.burn, s.burnSettled);
       if (e.id) s.anchor = e.id;
@@ -974,12 +999,41 @@ export function skipNote(k) {
   return k.lines === 1 ? `A line of ${size} was left out here, too long to read` : `${k.lines} lines, ${size} in all, were left out here, too long to read`;
 }
 
+// The newest turn, to put more on. The last settled one gives its place to a copy and is kept as it
+// is, for the next read, which brings what came after the settle again (rewindTail). Only a prompt
+// that makes no row puts more on a settled turn, so a read with none copies nothing.
+function goOn(s) {
+  const i = s.turns.length - 1;
+  const was = s.turns[i];
+  if (!was || s.whole || i + 1 !== s.settled) return was;
+  // Its lists are its own; of its steps only the last one can still change (addStep).
+  const flat = (x) => Object.fromEntries(Object.entries(x).map(([k, v]) => [k, Array.isArray(v) ? Object.assign([], v) : v && typeof v === "object" ? { ...v } : v]));
+  const t = flat(was);
+  if (t.steps.at(-1)?.k === "group") t.steps.push(flat(t.steps.pop()));
+  s.whole = was;
+  s.turns[i] = t;
+  s.open = s.open.map((x) => (x === was ? t : x));
+  return t;
+}
+
 export function rewindTail(s) {
   s.turns.length = Math.min(s.turns.length, s.settled ?? 0);
+  const i = s.turns.length - 1;
+  // What went on since the settle comes off the turn again. Its number and its sender are not from
+  // a read (budget.js cutHead, remarkSenders), so they stay.
+  if (s.whole && i >= 0) {
+    const { n, sender, agent } = s.turns[i];
+    s.turns[i] = Object.assign(s.whole, { n, sender, agent, v: s.version + 1 });
+  }
+  s.whole = null;
+  // A later prompt's end closes them too, and that prompt can go on after all (a refused call).
+  for (const [t, was] of s.ran ?? []) if (t.done) Object.assign(t, was, { v: s.version + 1 });
   // Written over the series in use, so a read with many tails makes no new array each time.
   s.burn = s.burnSettled ? burnCopy(s.burnSettled, s.burn) : null;
+  // OpenCode can shorten a session in the middle of a turn, and settle it there: that turn runs on.
   s.open = [];
-  s.seg = null;
+  for (let k = i; k >= 0 && !s.turns[k].done; k--) s.open.unshift(s.turns[k]);
+  s.seg = s.open.length ? "own" : null;
   s.pendingCmd = null;
   s.pendingSelf = null;
   s.followActive = false;
