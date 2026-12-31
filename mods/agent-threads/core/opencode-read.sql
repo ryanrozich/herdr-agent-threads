@@ -3,7 +3,7 @@
 -- to read, :think 1 to keep the model's reasoning. Prints the "chunk" line, the title, then each
 -- prompt's events in order. Selects named fields only: tool input and output and image data never
 -- leave the database, and reasoning only with :think. A subagent's session has a parent, whose agent
--- writes its prompts (who).
+-- writes its first prompt (who). A later one can be a person's, who opened that session.
 with who as (
   select case when s.parent_id is null then '{}'
     else json_object('o','peer','n', case when u.parent_id is null then 'main' end) end w
@@ -47,7 +47,8 @@ ev as (
       't', substr(coalesce((select group_concat(json_extract(x.data,'$.text'), char(10)) from parts x
         where x.message_id = m.id and x.ty = 'text'
         and coalesce(json_extract(x.data,'$.synthetic'),0) = 0
-        and coalesce(json_extract(x.data,'$.ignored'),0) = 0), ''), 1, 200000)), coalesce((select w from who), '{}'))
+        and coalesce(json_extract(x.data,'$.ignored'),0) = 0), ''), 1, 200000)),
+      coalesce(case when m.un = 0 then (select w from who) end, '{}'))
     || '' line,
     (select json_group_array(json_extract(x.data,'$.mime')) from parts x
       where x.message_id = m.id and x.ty = 'file' and json_extract(x.data,'$.mime') like 'image/%') imgs,
