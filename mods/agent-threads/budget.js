@@ -9,7 +9,7 @@
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds, givenId, giveId, idFits, turnId } from "./core/ids.js";
 import { allHeld, apartOf, setApart, turnBy } from "./core/held.js";
-import { lessSums, turnSums } from "./core/turns.js";
+import { agentBy, hiddenBy, lessSums, turnSums } from "./core/turns.js";
 import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
@@ -233,9 +233,11 @@ export function lookDue(s, by) {
   return k.out !== by && clock() >= k.next;
 }
 // When the session started, in ms: its first timed turn's time, also once a trim let it go. A time
-// that could not be read is NaN (turns.js), which is no time.
-const firstTime = (turns) => turns.find((t) => Number.isFinite(t.ts))?.ts ?? null;
-export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns);
+// that could not be read is NaN (turns.js), which is no time. A time only first seen (tsSeen,
+// turns.js clockStart) is when the session started only on the session's own first turn. atStart:
+// turns[0] is that turn, none before it having been let go.
+const firstTime = (turns, atStart) => turns.find((t, i) => Number.isFinite(t.ts) && (!t.tsSeen || (atStart && !i)))?.ts ?? null;
+export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns, !droppedOf(s));
 
 // Turns that only got a new number (growHead gives every turn held one): the version that gave it,
 // and the one the turn's content has had since before.
@@ -293,9 +295,10 @@ export function cutHead(s, k, keep = null) {
   }
   const stay = keep ? s.turns.slice(0, k).filter((t) => keep.has(t)) : [];
   for (const t of stay) giveId(t, turnId(s.turns, t, m.ids));
+  cutHidden(s, m, k);
   const went = s.turns.splice(0, k);
   // The first timed turn to go is where the session started, whatever goes later.
-  m.start ??= firstTime(went);
+  m.start ??= firstTime(went, !m.dropped);
   const dropped = new Set(went);
   for (const t of stay) dropped.delete(t);
   // What the turns that went add to the counts so far (countsBefore), while every one is known.
@@ -413,7 +416,7 @@ function moveOne(t, k, v) {
 // the first trim after it ends. agentIds is made anew, since core/trajectory.js keeps a lookup
 // by the map itself.
 export const AGENTS_WAITING = 200;
-function dropAgents(s) {
+export function dropAgents(s) {
   if (!s.agents?.size && !s.agentIds?.size) return;
   if (s.agents?.size) {
     const named = new Set();
@@ -428,13 +431,17 @@ function dropAgents(s) {
   // Also when no call's record went: one kept while it ran has ended since.
   const held = new Set(s.agents?.values() ?? []);
   const all = [...s.agentIds];
+  // The newest call's record can go while an older call of the same subagent is held: that one
+  // takes its place, so the subagent stays known.
+  const older = new Map([...held].map((a) => [a.of, a]));
+  for (const e of all) if (!held.has(e[1]) && e[1].st !== "running" && older.has(e[0])) e[1] = older.get(e[0]);
   let waiting = 0;
   const keep = new Set();
   for (let i = all.length - 1; i >= 0; i--) {
     const a = all[i][1];
     if (!a.id || held.has(a) || (a.st === "running" && ++waiting <= AGENTS_WAITING)) keep.add(all[i]);
   }
-  if (keep.size < all.length) s.agentIds = new Map(all.filter((e) => keep.has(e)));
+  if (keep.size < all.length || all.some(([k, a]) => s.agentIds.get(k) !== a)) s.agentIds = new Map(all.filter((e) => keep.has(e)));
 }
 // A pane's key for a row, part or turn after trim(s) let go of k turns of session si: the
 // turn's "si:n" in it (a turn's key, or the first two numbers after a part's prefix, as
@@ -506,9 +513,61 @@ export function openTail(s, k, start = null, sums = null) {
   m.gone = [0, 0];
   m.ids = null;
   m.counts = m.dropped && sums ? { turns: m.dropped, prompts: null, sums } : null;
+  m.hid = null;
   setApart(s.turns, null);
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
+}
+// ---- the hidden agent messages among the turns not held ----
+// How many of the turns not held (droppedOf) are agent messages with no reply of their own, which
+// a pane that hides agent messages does not count as shown: m.hid, { n, sig, v, stale }. The
+// session's server says it with each page from the end (endwin.js), and the turns that go from here
+// are counted as they go. sig: the sender rules it is by. One by other rules than the session's
+// turns are marked by (s.senders) is no number, so new rules forget it, and two panes on one
+// session with rules of their own do not ask in turn. v: the server's version of the session it is
+// of. stale: a turn among them changed since, so it is asked for again and stands until then.
+const RULE_SIGS = new WeakMap();
+export function rulesSig(rules) {
+  if (!rules?.length) return "[]";
+  let sig = RULE_SIGS.get(rules);
+  if (!sig) RULE_SIGS.set(rules, (sig = JSON.stringify(rules.map((r) => [r.re.source, Boolean(r.named)]))));
+  return sig;
+}
+const hidOf = (s) => { const h = META.get(s)?.hid; return h && h.sig === rulesSig(s.senders) ? h : null; };
+// 0 for a session held whole, null when it is not known.
+export const hiddenBefore = (s) => (droppedOf(s) ? hidOf(s)?.n ?? null : 0);
+export const hiddenDue = (s) => droppedOf(s) > 0 && (hidOf(s)?.stale ?? true);
+export function setHidden(s, n, sig, v) {
+  const m = meta(s);
+  m.hid = { n, sig, v, stale: v < (m.passed ?? 0) };
+}
+// A turn not held changed, at the server's version v.
+export function hiddenMoved(s, v) {
+  const m = meta(s);
+  m.passed = Math.max(m.passed ?? 0, v);
+  if (m.hid && !(v <= m.hid.v)) m.hid.stale = true;
+}
+// The copy t of session s took its place (endwin.js renewIn), read from another server: its number
+// is s's now, when both leave out as many turns.
+export function takeHidden(s, t) {
+  Object.assign(meta(s), { hid: droppedOf(t) === droppedOf(s) ? META.get(t)?.hid ?? null : null, passed: META.get(t)?.passed ?? 0 });
+}
+// The k oldest turns are about to go (cutHead). They are counted as they are here, by the session's
+// rules and not by their marks, which a pass of new rules (main.js remark) may not have reached
+// yet: any later change of a turn not held asks again. So does an agent message among them whose
+// reply can be a person's not held before it, and so not its own (core/turns.js agentReplied):
+// one with none held before it but turns it answers and work that started by itself.
+function cutHidden(s, m, k) {
+  const was = m.dropped ? hidOf(s) : { n: 0, stale: false };
+  if (!was) { m.hid = null; return; }
+  const rules = s.senders ?? [];
+  const hidden = (t) => hiddenBy(rules, t, s.turns);
+  let n = was.n;
+  for (let i = 0; i < k; i++) if (s.turns[i] && hidden(s.turns[i])) n++;
+  const first = s.turns.find((t) => !t.self);
+  const open = (t) => t?.n <= k && agentBy(rules, t) && !hidden(t);
+  const stale = was.stale || (m.dropped > 0 && (open(first) || open(turnBy(s.turns, first?.answeredIn ?? first?.answeredBy))));
+  m.hid = { n, sig: rulesSig(s.senders), v: -1, stale };
 }
 // The other way from cutHead(): older, the turns just before the ones held (oldest first), are
 // put before them and numbered from 1, and the held ones are numbered on from them. The counts
@@ -558,6 +617,7 @@ export function growHead(s, older) {
   m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
   m.ids = null;
   if (m.counts) m.counts = m.dropped ? lessTurns(m.counts, older) : null;
+  m.hid = null;
   if (!m.dropped) delete m.start;
   return k;
 }
@@ -743,17 +803,26 @@ export function releaseOlder() {
   w.queue = w.queue.filter((q) => q.e.gen === GEN);
   return n;
 }
-// A copy in the same Herdr pane whose timer has not beaten for GHOST_MS: one a reload of the
-// same code replaced (no new module, so releaseOlder does not see it). Herdr cancels a replaced
-// copy's timers, while a live copy's 1 s timer beats; two live copies never share a pane. A
-// replaced copy joined before its replacement, so only an older one is swept: a newer copy
-// whose timer is held up is never emptied by an older one.
+// Whether the copy of entry e has stopped: Herdr cancels a replaced copy's timers, so the task of its
+// 1 s timer (clock) is done. That of a copy that runs is not, even after a call that threw or that Herdr
+// stopped (seen on Herdr 0.1.21), however late its beat is. With no task to ask, a copy has stopped once
+// it has not beaten for GHOST_MS.
 export const GHOST_MS = 10000;
+export const stopped = (e, now = Date.now()) => taskOver(e) ?? now - (e.beat ?? 0) > GHOST_MS;
+// What the task says: true or false, or null with no task to ask.
+function taskOver(e) {
+  try { const over = e.clock?.is_done?.(); return typeof over === "boolean" ? over : null; } catch { return null; }
+}
+// The copies a reload of the same code replaced let go (no new module, so releaseOlder does not see
+// them). Many updates end so: some 0.2 s after the new module's first copies come others of the same
+// module. All that stopped go at once, from whichever pane's timer comes first: the read of one can
+// wait for the link of another (localLink). One with no task to ask goes only from a newer copy in its
+// Herdr pane, so a newer copy whose timer is held up is never emptied by an older one.
 export function sweepGhosts(e, now = Date.now()) {
-  if (!e.pane) return 0;
   let n = 0;
   for (const o of [...windowState().panes]) {
-    if (o === e || o.pane !== e.pane || (o.born ?? 0) >= (e.born ?? 0) || now - o.beat <= GHOST_MS) continue;
+    if (o === e || !stopped(o, now)) continue;
+    if (taskOver(o) == null && !(e.pane && o.pane === e.pane && (o.born ?? 0) < (e.born ?? 0))) continue;
     leaveWindow(o);
     n++;
     try { deref(o)?.forget?.(); } catch (err) { failed(err); }
@@ -888,10 +957,12 @@ export function claimRead(e, s, gen, now = Date.now()) {
   const r = SHARE.get(s);
   if (!r || !e) return true;
   const cur = r.reader;
-  // An older copy in the same Herdr pane whose timer stopped beating is one a reload replaced
-  // (sweepGhosts): Herdr stopped its tasks, so its read is over, swept or not. One still beating
-  // is a live pane (two Chats on one terminal can share a pane id) and keeps its read.
-  const replaced = cur?.e.pane && cur.e.pane === e.pane && (cur.e.born ?? 0) < (e.born ?? 0) && now - (cur.e.beat ?? 0) > GHOST_MS;
+  // An older copy in the same Herdr pane that has not beaten for GHOST_MS is one a reload replaced:
+  // Herdr stopped its tasks, so its read is over, swept or not. One with a task to ask loses its
+  // read to the sweep alone, which closes its link too: taken before that, the read would wait on
+  // the link of a copy that stopped, lose it to the sweep and go on without the server. One that
+  // runs is a live pane (two Chats on one terminal can share a pane id) and keeps its read.
+  const replaced = cur?.e.pane && cur.e.pane === e.pane && (cur.e.born ?? 0) < (e.born ?? 0) && taskOver(cur.e) == null && stopped(cur.e, now);
   if (cur && cur.e !== e && !replaced && readerAlive(r)) return false;
   r.reader = { e, gen };
   return true;

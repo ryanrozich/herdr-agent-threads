@@ -10,11 +10,13 @@ import { PANE_FRAME } from "./shared.js";
 import { droppedOf, mapKey } from "./budget.js";
 import { DOCK_HEAD, dockFresh, dockMode, dockSize, dockSplit, dockStep } from "./ledger.js";
 import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
+import { takeSession } from "./takeover.js";
 
 // shared("threads.dockMove"): terminal -> the move under way, { id, to, mode, phase, at, from,
-// chat, pin, term, before, view }, written by the key that asked for it and carried out by the
+// chat, pin, term, before, view, asked }, written by the key that asked for it and carried out by the
 // pane it opened, whose props carry the id (dockTick). before: the panes open when it began,
-// so the new pane knows itself; view: what the old pane showed (dockView).
+// so the new pane knows itself; view: what the old pane showed (dockView);
+// asked: whether that pane has asked for the Chat (ledger.js dockStep).
 const DOCK_KEY = "threads.dockMove";
 // shared("threads.chatKeep"): terminal -> the Chat's place as it closed for a move (keepState),
 // which the Chat opened in its stead takes when it is at most KEEP_FRESH_MS old.
@@ -51,7 +53,7 @@ export class DockMethods {
   // The props of a pane a move splits off for this terminal: this pane's, less what says which
   // pane and which view it is.
   dockProps(more = {}) {
-    const { open: _o, alone: _a, view: _v, dock: _d, move: _m, pane: _p, ...rest } = props() ?? {};
+    const { open: _o, alone: _a, view: _v, dock: _d, move: _m, pane: _p, stead: _s, ...rest } = props() ?? {};
     return { ...rest, terminal: this.terminal, ...more };
   }
   // The pane a move opened, before any map names it: the one Threads pane the move did not see
@@ -189,6 +191,8 @@ export class DockMethods {
       return;
     }
     this.findSelf(cx);
+    // The Chat's session, before the Chat closes: the turns stay in the window (takeover.js).
+    this.takeSession(cx);
     const all = panes();
     const self = this.myPane ?? null;
     if (self && !this.moveSt && plan.view) this.takeView(plan.view);
@@ -199,7 +203,10 @@ export class DockMethods {
     this.moveSt = out.st;
     for (const [what, a, b] of out.cmds) {
       if (what === "close") run("pane.close", { pane: a });
-      else if (what === "chat") run("pane.split", { pane: a, direction: "right", mod: MOD, props: this.dockProps() });
+      else if (what === "chat") {
+        this.dockPut({ ...plan, asked: true });
+        run("pane.split", { pane: a, direction: "right", mod: MOD, props: this.dockProps({ stead: true }) });
+      }
       else if (what === "resize") run("layout.resize", { id: a, ...b });
       else if (what === "pinned") this.askChat({ what: "pinned" });
       else if (what === "size") this.dockHeight(cx);
@@ -213,6 +220,8 @@ export class DockMethods {
     }
     if (out.cmds.length || out.done) cx.notify();
   }
+  // The session this pane starts with (takeover.js), for a move and for the first lookup of any pane.
+  takeSession(cx) { takeSession(this, cx); }
   dockEnd(now) {
     this.moveDone = true;
     this.dockSetAt = now;
@@ -346,6 +355,9 @@ export class DockMethods {
     const k = shared(KEEP_KEY)?.[this.terminal];
     if (!k || Date.now() - (k.at ?? 0) > KEEP_FRESH_MS) return;
     this.keepBack = k;
+    // The Chat a move opened stands in for the one that closed, and keeps its session as that one
+    // did (takeover.js). One a person opens soon after has the place, not the session.
+    if (this.stead) this.taken = false;
     this.pinAutoDone = true;
     if (k.pinOpen) this.openPin = Date.now();
     else this.pinColClosed = true;

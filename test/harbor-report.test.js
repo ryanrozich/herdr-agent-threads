@@ -21,13 +21,15 @@ const nested = () => {
   });
 };
 
+const inline = () => trajectory([step(1, "main reply"), ...["helper-a", "helper-b"].map((agent_id, i) => step(i + 2, `${agent_id} done`, { extra: { is_sidechain: true, agent_id } }))]);
+
 const script = join(import.meta.dir, "harbor", "report.py");
 
-// Runs report.py, or the text given in its place, on three made-up exports.
+// Runs report.py, or the text given in its place, on four made-up exports.
 function report(modes = [], text) {
   const dir = mkdtempSync(join(tmpdir(), "threads-harbor-report-"));
   try {
-    for (const [name, t] of [["nest-claude.json", nested()], ["nest-codex.json", nested()], ["codex.json", trajectory([step(1, "main reply")])]]) {
+    for (const [name, t] of [["nest-claude.json", nested()], ["nest-claude-inline.json", inline()], ["nest-codex.json", nested()], ["codex.json", trajectory([step(1, "main reply")])]]) {
       writeFileSync(join(dir, name), JSON.stringify(t));
     }
     const file = text ? join(dir, "report.py") : script;
@@ -70,7 +72,7 @@ pythonTest("harbor report: a Harbor whose every tool reads the helpers gets a se
   const r = report(["follows"]);
   expect(r.err).toBe("");
   expect(r.out).toContain("its session loader and its trace exporter, and none of these tools miss them.");
-  expect(r.out).not.toContain("TRD-59");
+  expect(r.out).not.toContain("--inline-helpers");
   expect(r.out).toEndWith("Result: pass\n");
   expect(r.code).toBe(0);
 });

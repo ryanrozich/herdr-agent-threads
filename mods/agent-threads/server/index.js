@@ -10,10 +10,11 @@
 // nothing. A Claude Code transcript is read in this process (extract.js), the rest, and what
 // that leaves, by the scripts run as child processes.
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { readFile, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, hiddenBy, matchPlace, searchHead, newSession, remarkSenders, turnSums } from "../core/turns.js";
+import { apply, hiddenBy, matchPlace, parseChunk, searchHead, newSession, remarkSenders, turnSums } from "../core/turns.js";
 import { CHUNK, READ_CHUNK, readSession } from "../core/read.js";
 import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
@@ -23,12 +24,13 @@ import { CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DE
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { createSearchPush } from "./searchpush.js";
 import { watchSession, watchFolder } from "./watch.js";
-import { extractChunk } from "./extract.js";
+import { HERE_MAX, extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
 import { pinsKey, pinsOf, pinsRead } from "./pins.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
+import { claudePaths, findSession, foundWire, labelOf } from "../core/locate.js";
 
 export { CHUNK, READ_CHUNK };
 // An extractor's output is under 6 MiB; this only keeps a runaway from taking the machine.
@@ -99,6 +101,10 @@ const PUSH_ROOM = 1024;
 // a rule may take many steps on a prompt (core/senders.js senderCost), so marking goes on after
 // a pause, and one senders.check stops there and says where to go on from.
 const SENDERS_MS = 25;
+// How long a page from the end waits, at most, for the count of the hidden turns it leaves out
+// (hiddenOf), and how many lists of rules a session keeps such a count for.
+const COUNT_MS = 500;
+const COUNT_LISTS = 4;
 const PUSH_PREFIX = '{"id":null,"v":1,"ok":';
 // A search with an index asks it for INDEX_FIRST turns first, and goes on by scan when the
 // index names one turn in INDEX_DENSE or more of those it answered for (see search).
@@ -149,14 +155,15 @@ function runGroup(args, env, ms = RUN_MS, signal = null, live = null) {
     const end = () => { send("SIGTERM"); killer ??= setTimeout(send, END_MS, "SIGKILL").unref(); };
     const stop = () => { end(); done({ code: 125, stdout: "", stderr: "the request was ended" }); };
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener("abort", stop); resolve(r); };
-    const failed = (message) => done({ code: 1, stdout, stderr: stderr || message });
+    // lost: the script did not end by itself, or never began, so its code is no answer of its own.
+    const failed = (message) => done({ code: 1, stdout, stderr: stderr || message, lost: true });
     try { child = spawn("sh", args, { env, detached: true }); } catch (err) { failed(String(err?.message ?? err)); return; }
     live?.add(send);
     const take = (stream, add) => {
       stream.setEncoding("utf8");
       stream.on("data", (d) => {
         size += d.length;
-        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER }); return; }
+        if (size > MAX_BUFFER) { end(); done({ code: 1, stdout, stderr: `the extractor wrote more than ${MAX_BUFFER} characters`, over: MAX_BUFFER, lost: true }); return; }
         add(d);
       });
     };
@@ -179,6 +186,24 @@ function runGroup(args, env, ms = RUN_MS, signal = null, live = null) {
   });
 }
 
+// Whether a lookup script's end (r, as run gives it) is its own answer: 0 with what it found, or 1
+// for nothing there. Any other code, and one that was killed or never started, is a failure. So is
+// a shell in it that could not start a program (noStart), which then goes on as if that had
+// printed nothing, and any message of opencode.sh, whose sqlite3 also fails with 1: but for a
+// database with no table yet, which holds no session. etime's failure is a machine without ps:
+// the process's age is then not known.
+function answered(path, args, r) {
+  if (r.lost || noStart(path, r.stderr)) return false;
+  if (r.code === 0 || (args[0] === "etime" && r.code !== 124)) return true;
+  if (!path.endsWith("opencode.sh")) return r.code === 1;
+  return /\bno such table: session\b/.test(r.stderr) || (r.code === 1 && !r.stderr.trim());
+}
+// Whether the shell that ran the script at path said, in a line of its own, that it could not start
+// a program: "<path>: 12: Cannot fork" (dash) or "<path>: fork: Resource temporarily unavailable"
+// (bash, whose "fork: retry: …" before that is not the end of it).
+const NO_START = /^(?:(?:line )?\d+: )?(?:[^\s:]+: )?(?:Cannot fork|Pipe call failed|cannot make pipe[^:]*: [^:]+|fork: (?!retry: )[^:]+)$/;
+const noStart = (path, stderr) => stderr.split("\n").some((l) => l.startsWith(`${path}: `) && NO_START.test(l.slice(path.length + 2)));
+
 // What one chunk of the session takes to read, as main.js readArgs (no output ceiling).
 function readArgs(e, offset, chunk) {
   if (e.harness === "opencode") return [script("opencode.sh"), "read", e.db, e.oid, String(offset), String(chunk)];
@@ -186,11 +211,20 @@ function readArgs(e, offset, chunk) {
   return [script("extract.sh"), e.file, String(offset), String(chunk), e.harness];
 }
 
+// Whether nothing watched e since `since`: no watch on its file, and longer ago than one is
+// kept (WATCH_KEEP_MS). What is read then was not seen arriving (core/read.js lapsed).
+const unwatched = (e, since, at) => !e.watch && since != null && at - since > WATCH_KEEP_MS;
+
 // Reads e's session from its offset to the end (core/read.js). No budget and no pauses: the
 // session is whole between two awaits. onChunk runs after each applied chunk.
 export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}) {
   const s = e.s;
-  const read = readSession(s, { now, seen: e.watched === true, restart: () => { restart(e); } });
+  // As main.js does: asked as each chunk is in, and once more at the end, for a computer that
+  // slept or a read that took long. From the last read's end, or from this one's start when a
+  // gap is known already (e.lapsed).
+  const since = e.lapsed === true || e.readAt == null ? now() : e.readAt;
+  const lapsed = () => { if (unwatched(e, since, now())) e.lapsed = true; return e.lapsed === true; };
+  const read = readSession(s, { now, seen: e.watched === true, lapsed, restart: () => { restart(e); } });
   try {
     let r = read.next();
     while (!r.done) {
@@ -214,6 +248,9 @@ export async function readTo(e, { now = Date.now, onChunk = null, restart } = {}
   // From here on what turns up is seen as it happens, also in a file written again from the top
   // (restartSession: not loaded, but watched), as the pane has it.
   e.watched = true;
+  // Still set: the file is read once more, and that read sees nothing arrive (pull).
+  e.lapsed = unwatched(e, since, now());
+  e.readAt = now();
   s.error = null;
 }
 // script: a tail's read (tailOf), which stays with the script. place: waits for one of the server's
@@ -305,7 +342,8 @@ export function summaryOf(t) {
 // What a page from the end leaves out, the turns before number `first`: how many, their sizes
 // added up, the first and last of their times, and what they add up to in calls and tokens
 // (core/turns.js turnSums, the one way the mod counts), so a client that holds only the turns
-// after them can say what the whole session does.
+// after them can say what the whole session does. A time only first seen (tsSeen) is the first
+// only on turn 1 (budget.js startOf).
 function restOf(list, first) {
   let size = 0;
   let start = null;
@@ -314,11 +352,30 @@ function restOf(list, first) {
     const t = list[i];
     if (!t) continue;
     size += sizeOf(t);
-    if (start === null && Number.isFinite(t.ts)) start = t.ts;
+    if (start === null && Number.isFinite(t.ts) && (!t.tsSeen || !i)) start = t.ts;
     const at = Number.isFinite(t.endTs) ? t.endTs : t.ts;
     if (Number.isFinite(at)) last = at;
   }
   return { count: Math.max(0, first - 1), size, first: start, last, sums: turnSums(list.slice(0, Math.max(0, first - 1)).filter(Boolean)) };
+}
+// How many of a session's oldest turns are agent messages with no reply of their own by some
+// sender rules (hiddenBy), as sums: sums[n] is how many of turns 1 to n. v: the session's version
+// they are of. Whether a turn is one hangs on it and the turns before it, so of a session that
+// moved on the turns before the first that changed keep theirs (searchHead).
+const newCount = (list) => ({ rules: parseSenders(list).rules, v: 0, sums: [0] });
+// The sum of turns 1 to n, counted on from where c ends until the clock passes until (one turn at
+// least): null when it did not get there, and the next call goes on.
+function countOn(s, c, n, until) {
+  if (c.v !== s.version) {
+    c.sums.length = Math.min(c.sums.length, searchHead(s.turns, c.v) + 1);
+    c.v = s.version;
+  }
+  while (c.sums.length <= n) {
+    const t = turnBy(s.turns, c.sums.length);
+    c.sums.push(c.sums.at(-1) + (t && hiddenBy(c.rules, t, s.turns) ? 1 : 0));
+    if (performance.now() >= until) break;
+  }
+  return c.sums[n] ?? null;
 }
 // The page of a list's turns that ends at number `last`, newest first until `limit` turns or
 // the reply is full, given back oldest first. first: the number of its oldest turn (last + 1
@@ -374,7 +431,7 @@ export function restartSession(e) {
 // path asked for as another agent's is another session.
 const keyOf = (x) => [x.harness, x.file, ...(x.harness === "opencode" ? [x.db ?? "", x.oid ?? ""] : [])].join("\u0000");
 
-export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, placeMs = PLACE_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null, appHome = null } = {}) {
+export function createServer({ hash = "dev", gen, now = Date.now, env = process.env, keepMs = KEEP_MS, keepBytes = KEEP_BYTES, runMs = RUN_MS, placeMs = PLACE_MS, exportMs, tailMin = TAIL_MIN, tailSpan = TAIL_SPAN, markMs = SENDERS_MS, countMs = COUNT_MS, ledgerTurns = LEDGER_TURNS, ledgerSlice = LEDGER_SLICE, searchSlice = SEARCH_SLICE, searchBreath, searchIndex = null, appHome = null } = {}) {
   const GEN = gen ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, "0")}`;
   // By keyOf, as retired, senders and the search's streams are.
   const sessions = new Map();
@@ -400,7 +457,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // The scripts running now, each as the function that signals its process group. None starts
   // once the server is closed.
   const live = new Set();
-  const run = (args, env, ms, signal) => (closed ? Promise.resolve({ code: 125, stdout: "", stderr: "the server is closed" }) : runGroup(args, env, ms, signal, live));
+  const run = (args, env, ms, signal) => (closed ? Promise.resolve({ code: 125, stdout: "", stderr: "the server is closed", lost: true }) : runGroup(args, env, ms, signal, live));
   // One of the EXTRACTORS places, for as long as fn takes, or placeMs if that is less.
   let reads = 0;
   const line = [];
@@ -450,7 +507,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (!e) {
       const s = freshSession(req.file, req.harness, senders.get(key)?.rules ?? null);
       s.version = retired.has(key) ? retired.get(key) + 1 : 0;
-      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0 };
+      e = { key, file: req.file, back: retired.has(key), spent: 0, done: null, harness: req.harness, db: req.db ?? null, oid: req.oid ?? null, env, runMs, run, place, s, base: s.version, reading: null, again: false, follows: new Set(), watch: null, fresh: [], keep: null, snaps: new Map(), ledger: null, used: 0, tail: null, failed: false, marking: 0, counts: new Map() };
       sessions.set(key, e);
     }
     e.used = now();
@@ -493,8 +550,14 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     retired.set(e.key, e.s.version);
   }
 
+  // A gap since the last read, noted before a follow puts a watch on the file.
+  function lapse(e) {
+    if (unwatched(e, e.readAt, now())) e.lapsed = true;
+  }
+
   // Reads what is new, once at a time: a pull asked for while one runs runs again after it.
   function pull(e) {
+    lapse(e);
     if (e.reading) { e.again = true; return e.reading; }
     e.reading = (async () => {
       let t = 0;
@@ -520,7 +583,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           // Read to its end: the tail has nothing the session lacks (tailOf).
           e.failed = false;
           if (e.s.loaded) e.tail = null;
-        } while (e.again && !closed);
+        } while ((e.again || (e.lapsed && e.s.clock)) && !closed);
       } catch (err) {
         // Kept until a read gets somewhere again, for a request the tail would answer (newest).
         e.failed = true;
@@ -657,14 +720,17 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     if (req.next != null) {
       const t = parseNext(req.next);
       if (!t || t.gen !== GEN) return JSON.stringify(failure(req.id, "bad_cursor", "a next token from another server", req.v));
-      if (t.version < e.base) return JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged", req.v));
+      if (t.version < e.base) return again(req);
       from = t.n;
       version = t.version;
+      if (end) await counted(e, req, from - 1);
+      if (t.version < e.base) return again(req);
     } else if (end && req.before != null) {
       // The page that ends before turn `before`, by its number (a client that holds the turns
       // from there on asks for the ones before them): of the session read to its end, so the
       // number is the session's own. Not read in time: no turns (notYet), and it is asked again.
       await pulled(e, waitOf(req), signal);
+      await counted(e, req, req.before - 1);
       if (signal?.aborted) return null;
       if (!e.s.loaded && !e.s.missing) return notYet(e, req);
       return endPage(e, req, Math.min(req.before - 1, e.s.turns.length), null);
@@ -672,12 +738,47 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const tail = await newest(e, req, signal);
       if (signal?.aborted) return null;
       if (tail) return tailPage(e, req, tail);
+      await counted(e, req, Infinity);
       if (!e.s.loaded && !e.s.missing) return notYet(e, req);
     } else await pulled(e, waitOf(req), signal);
     if (signal?.aborted) return null;
     // A page from the end ends before its token's turn, the oldest of the page that gave it.
     if (end) return endPage(e, req, req.next != null ? from - 1 : e.s.turns.length, version);
     return page(e, req, req.max ?? CAP, from, version);
+  }
+  const again = (req) => JSON.stringify(failure(req.id, "bad_cursor", "the session was read again from the top while it was paged", req.v));
+  // The count that goes with a request's own sender rules (countOn), kept on the session by the
+  // list: the pages of one client, and of others with its rules, go on from it. Nothing is marked
+  // on the session, so clients with rules of their own do not mark it over each other.
+  function countFor(e, list) {
+    const sig = JSON.stringify(list);
+    const c = e.counts.get(sig) ?? newCount(list);
+    e.counts.delete(sig);
+    e.counts.set(sig, c);
+    while (e.counts.size > COUNT_LISTS) e.counts.delete(e.counts.keys().next().value);
+    return c;
+  }
+  // For a page from the end whose request has rules: counts up to turn n, markMs at a time with
+  // other requests let in between, for countMs at most. The page is made after it, of the
+  // session as it is then, and takes its number with no pause (hiddenOf). A count that did not get
+  // there is gone on with by the next request.
+  async function counted(e, req, n) {
+    if (req.senders == null) return;
+    const c = countFor(e, req.senders);
+    const until = performance.now() + countMs;
+    while (e.s.loaded && countOn(e.s, c, Math.min(n, e.s.turns.length), performance.now() + markMs) == null) {
+      if (performance.now() >= until) return;
+      await searchPause();
+    }
+  }
+  // rest's hidden for a page that starts at turn `first`, or nothing: with no rules, or
+  // when the reply's cursor (v1) is of an older state than the turns. counted instead while the
+  // count is not there yet: how many turns it has seen, so a client knows that it gets further.
+  function hiddenOf(e, req, first, v1) {
+    if (req.senders == null || e.s.version !== v1) return null;
+    const c = countFor(e, req.senders);
+    const hidden = countOn(e.s, c, first - 1, performance.now() + markMs);
+    return hidden == null ? { counted: c.sums.length - 1 } : { hidden };
   }
   // For turns { from: "end" } with no token, within wait_ms: null once the session is read to
   // its end or the file is gone (the page is made of the session), and null when the wait runs
@@ -793,7 +894,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const base = Buffer.byteLength(withList(req, ok, "turns", [])) + 1 + 64 + END_ROOM;
     const pg = endPageOf(s.turns, last, req.limit ?? LIMIT_DEFAULT, max, base, req.summary === true, 1, 0, req.fill);
     ok.next = pg.first > 1 ? nextToken(GEN, v1, pg.first) : null;
-    ok.rest = restOf(s.turns, pg.first);
+    ok.rest = { ...restOf(s.turns, pg.first), ...hiddenOf(e, req, pg.first, v1) };
     const line = withList(req, ok, "turns", pg.parts);
     if (Buffer.byteLength(line) + 1 > max) return JSON.stringify(failure(req.id, "internal", "the session header alone is over the reply limit", req.v));
     return line;
@@ -1123,6 +1224,39 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return Buffer.byteLength(line) + 1 <= CAP ? line : JSON.stringify(failure(req.id, "read_failed", "the session's pins are over the reply limit", req.v));
   }
 
+  // Which session an agent process is in (core/locate.js), by the lookup a pane runs for its own
+  // terminal. Its scripts end with the request, and none starts after it.
+  async function locate(req, signal) {
+    const home = env.HOME || homedir();
+    const homeEnv = { ...env, HOME: home };
+    const folders = req.folders ?? [];
+    const found = foundWire(await findSession({
+      home, claude: claudePaths(home), key: (p) => p, tilde: (p) => (p === home || p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p),
+      read: (path) => new Promise((r, no) => {
+        readFile(path, "utf8", (err, text) => { if (err && err.code !== "ENOENT" && err.code !== "ENOTDIR") no(new ReadFailed(err.code, err.message)); else r(err ? null : text); });
+      }),
+      script: async (name, args) => {
+        const path = join(CORE, "..", name);
+        const r = await run([path, ...args], homeEnv, runMs, signal);
+        // One that was ended, or ran too long (124), found nothing out, which is not the same as
+        // nothing there. But a name that can't be read is no name: the session is there without it.
+        if (signal.aborted) throw new ReadFailed(r.code, r.stderr);
+        if (!args[0].endsWith("-label") && !answered(path, args, r)) throw new ReadFailed(r.code, r.stderr);
+        return r.code === 0 ? r.stdout.trim() : null;
+      },
+    }, { harness: req.harness ?? null, pid: req.pid ?? null, cwd: folders[0] ?? null, cwds: folders, argv: req.argv ?? [], title: req.title ?? null, current: req.current ?? null, shown: req.shown ?? null, left: req.left ?? null, strict: true }));
+    // OpenCode's choices are named from its database. labels false: the client draws no names.
+    if (req.harness !== "opencode" && req.labels !== false) for (const c of found.choices) if (c.label == null && !signal.aborted) c.label = await nameOf(c.file, req.harness ?? "claude", signal).catch(() => null);
+    return JSON.stringify(reply(req.id, found, req.v));
+  }
+  // A session's title, or the start of its first prompt, from the start of its file, or null.
+  async function nameOf(file, harness, signal) {
+    const out = await extractChunk({ file, offset: 0, max: HERE_MAX, harness, env, ms: runMs })
+      ?? await printed(["extract.sh", file, "0", String(HERE_MAX), ...(harness === "claude" ? [] : [harness])], signal);
+    const s = newSession(file, file);
+    for (const e of parseChunk(out).events) apply(s, e);
+    return labelOf((s.title || s.turns.find((t) => t.prompt?.trim())?.prompt || "").replace(/\s+/g, " ").trim());
+  }
   // What a subagent did (core/steps.js): its own transcript, read on from where the last request
   // for it ended, as its newest steps and the whole run's counts.
   async function steps(req, signal) {
@@ -1153,6 +1287,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // Follow: the session's watchers, kept while follows come.
   function wake(e) { for (const f of e.follows) f.check(); }
   function watchOn(e) {
+    lapse(e);
     cancel(e.keep);
     e.keep = null;
     if (e.watch) return;
@@ -1238,7 +1373,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const streams = new Map();
   // The scans under way, by stream.
   const scans = new Map();
-  // The pause between two slices: one turn of the loop (a test passes its own, to act in it).
+  // The pause between two slices, a page's count's too (counted): one turn of the loop (a test
+  // passes its own, to act in it).
   const searchPause = searchBreath ?? (() => new Promise((r) => setImmediate(r)));
   // signal: the request's own; once it is ended (cancel, a closed connection) the scan stops at
   // its next pause and handle answers for it. A deadline ends the scan itself, after the slice it
@@ -1610,6 +1746,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "steps": return steps(req, signal);
           case "export": return exports.answer(req, signal);
           case "pins": return pins(req);
+          case "locate": return locate(req, signal);
         }
         return JSON.stringify(failure(id, "unknown_op", "unknown op", v));
       })();
@@ -1665,8 +1802,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     for (const send of live) send("SIGKILL");
   }
 
-  // Whether a follow waits or an index is being built (the daemon does not idle out meanwhile).
-  const waiting = () => index.busy() || [...sessions.values()].some((e) => e.follows.size > 0);
+  // building: whether a search index is being built. waiting: that, or a follow or a subscription holds
+  // a session. The daemon stays while an index is built, and while a client that follows a session is
+  // there (daemon.js idled).
+  const building = () => index.busy();
+  const waiting = () => building() || [...sessions.values()].some((e) => e.follows.size > 0);
 
   // How many sessions it holds now, and how many of them hold a tail.
   const count = () => sessions.size;
@@ -1682,5 +1822,5 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // What a session's search index is doing (tests and the bench), or null for one not held.
   const searchIndexOf = (file) => { const e = [...sessions.values()].find((x) => x.file === file); return e ? index.stateOf(e) : null; };
 
-  return { handle, connection, close, waiting, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
+  return { handle, connection, close, waiting, building, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
 }

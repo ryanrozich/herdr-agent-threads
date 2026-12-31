@@ -95,11 +95,17 @@ test("two clients that find one dead lock at the same moment get their replies f
   for (let i = 0; i < 8; i++) {
     const { h, p } = await staleHome();
     const env = daemonEnv(h, 60000);
-    const [a, b] = await Promise.all([rpcRun(env, { op: "hello", id: "a" }), rpcRun(env, { op: "hello", id: "b" })]);
+    const daemons = [];
+    const [a, b] = await Promise.all(["a", "b"].map((id) => rpcRun(env, { op: "hello", id }, { started: (d) => daemons.push(d) })));
     expect([a.code, b.code]).toEqual([0, 0]);
     expect(b.reply.ok.pid).toBe(a.reply.ok.pid);
     expect(readFileSync(p.pid, "utf8")).toBe(String(a.reply.ok.pid));
     expect(locks(p).length).toBe(1);
+    // The other client's daemon can still be starting. Once the first is stopped it would find no
+    // lock and take it, so it has to have seen whose the lock is, and left, before that.
+    const other = daemons.filter((d) => d.pid !== a.reply.ok.pid);
+    expect(await until(() => other.every((d) => d.exitCode !== null))).toBe(true);
+    expect(other.map((d) => d.exitCode)).toEqual(other.map(() => 0));
     await stopDaemons([h]);
     expect(locks(p)).toEqual([]);
   }
