@@ -156,13 +156,17 @@ test("a thread taken back to an earlier point has two files and is listed once, 
   const now = h.put(D1, 2, [first(2, 10, 1), says(50, "The new way.")], 50, `_${uuid(77)}`);
   const r = await h.ask(main);
   expect(r.agents.map((a) => [a.file, a.last.text])).toEqual([[now, "The new way."]]);
+  // Also when the older one is met after it.
+  const next = h.put(D1, 3, [first(3, 10, 1), says(60, "Newer.")], 60);
+  h.put(D2, 3, [first(3, 10, 1), says(20, "Older.")], 20);
+  expect((await h.ask(main)).agents.find((a) => a.id === uuid(3)).file).toBe(next);
 });
 
 test("what a fork copied from its parent is not taken for the agent's own", async () => {
   const h = home();
   const main = h.put(D1, 1, [first(1, 0)], 100);
-  h.put(D1, 2, [first(2, 10, 1, { meta: { subagent_history_start_ordinal: 5 } }), starts(1, 1), context(1), says(2, "The parent's words.", 3), ends(3, {}, 4)], 11);
-  expect((await h.ask(main)).agents.map((a) => [a.state, a.last, a.at])).toEqual([["open", null, T0 + 11e3]]);
+  h.put(D1, 2, [first(2, 10, 1, { meta: { subagent_history_start_ordinal: 5 } }), starts(1, 1), { ...context(1), ordinal: 2 }, says(2, "The parent's words.", 3), ends(3, {}, 4)], 11);
+  expect((await h.ask(main)).agents.map((a) => [a.state, a.last, a.at, a.model])).toEqual([["open", null, T0 + 11e3, null]]);
 });
 
 test("an agent's own records begin at the place its first line names, that one with them", async () => {
@@ -191,7 +195,10 @@ test("the model is found where the end of the file does not say it, and is not t
   h.put(D1, 3, [first(3, 10, 1), context(10, "first"), context(11, "second"), out(12, 200000), says(13, "Hm.")], 13);
   expect((await h.ask(main)).agents.find((x) => x.id === uuid(3)).model).toBe("second");
   // A later turn with another model, its end far behind it: not the first, nor one read before.
-  const two = [first(6, 10, 1), context(10, "first"), out(11, 1500000), { ...context(12, "sécond"), pad: "é".repeat(700001) }, out(13, 1500000), says(14, "Mm.")];
+  // Its line is so long that it is read in parts, with the name in the middle.
+  const { payload, ...head } = context(12, "sécond");
+  const pad = "é".repeat(1300001);
+  const two = [first(6, 10, 1), context(10, "first"), out(11, 1500000), { ...head, pad, payload, more: pad }, out(13, 1500000), says(14, "Mm.")];
   const d = h.put(D1, 6, two.slice(0, 3), 13);
   const six = async () => (await h.ask(main)).agents.find((x) => x.id === uuid(6)).model;
   expect(await six()).toBe("first");
@@ -246,6 +253,14 @@ test("an agent that writes all the time does not hold the answer, and each day i
     expect((await h.ask(main)).count).toBe(N - 1);
     expect(Date.now() - t).toBeLessThan(3000);
   } finally { clearInterval(busy); }
+});
+
+test("an agent whose file is met before that of the one that started it is listed", async () => {
+  const h = home();
+  const main = h.put(D1, 1, [first(1, 0)], 86400);
+  h.put(D1, 3, [first(3, 20, 2)], 20);
+  h.put(D2, 2, [first(2, 10, 1)], 10);
+  expect((await h.ask(main)).agents.map((a) => [a.id, a.up])).toEqual([[uuid(3), uuid(2)], [uuid(2), null]]);
 });
 
 test("a day folder that is a link is left out", async () => {
