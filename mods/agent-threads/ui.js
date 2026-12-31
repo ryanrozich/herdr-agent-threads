@@ -919,14 +919,14 @@ export function charUnits(ch) {
 // its width is its length. The test runs natively; the per-character loop is only for the
 // rest. (Herdr runs mods in an interpreter that interrupts a slow render.)
 const NARROW = /^[\u0000-\u10ff]*$/;
-const units = (s) => {
+export const units = (s) => {
   if (NARROW.test(s)) return s.length;
   let n = 0;
   for (const ch of s) n += charUnits(ch);
   return n;
 };
 // The longest head of s that fits in `room` units.
-const headFit = (s, room) => {
+export const headFit = (s, room) => {
   if (NARROW.test(s)) return s.slice(0, Math.max(0, room));
   let head = "";
   let hu = 0;
@@ -939,7 +939,7 @@ const headFit = (s, room) => {
 // a word, or the whole head (a break at any character) when it has neither, or when the
 // last one would leave the line less than half full. "." would split off a file's extension
 // or a number's decimals, and "_" a snake_case name, so neither is a break.
-function tokenBreak(head) {
+export function tokenBreak(head) {
   const i = Math.max(head.lastIndexOf("/"), head.lastIndexOf("-"));
   return i + 1 >= Math.ceil(head.length / 2) ? head.slice(0, i + 1) : head;
 }
@@ -1248,9 +1248,10 @@ export function commandLayout(name, args, width, limit, agent = false, size = TE
 // the prompt quotes something, says how each prompt line is drawn: "q" a muted quote line
 // with a bar, "qonly" a quote that is the whole prompt (foreground, with the bar), "c" the
 // person's own words. q: the quote lines shown.
-export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, agent = false, replyLimit = null, quotes = true, size = TEXT_SIZE, chars = MEASURE }) {
+// wide: how much wider than the reading face the prompt's letters may be (BOLD_WIDE).
+export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, agent = false, replyLimit = null, quotes = true, wide = 1, size = TEXT_SIZE, chars = MEASURE }) {
   const rt = readType(size);
-  const tw = rowTextWidth(width, agent, size, chars);
+  const tw = rowTextWidth(width, agent, size, chars) / wide;
   let pr;
   let chip = null;
   if (cmd) {
@@ -1270,7 +1271,7 @@ export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, a
   const rMore = Boolean(rl.cut) && (replyLimit ?? replyLines) > 1;
   // The bubble is as wide as its widest line (a command's chip and arguments side by side),
   // and wide enough for "Show more". A pasted row counts at the mono width (PASTE_MONO).
-  const ch = agent ? rt.agent : rt.prompt;
+  const ch = (agent ? rt.agent : rt.prompt) * wide;
   const widest = chip ? chip.chipW + 6 + Math.max(0, ...pr.lines.map((l) => units(l))) * ch
     : Math.max(0, ...pr.lines.map((l, i) => {
       if (pr.kinds?.[i] === "p") return units(l) * MONO_EM * PASTE_MONO;
