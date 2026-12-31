@@ -1,12 +1,13 @@
 // bun test: where the Chat's list ends up when it goes back to its reader's place after an update of the
 // mod, in a session whose turns are taller than the pane. Looked at in the list as it is laid out, not in
 // what the pane asks for.
-import { expect, setDefaultTimeout, test } from "bun:test";
-import { draw, scripted, setup, simList } from "./render-harness.js";
+import { afterEach, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { H, draw, scripted, setup, simList } from "./render-harness.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 setup();
+afterEach(() => setSystemTime());
 
 const { keepOver, placeOver } = await import("../mods/agent-threads/place.js");
 const LIST_H = 900;
@@ -27,6 +28,9 @@ async function chat(turns) {
   };
   Object.assign(v, { width: 560, rootH: LIST_H + 100, listH: LIST_H });
   const sim = simList(v);
+  // The list as Herdr laid it out last, for one laid out again after a stopped draw.
+  const items = v.listItems;
+  v.listItems = function (...a) { sim.laid = a; return items.apply(this, a); };
   return { v, cx, sim };
 }
 function where(sim, n) {
@@ -34,15 +38,33 @@ function where(sim, n) {
   const i = f.keys.indexOf(`0:${n}`);
   return i < 0 ? null : Math.round(f.sizes.slice(0, i).reduce((a, b) => a + b, 0) - f.off);
 }
-// The draws and timers of so many ms, one draw each 16 ms. A part the pane has drawn to measure has its
+// Herdr stops a draw as it lays out its list. It lays out the one before again, which takes the scroll the
+// stopped draw asked for.
+function stoppedDraw(v, cx, sim) {
+  const [turns, rows, slots, , ...rest] = sim.laid;
+  const { listWindow } = H;
+  H.listWindow = () => { throw new Error("stopped"); };
+  try { v.render(cx); } catch (e) { if (e.message !== "stopped") throw e; } finally { H.listWindow = listWindow; }
+  v.renderOpen = true;
+  const pre = [0];
+  for (const h of slots) pre.push(pre.at(-1) + h);
+  const { ask } = sim;
+  sim.ask = null;
+  const i = ask ? (ask.end ? rows.length - 1 : Math.min(ask.i, rows.length - 1)) : -1;
+  if (i >= 0) sim.off = pre[i] < sim.off ? pre[i] : Math.max(sim.off, pre[i + 1] - LIST_H);
+  sim.off = Math.max(0, Math.min(sim.off, pre.at(-1) - LIST_H));
+  const past = pre.findIndex((y) => y > sim.off + LIST_H);
+  v.listItems(turns, rows, slots, { start: pre.findIndex((y) => y > sim.off) - 1, end: past < 0 ? rows.length : Math.min(past + 1, rows.length) }, ...rest);
+}
+// The draws and timers of so many ms, one draw each 16 ms. stop: Herdr stops the draw at that ms. A part the pane has drawn to measure has its
 // height late draws after that: Herdr tells it from the layout, and a busy computer takes longer.
-function run(v, cx, ms, late) {
+function run(v, cx, ms, late, sim = null, stop = -1) {
   const told = [];
   for (let t = 0; t < ms; t += 16) {
     const due = new Map();
     const { probeDue } = v;
     v.probeDue = function () { const d = probeDue.call(this); for (const [p, sig] of d) due.set(p.key, [p, sig]); return d; };
-    draw(v, cx);
+    if (t === stop) stoppedDraw(v, cx, sim); else draw(v, cx);
     v.probeDue = probeDue;
     told.push([...due.values()]);
     while (told.length > late) for (const [p, sig] of told.shift()) v.probed(p.key, sig, { width: 300, height: 40 * v.zoom() }, cx);
@@ -63,6 +85,30 @@ test.each([0, 1, 2, 3, 5])("a turn is at its height after an update, though the 
   }
 });
 
+test("Herdr stops one draw of the landing, whichever: the turn is at its height", async () => {
+  const { v, cx, sim } = await chat(1500);
+  run(v, cx, 320, 0);
+  const ends = [];
+  for (let k = 0; k < 14; k++) {
+    const [n, y] = [100 + k * 90, k % 2 ? 299 : 32];
+    v.keepAt(back(n, y));
+    run(v, cx, 1200, 0, sim, k * 16);
+    ends.push([k * 16, where(sim, n) - y]);
+  }
+  expect(ends).toEqual(ends.map(([ms]) => [ms, 0]));
+});
+
+test("a landing whose end Herdr dropped still ends at its height", async () => {
+  const { v, cx, sim } = await chat(1500);
+  run(v, cx, 320, 0);
+  v.keepAt(back(500, 32));
+  run(v, cx, 32, 0);
+  expect(cx.timers.filter((x) => /landLift/.test(String(x.fn))).length).toBe(2);
+  cx.timers = cx.timers.filter((x) => !(x.ms > 64 && /landLift/.test(String(x.fn))));
+  run(v, cx, 1200, 0);
+  expect(where(sim, 500)).toBe(32);
+});
+
 test("a wheel while it lands is the reader's: the list is not taken back", async () => {
   const { v, cx, sim } = await chat(1500);
   run(v, cx, 320, 0);
@@ -81,22 +127,34 @@ test("another update while the scroll to the place still waits keeps the place, 
   run(v, cx, 320, 0);
   const was = { sel: "0:13", topKey: "0:12", anchor: { key: "0:13", y: 299 }, sessions: v.keySessions(), over: true, pane: "p1" };
   v.keepAt(back(13, 299, was));
-  const later = Date.now() + 8000;
-  const kept = (at) => { keepOver(v, at); return placeOver(v.terminal, at)?.anchor; };
-  expect(kept(later)).toEqual(was.anchor);
+  const go = (ms) => setSystemTime(new Date(Date.now() + ms));
+  const kept = () => { keepOver(v); return placeOver(v.terminal)?.anchor; };
+  setSystemTime(new Date());
+  go(8000);
+  expect(kept()).toEqual(was.anchor);
   // Older turns came in, and the turns have new numbers: it is the same scroll.
-  v.scrollTo = { ...v.scrollTo, key: "0:24" };
-  expect(kept(later)).toEqual(was.anchor);
-  v.scrollTo = { ...v.scrollTo, key: "0:13" };
+  v.shiftKeys(0, -11);
+  expect([v.scrollTo.key, v.sel]).toEqual(["0:24", "0:24"]);
+  expect(kept()).toEqual(was.anchor);
+  v.shiftKeys(0, 11);
   // While it lands the turn stands at other heights for a moment.
-  v.keepWent.at -= 8000;
-  for (let k = 0; k < 10; k++) { run(v, cx, 16, 0); expect(kept(Date.now())).toEqual(was.anchor); }
+  for (let k = 0; k < 10; k++) { run(v, cx, 16, 0); go(16); expect(kept()).toEqual(was.anchor); }
   // Landed for a while, it is where its reader has it, though they have not moved.
   run(v, cx, 1200, 0);
-  expect(kept(later)).toEqual({ key: "0:13", y: 299 });
-  // And never once they moved.
-  v.keepAt(back(13, 120, { ...was, anchor: { key: "0:13", y: 120 } }));
-  expect(kept(Date.now())).toEqual({ key: "0:13", y: 120 });
-  v.readerMoved();
-  expect(kept(Date.now())).toEqual({ key: "0:13", y: 299 });
+  go(4000);
+  expect(kept()).toEqual({ key: "0:13", y: 299 });
+  go(3600e3);
+  expect(kept()).toEqual({ key: "0:13", y: 299 });
+});
+
+test.each([["moved", (v) => v.readerMoved()], ["chose another turn", (v) => { v.sel = "0:12"; }]])("a reader who %s while it lands has their own place kept", async (_how, act) => {
+  const { v, cx } = await chat(100);
+  run(v, cx, 320, 0);
+  v.keepAt(back(13, 299));
+  run(v, cx, 1200, 0);
+  v.keepAt(back(13, 120, { sel: "0:13", topKey: "0:12", anchor: { key: "0:13", y: 120 }, sessions: v.keySessions(), over: true, pane: "p1" }));
+  const kept = () => { keepOver(v); return placeOver(v.terminal)?.anchor; };
+  expect(kept()).toEqual({ key: "0:13", y: 120 });
+  act(v);
+  expect(kept()).toEqual({ key: "0:13", y: 299 });
 });

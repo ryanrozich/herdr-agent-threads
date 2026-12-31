@@ -83,8 +83,6 @@ export function jumpWaits(p) {
   st.waited = true;
   return Date.now() - (p.textSince ??= Date.now()) < JUMP_TEXT_MS;
 }
-// When p's last scroll was taken, by the draws since. Now, when none has come yet.
-export const landedAt = (p) => ((p.landN ?? 0) === (p.fillN ?? 0) ? p.fillAt ?? 0 : Date.now());
 // Whether the rows out of view wait with their text for a scroll: until it is taken and has landed.
 export function fillWaits(p) {
   if (!p.scrollTo) p.textSince = null;
