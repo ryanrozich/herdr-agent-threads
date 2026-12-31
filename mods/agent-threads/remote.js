@@ -79,19 +79,34 @@ export function hasher() {
   };
   return { add, hex: () => hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0") };
 }
-// One run of a job for all who ask while it is under way: share(start) gives the run's promise.
-// A run Herdr stopped never settles, and no catch or finally of it runs, so one older than ms is
-// taken for lost and the next to ask starts another.
+// One run of a job for all who ask while it is under way: share(start) gives its answer. A run ends
+// without a word when the pane that began it closes, or when Herdr stopped it: it never settles, and
+// no catch or finally of it runs. So the job is started anew, for those who wait too, by the next to
+// ask once the run is older than ms, and by share.again(), from a pane's 1 s timer after another one
+// closed (share.left). Never from the closing pane: what is asked of Herdr meanwhile ends with it.
 export function sharedRun(ms, now = Date.now) {
   let cur = null;
-  return (start) => {
-    if (cur && now() - cur.at < ms) return cur.run;
-    const mine = (cur = { at: now(), run: null });
-    const done = () => { if (cur === mine) cur = null; };
-    mine.run = start();
-    mine.run.then(done, done);
-    return mine.run;
+  const go = (c, start) => {
+    const n = (c.n = (c.n ?? 0) + 1);
+    Object.assign(c, { at: now(), start });
+    const over = (say) => (v) => { if (cur === c) cur = null; say(v); };
+    // A run that failed says so only when no newer one is out.
+    start().then(over(c.yes), (e) => { if (c.n === n) over(c.no)(e); });
   };
+  const share = (start) => {
+    if (!cur) {
+      const c = (cur = {});
+      c.ans = new Promise((yes, no) => Object.assign(c, { yes, no }));
+      go(c, start);
+      return c.ans;
+    }
+    const { ans } = cur;
+    if (now() - cur.at >= ms) go(cur, start);
+    return ans;
+  };
+  share.left = false;
+  share.again = () => { share.left = false; if (cur) go(cur, cur.start); };
+  return share;
 }
 // The order the names are hashed in, whatever order they come in.
 export const hashOrder = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
