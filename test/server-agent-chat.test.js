@@ -12,6 +12,7 @@ import { agentEvent } from "../mods/agent-threads/server/agents.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { nameOf } from "../mods/agent-threads/server/searchindex.js";
 import { AGENT_READS, capabilities, check, checkWs, fromWire } from "../mods/agent-threads/server/protocol.js";
+import { listenWs } from "../mods/agent-threads/server/ws.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 
@@ -115,6 +116,31 @@ test("a fork whose file is written again, or whose caller cannot be read, never 
   expect(await prompts("af2")).toEqual(["Check the tax"]);
 });
 
+test("a fork's file that is still being written: half a line, and copies that come in two writes", async () => {
+  const S = session([user(0, "One"), says(1, "First."), user(2, "Two"), says(3, "Second.")].map((l) => ({ ...l, isSidechain: false })));
+  const copied = S.main.map((l) => `${JSON.stringify({ ...l, isSidechain: true })}\n`).join("");
+  const own = [call(5, "toolu_f", "Agent", { prompt: "Mine" }), result(6, "toolu_f", "Fork started", [{ type: "text", text: "Mine" }]), says(8, "Yes.")].map((l) => `${JSON.stringify(l)}\n`).join("");
+  const half = copied.indexOf("\n") + 1;
+  for (const [id, cut] of [["ah1", half - 1], ["ah2", half - 20], ["ah3", half], ["ah4", copied.length - 1]]) {
+    S.agent(id, sub("Copied", { isFork: true }), []);
+    writeFileSync(S.path(id), copied.slice(0, cut));
+    const first = await S.ask("turns", { agent: id, wait_ms: 3000 });
+    expect([id, first.turns.length, first.loaded]).toEqual([id, 0, true]);
+    appendFileSync(S.path(id), copied.slice(cut) + own);
+    expect([id, list(await S.ask("turns", { agent: id, wait_ms: 10000 }))]).toEqual([id, [["peer", "main", "Mine", "Yes.", true]]]);
+  }
+});
+
+test("a fork whose caller's transcript is gone is not read, unless it holds no copy of it", async () => {
+  const S = session();
+  const own = [call(5, "toolu_f", "Agent", { prompt: "Mine" }), result(6, "toolu_f", "Fork started", [{ type: "text", text: "Mine" }]), says(8, "Yes.")];
+  const meta = sub("Of another", { isFork: true, parentAgentId: "agone" });
+  S.agent("ag1", meta, [...S.main.map((l) => ({ ...l, isSidechain: true })), ...own]);
+  S.agent("ag2", meta, [{ type: "fork-context-ref", parentSessionId: "x" }, ...own]);
+  expect((await S.sent("turns", { agent: "ag1" })).error?.code).toBe("read_failed");
+  expect(list(await S.ask("turns", { agent: "ag2" })).map((t) => t[2])).toEqual(["Mine"]);
+});
+
 test("an agent whose other file comes after its transcript is read by it from then on", async () => {
   const S = session();
   S.agent("ar-1", null, [user(1, "Which one?", typed), says(2, "The second.")]);
@@ -125,12 +151,12 @@ test("an agent whose other file comes after its transcript is read by it from th
   expect([r.replaced, list(r).map((t) => t[0])]).toEqual([true, ["you"]]);
 });
 
-for (const [how, env] of [["in Node", {}], ["with the script", { THREADS_SCRIPT_READ: "1" }]]) {
+for (const [how, env] of [["with jq", {}], ["without jq", { THREADS_NOJQ: "1" }]]) {
   test(`what its caller sends a subagent at work is a prompt of its own, read ${how}`, async () => {
     const S = session();
     const other = createServer({ env: { ...process.env, ...env } });
     S.agent("a1", sub("Map"), [user(1, "Map it"), says(2, "Three files."),
-      user(3, "The coordinator sent a message while you were working:\nAlso the tests.", { isMeta: true, parentUuid: "x", origin: { kind: "coordinator" } }), says(4, "Two more.")]);
+      user(3, "The coordinator sent a message while you were working:\nAlso the tests.\n\nAddress this before completing your current task.\n", { isMeta: true, parentUuid: "x", origin: { kind: "coordinator" } }), says(4, "Two more.")]);
     const r = JSON.parse(await other.handle(JSON.stringify({ id: 1, v: 2, op: "turns", file: `${S.base}.jsonl`, harness: "claude", agent: "a1" }))).ok;
     other.close();
     expect(list(r)).toEqual([["peer", "main", "Map it", "Three files.", true], ["peer", "main", "Also the tests.", "Two more.", true]]);
@@ -199,6 +225,63 @@ test("a subscription gets what an agent writes, and none for an agent that is no
   one.close();
   expect(["appended", "updated"]).toContain(ev.kind);
   expect(ev.ok).toContain("All read.");
+});
+
+// What a subscription is told, as [kind, the prompts' senders], until done(told) holds.
+async function told(S, agent, change, done) {
+  const own = await server.sided({ op: "subscribe", id: 1, v: 2, file: `${S.base}.jsonl`, harness: "claude", agent });
+  const got = [];
+  let wake = () => {};
+  const sub1 = server.subscribe(own, () => { for (let ev = sub1.take(); ev; ev = sub1.take()) got.push([ev.kind, (JSON.parse(ev.ok).turns ?? []).map((x) => fromWire(x).sender.kind)]); wake(); });
+  await change(got);
+  while (!done(got)) await new Promise((r) => { wake = r; });
+  sub1.close();
+  return got;
+}
+
+test("a subscription learns by itself what an agent is, and when its caller can be read again", async () => {
+  const S = session();
+  S.agent("at-1", null, [user(1, "Which one?", typed), says(2, "The second.")]);
+  const first = await told(S, "at-1", async () => {
+    await S.ask("turns", { agent: "at-1" });
+    writeFileSync(S.path("at-1").replace(/jsonl$/, "meta.json"), JSON.stringify({ name: "reviewer", taskKind: "in_process_teammate" }));
+    appendFileSync(S.path("at-1"), [user(5, "And now?", typed), says(6, "The third.")].map((l) => `${JSON.stringify(l)}\n`).join(""));
+  }, (got) => got.some(([, by]) => by.length === 2 && by.every((k) => k === "you")) || got.some(([k]) => k === "replaced"));
+  expect(first[0]).toEqual(["appended", ["peer"]]);
+  expect(list(await S.ask("turns", { agent: "at-1" })).map((t) => t[0])).toEqual(["you", "you"]);
+  if (process.getuid?.() === 0) return;
+  S.agent("af3", sub("Copied", { isFork: true }), [...S.main.map((l) => ({ ...l, isSidechain: true })), call(5, "toolu_f", "Agent", { prompt: "Mine" }), result(6, "toolu_f", "Fork started", [{ type: "text", text: "Mine" }]), says(8, "Yes.")]);
+  chmodSync(`${S.base}.jsonl`, 0);
+  const got = await told(S, "af3", async (g) => {
+    expect((await S.sent("turns", { agent: "af3" })).error?.code).toBe("read_failed");
+    expect(g).toEqual([]);
+    chmodSync(`${S.base}.jsonl`, 0o600);
+  }, (g) => g.length > 0);
+  expect(got).toEqual([["appended", ["peer"]]]);
+});
+
+test("over the WebSocket a subscription to an agent gets its turns, and one that is not there an error", async () => {
+  const S = session();
+  S.agent("a1", sub("Read"), [user(1, "Read"), says(2, "All read.")]);
+  const listen = await listenWs(server);
+  const ws = new WebSocket(`ws://127.0.0.1:${listen.port}/`);
+  const got = [];
+  let wake = () => {};
+  ws.onmessage = (ev) => { got.push(JSON.parse(String(ev.data))); wake(); };
+  await new Promise((r) => { ws.onopen = r; });
+  const until = async (f) => { while (!got.some(f)) await new Promise((r) => { wake = r; }); return got.find(f); };
+  const say = (m) => ws.send(JSON.stringify({ v: 2, ...m }));
+  say({ id: 1, op: "hello", token: listen.token });
+  await until((m) => m.id === 1);
+  const address = { op: "subscribe", file: `${S.base}.jsonl`, harness: "claude" };
+  say({ id: 2, ...address, agent: "gone" });
+  expect((await until((m) => m.id === 2)).error?.code).toBe("read_failed");
+  say({ id: 3, ...address, agent: "a1" });
+  const own = (await until((m) => m.id === 3)).ok.sub;
+  const push = await until((m) => m.sub === own || m.push?.sub === own);
+  expect(JSON.stringify(push)).toContain("All read.");
+  ws.close();
+  listen.close();
 });
 
 test("follow answers as soon as a running agent writes, and turns since its cursor has the rest", async () => {

@@ -86,18 +86,25 @@ fi
 # answers {"k":"fork","offset":N}, the byte where a subagent's own records start. A forked
 # subagent's file begins with copies of its caller's records, under the same uuids (the ATIF
 # export skips them the same way, core/atif.js copiedPrefix): N is the end of the last line,
-# from the top, whose uuid the caller has too, and 0 for a subagent that copied none, or with
-# no caller to compare. The Steps tab starts its read there (core/steps.js). One pass of each
+# from the top, whose uuid the caller has too, and 0 for a subagent that copied none. A last line
+# still being written is not counted. With no caller to compare N is 0 too, with "caller":false
+# unless the file only names its caller's records and holds no copy.
+# The Steps tab starts its read there (core/steps.js). One pass of each
 # file with grep and awk, with no jq: about half a second for a caller of 300 MB.
 if [ "${5:-}" = forkstart ]; then
   caller=${6:-}
   case $caller in /*) ;; *) caller=./$caller ;; esac
-  if [ ! -f "$caller" ] || [ -L "$caller" ]; then echo '{"k":"fork","offset":0}'; exit 0; fi
+  if [ ! -f "$caller" ] || [ -L "$caller" ]; then
+    case $(head -n 1 "$file" | head -c 4096) in *'"type":"fork-context-ref"'*) echo '{"k":"fork","offset":0}' ;; *) echo '{"k":"fork","offset":0,"caller":false}' ;; esac
+    exit 0
+  fi
   [ -r "$caller" ] || { echo "the caller's transcript could not be read" >&2; exit 1; }
-  at=$(LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller" | LC_ALL=C awk '
-    NR == FNR { has[$0] = 1; next }
-    { if (!match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
-    END { print n + 0 }' - "$file") || exit 1
+  # One stream: the caller's uuids, an empty line, the file and a byte 1. A line that ends in that
+  # byte has no line break yet.
+  at=$({ LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller"; echo; cat "$file"; printf '\001'; } 2>/dev/null | LC_ALL=C awk '
+    !own { if ($0 == "") own = 1; else has[$0] = 1; next }
+    { if (substr($0, length($0)) == "\001" || !match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
+    END { print n + 0 }') || exit 1
   case $at in "" | *[!0-9]*) exit 1 ;; esac
   echo "{\"k\":\"fork\",\"offset\":$at}"
   exit 0
