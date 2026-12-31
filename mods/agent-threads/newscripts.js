@@ -15,14 +15,14 @@ const LOAD = {};
 export function machinesDue() {
   const { machines } = windowState();
   for (const [on, was] of machines ?? []) {
-    if (on && was.m) Object.assign(was, { due: 0, by: LOAD });
+    if (on && was.m) Object.assign(was, { due: 0, by: LOAD, wait: AGAIN_MS });
     else machines.delete(on);
   }
 }
 
 // Asks machine on beside the use of what is known of it (was), once it is due. core: reads the mod's
 // scripts, with their hash. ask: asks the machine, once for the window; null when that was lost. It is
-// asked again AGAIN_MS later then, and when its new server does not run and the old one does. An answer
+// asked again AGAIN_MS later then, twice as long each time in a row, and so it is when its new server does not run and the old one does. An answer
 // that gives no scripts to use leaves the old ones in use.
 export async function askBeside(on, was, core, ask) {
   if (was.by !== LOAD || !(was.due <= Date.now())) return;
@@ -30,8 +30,9 @@ export async function askBeside(on, was, core, ask) {
   if (!hash) return;
   const m = was.m.dir?.endsWith(`-${hash}`) ? was.m : await ask();
   const w = windowState();
-  if (w.machines?.get(on) !== was || was.by !== LOAD || was.due == null) return;
-  if (!m || (m.ready && was.m.server && !m.server)) { was.due = Date.now() + AGAIN_MS; return; }
+  // The first of those who shared the question takes its answer.
+  if (w.machines?.get(on) !== was || was.by !== LOAD || !(was.due <= Date.now())) return;
+  if (!m || (m.ready && was.m.server && !m.server)) { was.due = Date.now() + was.wait; was.wait *= 2; return; }
   delete was.due;
   if (!m.ready || m === was.m) return;
   Object.assign(was, { m, at: Date.now() });

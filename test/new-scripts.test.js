@@ -106,7 +106,13 @@ test("a machine that gave no answer is asked again half a minute later, and read
   const at = H.log.length;
   await open(Build);
   expect([folder(), hellos(at)]).toEqual([old, 0]);
+  // A second time in a row it waits twice as long.
+  writeFileSync(join(root, "silent"), "");
   later(31000);
+  await open(Build);
+  expect(await until(() => was.due > Date.now() + 45000)).toBe(true);
+  rmSync(join(root, "silent"));
+  later(61000);
   await open(Build);
   expect(await until(() => folder() !== old)).toBe(true);
 }, 60000);
