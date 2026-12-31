@@ -48,6 +48,24 @@ test("an answer that comes in another pane's timer: the link is opened in the ne
   expect(seen.every(([, who]) => who === "chat")).toBe(true);
 });
 
+test("what the opening begins after an answer the panes share is begun in the link's own pane", async () => {
+  const cx = paneCx();
+  const begun = [];
+  let answer;
+  const shared = new Promise((yes) => { answer = yes; });
+  turn = "chat";
+  // As main.js localWsInfo: the scripts are read once for all panes, then the server is looked for.
+  const info = async (own) => { await own(() => shared); begun.push(turn); return null; };
+  localLink(cx, { after() {} }, { info, mod: async () => ({ WebSocket: { connect() {} } }), shown: () => true });
+  await sleep(5);
+  await inTurn("far", () => answer("the scripts"));
+  await sleep(5);
+  expect(begun).toEqual([]);
+  await cx.tick();
+  await sleep(5);
+  expect(begun).toEqual(["chat"]);
+});
+
 test("an answer that failed takes the link down, and one that never comes is waited for no longer than the link", async () => {
   const a = opening();
   await inTurn("far", () => a.answer.no(new Error("gone")));
