@@ -31,6 +31,18 @@ parts as (
   where p.session_id=:sid
     and (json_extract(p.data,'$.type') in ('text','tool','file','compaction')
       or (:think = 1 and json_extract(p.data,'$.type') = 'reasoning'))),
+-- The prompts that shorten the session: 1 the person's (/compact), 2 OpenCode's own (auto), when the
+-- model's context is full in the middle of a turn.
+comps as (
+  select p.message_id, 1 + coalesce(json_extract(p.data,'$.auto'),0) by_whom
+  from win u cross join part p on p.message_id = u.id where json_extract(p.data,'$.type') = 'compaction'),
+-- The prompts a turn ends with: an abort (stopped), or the last reply's stop. OpenCode goes on after
+-- its own summary, and a /compact comes after the turn's end.
+ended as (
+  select f.un, u.t, u.id, coalesce(f.done, u.t) at, coalesce(f.err = 'MessageAbortedError', 0) stopped
+  from fin f join win u on u.n = f.un left join comps c on c.message_id = u.id
+  where (f.err is not null and coalesce(c.by_whom, 0) <> 1)
+    or (c.by_whom is null and f.done is not null and f.finish is not null and f.finish <> 'tool-calls')),
 thoughts as (
   select id, message_id, json_extract(data,'$.time.end') ended,
     trim(replace(coalesce(json_extract(data,'$.text'), ''), '[REDACTED]', ''), char(9,10,13,32)) t
@@ -46,7 +58,7 @@ ev as (
     || '' line,
     (select json_group_array(json_extract(x.data,'$.mime')) from parts x
       where x.message_id = m.id and x.ty = 'file' and json_extract(x.data,'$.mime') like 'image/%') imgs,
-    (select count(*) from parts x where x.message_id = m.id and x.ty = 'compaction') comp
+    coalesce((select max(by_whom) from comps x where x.message_id = m.id), 0) comp
   from msgs m where m.role = 'user'
   union all
   -- A reply's text and tool calls, in order. A text is marked (a) as the answer when its message
@@ -69,15 +81,18 @@ ev as (
   from msgs m join thoughts x on x.message_id = m.id
   where m.role = 'assistant' and coalesce(json_extract(m.data,'$.summary'),0) = 0 and (x.t <> '' or x.ended is not null)
   union all
-  -- A reply's tokens. input leaves out the cached tokens, output leaves out reasoning.
+  -- A reply's tokens. input leaves out the cached tokens, output leaves out reasoning. A summary's
+  -- say nothing of who answered the turn, and those of a /compact nothing of when it ended (ct, not ts).
   select m.un, m.ut, m.uid, 2, m.mt, m.id, '~',
-    json_object('k','m','id', m.id, 'a', json_extract(m.data,'$.agent'), 'm', json_extract(m.data,'$.modelID'), 'e', json_extract(m.data,'$.variant'),
-      'ts', strftime('%Y-%m-%dT%H:%M:%fZ', coalesce(json_extract(m.data,'$.time.completed'), m.mt) / 1000.0, 'unixepoch'),
+    json_object('k','m','id', m.id, 'a', json_extract(m.own,'$.agent'), 'm', json_extract(m.own,'$.modelID'), 'e', json_extract(m.own,'$.variant'),
+      case when m.uid in (select message_id from comps where by_whom = 1) then 'ct' else 'ts' end,
+        strftime('%Y-%m-%dT%H:%M:%fZ', coalesce(json_extract(m.data,'$.time.completed'), m.mt) / 1000.0, 'unixepoch'),
       'u', json_object('i', coalesce(json_extract(m.data,'$.tokens.input'),0),
         'o', coalesce(json_extract(m.data,'$.tokens.output'),0) + coalesce(json_extract(m.data,'$.tokens.reasoning'),0),
         'cr', coalesce(json_extract(m.data,'$.tokens.cache.read'),0),
         'cc', coalesce(json_extract(m.data,'$.tokens.cache.write'),0))), null, 0
-  from msgs m where m.role = 'assistant' and coalesce(json_extract(m.data,'$.tokens.total'),
+  from (select *, case when coalesce(json_extract(data,'$.summary'),0) = 0 then data end own from msgs) m
+  where m.role = 'assistant' and coalesce(json_extract(m.data,'$.tokens.total'),
     json_extract(m.data,'$.tokens.input'), 0) > 0
   union all
   -- An error other than an abort.
@@ -87,11 +102,10 @@ ev as (
     and json_extract(m.data,'$.error.name') <> 'MessageAbortedError'
   union all
   -- The end of a turn: an abort, or the last reply's stop.
-  select f.un, u.t, u.id, 4, 9e15, '', '',
-    case when f.err = 'MessageAbortedError' then json_object('k','i','ts', strftime('%Y-%m-%dT%H:%M:%fZ', coalesce(f.done, u.t) / 1000.0, 'unixepoch'))
-      else json_object('k','d','ms', coalesce(f.done, u.t) - u.t, 'ts', strftime('%Y-%m-%dT%H:%M:%fZ', coalesce(f.done, u.t) / 1000.0, 'unixepoch')) end, null, 0
-  from fin f join win u on u.n = f.un
-  where f.err is not null or (f.done is not null and f.finish is not null and f.finish <> 'tool-calls')
+  select e.un, e.t, e.id, 4, 9e15, '', '',
+    case when e.stopped then json_object('k','i','ts', strftime('%Y-%m-%dT%H:%M:%fZ', e.at / 1000.0, 'unixepoch'))
+      else json_object('k','d','ms', e.at - e.t, 'ts', strftime('%Y-%m-%dT%H:%M:%fZ', e.at / 1000.0, 'unixepoch')) end, null, 0
+  from ended e
   union all
   -- The line after the last finished turn.
   select s.un, u.t, u.id, 5, 9e15, '', '', json_object('k','settle','id',u.id), null, 0
@@ -102,10 +116,16 @@ ev as (
   union all
   select -1, 0, '', -1, 0, '', '', json_object('k','title','t', title), null, 0
   from session where id=:sid and title not like 'New session%')
+-- A prompt with nothing typed is no row: "on" says that what follows is the turn's above, which goes
+-- on (go), or has ended (end: a /compact with its summary begun). ts: when, where the turn ends with
+-- this prompt's answer, whose "d" has the time from here on alone.
 select case
-  when ord = 0 and comp > 0 then json_object('k','c','ts', json_extract(line,'$.ts'))
+  when ord = 0 and (comp > 0 or (imgs = '[]' and json_extract(line,'$.t') = '')) then json_object('k','on',
+    'st', case when comp <> 1 then 'go' when un in (select un from fin) then 'end' end,
+    'ts', case when un in (select un from ended where not stopped) then json_extract(line,'$.ts') end)
+    || case when comp > 0 then char(10) || json_object('k','c','ts', json_extract(line,'$.ts')) else '' end
   when ord = 0 and imgs <> '[]' then json_patch(line, json_object('img', json(imgs), 'u', mid))
   else line end
 from ev
-where not (ord = 0 and comp = 0 and imgs = '[]' and json_extract(line,'$.t') = '')
+where not (ord = 0 and comp = 0 and imgs = '[]' and json_extract(line,'$.t') = '' and un not in (select un from fin))
 order by un, ord <= 0 desc, ord >= 4, mt, mid, ord, pid;
