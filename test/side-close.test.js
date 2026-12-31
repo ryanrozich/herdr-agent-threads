@@ -116,6 +116,12 @@ test("v in a Pinned column whose Chat closed goes to the terminal, and the colum
   const [col] = w.side;
   H.state.props = col.props;
   const at = H.log.length;
+  // Not while the Inspector moves: its Chat is closed for a moment then.
+  H.state.shared["threads.dockMove"] = { t4: { id: "m", to: "bottom", mode: "tab", at: Date.now(), before: [] } };
+  col.v.key(keyEv("v"), col.cx);
+  col.cx.flush(50);
+  expect(H.log.slice(at).filter(([k]) => k === "run")).toEqual([]);
+  H.state.shared["threads.dockMove"] = {};
   col.v.key(keyEv("v"), col.cx);
   col.cx.flush(50);
   expect(H.log.slice(at).filter(([k, n]) => k === "run" && n === "pane.focus").map((x) => x[2].pane ?? x[2].terminal)).toEqual(["p1"]);

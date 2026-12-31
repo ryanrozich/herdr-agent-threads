@@ -6658,7 +6658,7 @@ export default class Threads extends View {
     if (this.pinnedPane) {
       const main = this.mainPane();
       if (main) run("pane.focus", { pane: main.pane });
-      else this.focusTerminal(cx);
+      else if (!this.dockMoving()) this.focusTerminal(cx);
       return true;
     }
     // An ask past its time ends at the press (splitBusy), before anything below reads it.

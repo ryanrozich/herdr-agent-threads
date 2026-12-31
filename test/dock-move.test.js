@@ -337,11 +337,11 @@ test("a side pane does not close itself for its Chat's absence while a move is u
   expect(insp.v.mainSeen).toBe(true);
   H.state.shared[MOVES] = { t4: { id: "m", to: "bottom", mode: "tab", at: Date.now(), before: [] } };
   H.state.shared[CHATS] = {};
+  H.focusNow = { pane: "p1", terminal: "t4" };
   const from = H.log.length;
   insp.v.autoPinned(insp.cx);
   expect(runs({ from }, "pane.close")).toEqual([]);
   H.state.shared[MOVES] = {};
-  H.focusNow = { pane: "p1", terminal: "t4" };
   insp.v.autoPinned(insp.cx);
   expect(runs({ from }, "pane.close")).toEqual([{ pane: "p3" }]);
 });
@@ -369,6 +369,7 @@ test("the new pane left with no Chat after the old one closed stays open, as an 
   bottom.cx.flush(200);
   expect([bottom.v.alone, bottom.v.moveDone]).toEqual([true, true]);
   bottom.v.mainSeen = true;
+  H.focusNow = { pane: "p1", terminal: "t4" };
   bottom.v.autoPinned(bottom.cx);
   expect(runs({ from }, "pane.close")).toEqual([]);
 });
