@@ -234,6 +234,15 @@ test("startOf: the first time in the file, and none for a fork that begins with 
   expect([startOf(text(...own), true), startOf(text({ type: "fork-context-ref" }, ...own), true)]).toEqual([null, T0 + 5000]);
 });
 
+test("an agent that is known to be a fork only later has no start time from then on", async () => {
+  const S = session();
+  const started = async () => (await S.ask()).agents.map((a) => a.started);
+  S.put("af1", null, [user(1, "The caller's prompt"), says(2, "The caller's answer")], 9);
+  expect(await started()).toEqual([T0 + 1000]);
+  writeFileSync(S.path("af1").replace(/jsonl$/, "meta.json"), JSON.stringify(sub("Copied", { isFork: true })));
+  expect(await started()).toEqual([null]);
+});
+
 test("the request's fields are checked, and hello names the op and its bounds", () => {
   const why = (x) => check({ id: 1, v: 2, op: "agents", file: "/w/s.jsonl", harness: "claude", ...x })?.message ?? null;
   expect(why({})).toBe(null);

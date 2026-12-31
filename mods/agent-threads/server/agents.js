@@ -134,8 +134,8 @@ export function createAgents() {
     }
     return got;
   });
-  // A file's beginning stays as it is while the file grows.
-  const started = (path, st, fork) => once(`${path}\n`, `${st.ino}`, async () => {
+  // A file's beginning stays as it is while the file grows. That it is a fork's can be known later.
+  const started = (path, st, fork) => once(`${path}\n`, `${st.ino}.${fork}`, async () => {
     const text = await part(path, 0, Math.min(st.size, HEAD));
     return text == null ? undefined : startOf(text, fork) ?? undefined;
   });
@@ -282,7 +282,7 @@ const ASKED = "[Workflow harness — user request]";
 export function agentEvent({ team, from }) {
   // A run's agent gets the person's request to the run first and then its own task: one prompt.
   let asked = null;
-  return (e) => {
+  const read = (e) => {
     if (e.k === "p" && !e.cmd && typeof e.t === "string") {
       if (e.o === "peer" && !e.n && SENT.test(e.t)) e = { ...e, n: from, t: said(e.t) };
       else if ((e.o ?? "human") === "human" && !(team && !/^\s*<(teammate|agent)-message\b/.test(e.t))) e = { ...e, o: "peer", n: from, t: e.t.replace(FRAME, "$1\n") };
@@ -293,4 +293,7 @@ export function agentEvent({ team, from }) {
     asked = null;
     return e.k === "p" && e.o === "peer" ? { ...e, ts: was.ts, t: `${was.t}\n\n${e.t}` } : [was, e];
   };
+  // The file is read from its start again (restartSession): what was held is the old file's.
+  read.again = () => { asked = null; };
+  return read;
 }

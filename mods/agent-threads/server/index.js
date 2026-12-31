@@ -429,6 +429,7 @@ export function restartSession(e) {
   const s = e.s;
   Object.assign(s, newSession(s.id, s.file), { version: s.version + 1, clock: s.clock, senders: s.senders ?? null, loaded: false, partial: false });
   e.base = s.version;
+  e.event?.again();
   // The old file's tail is not the new file's.
   if (e.tail) e.tail = null;
   // Its ledger rows hold the old file's turns, which heldBytes does not count.

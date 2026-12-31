@@ -208,10 +208,14 @@ function serveConn(socket, head, server, tokenOk, track, known, conns) {
       if (req.credits) credits = req.credits;
       // One of the session's agents is looked up first; the subscription begins when it is found.
       if (req.agent != null) {
+        // Past the request's deadline it is refused, and a late answer begins nothing.
+        let over = false;
+        const refuse = (code, message) => { if (!over && !ended) write(JSON.stringify(failure(idOf(req), code, message, req.v))); over = true; };
+        const timer = req.deadline_ms == null ? null : setTimeout(() => refuse("timeout", "the request ran past its deadline"), req.deadline_ms);
         track(server.sided(req).then((own) => {
           if (!own) throw new Error(NO_AGENT);
-          if (!ended) subscribed(own);
-        }).catch((err) => { if (!ended) write(JSON.stringify(failure(idOf(req), "read_failed", err.message, req.v))); }));
+          if (!over && !ended) subscribed(own);
+        }).catch((err) => refuse("read_failed", err.message)).finally(() => clearTimeout(timer)));
         return;
       }
       subscribed(req);
