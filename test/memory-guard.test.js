@@ -250,7 +250,7 @@ test("a subagent sent on from a later turn keeps its record when the turn that l
     apply(s, { k: "u", n: "Agent", id: `toolu_${i}_again`, ts: ts(i), in: "go on with the cart test" });
     apply(s, { k: "r", id: `toolu_${i}_again`, a: "agent-shared", st: "async_launched" });
   });
-  expect(s.agents.get("toolu_39_again")).toBe(s.agents.get("toolu_1_again"));
+  expect(s.agents.get("toolu_39_again")).not.toBe(s.agents.get("toolu_1_again"));
   expect(cut(s)).toBeGreaterThan(20);
   expect(s.agents.has("toolu_1_again")).toBe(false);
   // Its notification still reaches the record the kept turn's row reads.

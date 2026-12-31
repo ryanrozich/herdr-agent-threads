@@ -218,7 +218,7 @@ test("a read that began before the reader came back to the tab is read again, ho
   expect([v.dsteps.from >= v.swant.at, v.stepsDue(), v.stepsBusy()]).toEqual([true, false, false]);
 });
 
-test("a session that came from a session server, whose subagent records are copies, still names its subagent's transcript", async () => {
+test("a session that came from a session server, whose subagent records are copies, or one with a newer call for it, still names its subagent's transcript", async () => {
   const file = writeSession(dir, "copied");
   const { v, call, read, agent } = await pane(PLACES[1], file);
   // As the wire form leaves them: the record under the subagent's id is no longer the same
@@ -230,6 +230,9 @@ test("a session that came from a session server, whose subagent records are copi
   call(agent());
   const c = await read();
   expect([body(c)[0], v.trajReport().tabs.steps.file]).toEqual(["15 steps, 12 calls · 1 failed · 12.3k tok · 4m 10s", subPath(file)]);
+  // The subagent's id has its newest call's record: this row's call was an earlier one.
+  s.agentIds = new Map([...s.agentIds].map(([k, a]) => [k, { ...a, id: "toolu_newer" }]));
+  expect(v.stepsWant(agent()).file).toBe(subPath(file));
 });
 
 test("a long run says how many of its steps are shown, and a transcript that is not on disk says so", async () => {

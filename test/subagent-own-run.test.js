@@ -12,6 +12,8 @@ setup();
 setDefaultTimeout(60000);
 const { newSession, apply } = await import(`${modDir}/core/turns.js`);
 const { detailOf } = await import(`${modDir}/ledger.js`);
+const { dropAgents } = await import(`${modDir}/budget.js`);
+const { trajectory } = await import(`${modDir}/core/trajectory.js`);
 const { callTiming } = await import(`${modDir}/core/timing.js`);
 const { ledgerBuild } = await import(`${modDir}/core/ledger.js`);
 
@@ -34,8 +36,9 @@ const go = [user(0, "Check the calendar")];
 let n = 0;
 // The subagent's row of the session these lines make: state, tokens and time.
 function row(lines, nojq) { const one = sub(lines, nojq); return [one.sub.state, one.sub.tokens, one.dur ?? null]; }
+// going: the newest turn is running.
 const sub = (lines, nojq) => subs(lines, nojq)[0];
-const subs = (lines, nojq) => heads(lines, nojq).flatMap((h) => h.steps).filter((x) => x.sub);
+const subs = (lines, nojq) => heads(lines, nojq, true).flatMap((h) => h.steps).filter((x) => x.sub);
 const heads = (lines, nojq, going = false) => ledgerBuild([read(lines, nojq)], { agent: "claude", going }).rows.filter((x) => x.kind === "trh");
 function read(lines, nojq) {
   const file = join(dir, `s${n++}.jsonl`);
@@ -43,6 +46,7 @@ function read(lines, nojq) {
   const r = spawnSync("sh", [join(modDir, "core/extract.sh"), file, "0", "1048576", "claude"], { encoding: "utf8", env: { ...process.env, THREADS_NOJQ: nojq ? "1" : "0" } });
   const s = newSession("s", file);
   for (const l of r.stdout.split("\n")) if (l.startsWith("{")) apply(s, JSON.parse(l));
+  s.loaded = true;
   return s;
 }
 const OWN = ["completed", 21000, 48000];
@@ -108,11 +112,54 @@ test("a second Agent call that goes on with the subagent leaves the first call's
   expect(both([go, started(1), more(100, done)])).toEqual([[null, null, null], LATER]);
   // Each call still names the subagent, for its Steps tab and the export.
   const s = read([go, ran(1), more(100, done)]);
-  expect([...s.agents.values()].map((a) => a.of)).toEqual(["helper1", "helper1"]);
+  const cells = trajectory(s, s.turns[0]).groups.flatMap((g) => g.cells).filter((c) => c.subagent);
+  expect(cells.map((c) => c.subagent.agent)).toEqual(["helper1", "helper1"]);
+});
+
+test("a call whose result states no status takes an end that names no call", () => {
+  // As an older result reads: the subagent's name alone.
+  const s = newSession("s", "/x/s.jsonl");
+  for (const e of [{ k: "p", o: "human", t: "Go", ts: at(0) }, { k: "u", n: "Agent", id: "call-1", in: "x", ts: at(1) }, { k: "r", id: "call-1", a: "helper1", m: null, st: null },
+    { k: "n", a: "helper1", st: "completed", ms: 48000, tok: 21000, c: null }]) apply(s, e);
+  expect(s.agents.get("call-1")).toMatchObject({ st: "completed", ms: 48000, tok: 21000 });
+});
+
+test("two background calls for one subagent each take their own end, in either order", () => {
+  const two = [go, started(1), use(30, "call-2", "Agent", { description: "Leap years", prompt: "And the leap years", run_in_background: true }),
+    result(31, "call-2", { isAsync: true, status: "async_launched", agentId: "helper1" })];
+  const both = (...more) => subs([two, ...more]).map((x) => [x.sub.state, x.sub.tokens, x.dur ?? null]);
+  const RUNS = ["running", null, null], one = note(60, "call-1", 48000, 21000), next = note(130, "call-2", 9000, 30000);
+  const LATER = ["completed", 30000, 9000];
+  expect(both()).toEqual([RUNS, RUNS]);
+  expect(both(one)).toEqual([OWN, RUNS]);
+  expect(both(one, next)).toEqual([OWN, LATER]);
+  expect(both(next)).toEqual([[null, null, null], LATER]);
+  expect(both(next, one)).toEqual([OWN, LATER]);
+  // With no call named, the ends are taken in the order they come.
+  expect(both(note(60, null, 48000, 21000))).toEqual([OWN, RUNS]);
+  expect(both(note(60, null, 48000, 21000), note(130, null, 9000, 30000))).toEqual([OWN, LATER]);
+});
+
+test("an end is still known for a subagent's after a trim let go of its newest call", () => {
+  const s = read([go, ran(1)]);
+  apply(s, { k: "d", ts: at(60), ms: 60000 });
+  // A second call no step lists, as a wake-up's: it ended.
+  apply(s, { k: "r", id: "call-2", a: "helper1", st: "completed", ms: 9000 });
+  const first = s.agents.get("call-1");
+  expect(s.agentIds.get("helper1")).not.toBe(first);
+  for (let i = 1; i < 30; i++) { apply(s, { k: "p", o: "human", t: `step ${i}`, ts: at(100 * i) }); apply(s, { k: "t", t: "Done.", ts: at(100 * i + 1) }); apply(s, { k: "d", ms: 1000, ts: at(100 * i + 2) }); }
+  s.turns.splice(1, 5);
+  dropAgents(s);
+  expect([s.agents.has("call-2"), s.agentIds.get("helper1")]).toEqual([false, first]);
 });
 
 test("a run whose end was never written is over once a later run has ended", () => {
-  expect(row([go, started(1), again(100, "call-2"), note(130, "call-2", 9000, 30000)])).toEqual([null, null, null]);
+  const lines = [go, started(1), again(100, "call-2"), note(130, "call-2", 9000, 30000)];
+  expect(row(lines)).toEqual([null, null, null]);
+  for (const going of [false, true]) {
+    const r = heads(lines, false, going)[0].steps.find((x) => x.sub);
+    expect([r.status, r.noResult, detailOf(r).fields.find(([k]) => k === "Result")[1]]).toEqual(["no result", true, "No result"]);
+  }
 });
 
 test("a background run still going says so in its detail and its Timing tab, and its call went well", () => {

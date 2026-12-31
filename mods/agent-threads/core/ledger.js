@@ -199,7 +199,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // in the foreground that got no result and no state at all (its agent was killed while it
       // ran): its row is unfinished (subOpen) and says so, as a direct call's does.
       const subNone = subOpen && c.subagent.state == null;
-      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)) {
+      // One in the background with no state is over (core/turns.js runsOver), in a running turn too.
+      const lost = Boolean(c.subagent?.bg) && c.subagent.state == null;
+      if (r.sub && !failed && !reading && (lost || (!live && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)))) {
         r.sub = { ...r.sub, state: null };
         r.status = "no result";
         r.noResult = true;
@@ -212,7 +214,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // One started in the background came back at once: with no figure of its run, its time is not known.
       const ms = c.subagent?.ms ?? (c.start != null && !c.subagent?.bg && c.end != null ? c.end - c.start : null);
       if (Number.isFinite(ms)) r.dur = ms;
-      else if (!r.open && !r.reading && !(r.sub?.bg && ended) && (r.lk === "tool" || r.lk === "subagent" || r.lk === "failed")) r.durQ = true;
+      else if (!r.open && !r.reading && (r.lk === "tool" || r.lk === "subagent" || r.lk === "failed")) r.durQ = true;
     } else if (c.kind === "more") {
       calls += c.count;
       r.lk = "more";

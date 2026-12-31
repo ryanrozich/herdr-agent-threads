@@ -614,6 +614,19 @@ function closeOpen(s, cur, end, e) {
 // launches and notices (r, n) change what an open turn's subagent group shows: s.agentVer.
 const NO_TURN = new Set(["title", "an", "ctx", "settle", "b", "r", "n", "w"]);
 
+// The first call of subagent id whose run is still going, or null.
+function runOf(s, id) {
+  for (const a of s.agents?.values() ?? []) if (a.of === id && a.st === "running") return a;
+  return null;
+}
+// A run of a subagent has ended (r: its record, or one of no call): the runs before it are over
+// too, and how one went whose own end was not read is not known.
+function runsOver(s, r) {
+  for (const a of s.agents?.values() ?? []) {
+    if (a === r) return;
+    if (a.of === r.of && a.st === "running") a.st = null;
+  }
+}
 // Applies one extractor event to a session, in file order. Every turn the event may have
 // changed (the newest, every open one, any linkAnswer marks) takes the session's version as
 // its own (turn.v), so a view can keep what it built for a turn until that turn changes.
@@ -777,24 +790,18 @@ function applyOne(s, e) {
       if (typeof e.id !== "string" || typeof e.a !== "string") return;
       s.agents ??= new Map();
       s.agentIds ??= new Map();
-      let a = s.agentIds.get(e.a);
-      // Another call goes on with a subagent whose run has ended, or whose end was never read (then
-      // it has none): the call before keeps its own run's record. Two that both run share one.
-      if (a?.id && a.id !== e.id && !(a.st === "running" && e.st === "async_launched")) {
-        if (a.st === "running") a.st = null;
-        a = null;
-      }
-      a ??= { st: null, ms: null, tok: null };
+      // Each call has a record of its own, also one that goes on with a subagent another call
+      // started; agentIds has the newest. An end read before its call's start waits there with no id.
+      const was = s.agentIds.get(e.a);
+      const a = was && (was.id === e.id || (!was.id && (!was.by || was.by === e.id))) ? was : { st: null, ms: null, tok: null };
       a.id = e.id;
       a.of = e.a;
       a.m = typeof e.m === "string" ? e.m : null;
-      // The end read before it was of another call's run.
-      if (a.by && a.by !== e.id) Object.assign(a, { st: null, ms: null, tok: null, by: undefined });
       if (!a.st && typeof e.st === "string") a.st = e.st === "async_launched" ? "running" : e.st;
       // Started in the background, its call comes back at once (bg). Run in the foreground, the result
       // is the run's end, with its own time and tokens.
       if (e.st === "async_launched") a.bg = true;
-      else if (typeof e.st === "string") a.by ??= e.id;
+      else if (typeof e.st === "string") { a.by ??= e.id; runsOver(s, a); }
       if (Number.isFinite(e.ms)) a.ms ??= e.ms;
       if (Number.isFinite(e.tok)) a.tok ??= e.tok;
       s.agents.set(e.id, a);
@@ -810,18 +817,18 @@ function applyOne(s, e) {
         a = { st: null, ms: null, tok: null, id: null, m: null };
         s.agentIds.set(e.a, a);
       }
-      // A subagent written to again runs again, and each run ends with a notification: the call that
-      // started it keeps its own run's end. c: the call whose run ended, null where Claude Code names
-      // none (then the first end is the call's). An event with no c at all is always the call's.
-      if (e.c === undefined || !a.id || (e.c ?? (a.by === undefined ? a.id : null)) === a.id) {
-        a.st = String(e.st);
-        if (Number.isFinite(e.ms)) a.ms = e.ms;
-        if (Number.isFinite(e.tok)) a.tok = e.tok;
-        if (e.c !== undefined) a.by = e.c ?? a.id;
-      } else if (a.st === "running") {
-        // A later one has ended, so this one is over too: how it went is not known.
-        a.st = null;
+      // A subagent written to again runs again, and each run ends with a notification: a call that
+      // started one keeps its own run's end. c: the call whose run ended, null where Claude Code names
+      // none (then it is the first run still going). An event with no c at all is the newest call's.
+      const own = e.c ? s.agents?.get(e.c) : e.c === null ? runOf(s, e.a) : null;
+      const r = own?.of === e.a ? own : e.c === undefined || !a.id || (e.c === null && a.by === undefined) ? a : null;
+      if (r) {
+        r.st = String(e.st);
+        if (Number.isFinite(e.ms)) r.ms = e.ms;
+        if (Number.isFinite(e.tok)) r.tok = e.tok;
+        if (e.c !== undefined) r.by = e.c ?? r.id;
       }
+      if (e.c && a.id) runsOver(s, r ?? { of: e.a });
       // For the prompt line that carries it, next ("p"): a launched subagent's notification.
       s.noteAt = a.id ? s.version : null;
       return;
