@@ -185,6 +185,10 @@ const KIND_WORDS = {
 export function noticeTurn(turn) {
   return (turn?.sender?.kind === "task-notification" || turn?.self === true) && !String(turn.prompt ?? "").trim();
 }
+// A turn's message as the pane shows it. A turn that began before the part of a very large file
+// read so far (headless: endwin.js marks it) has none until the rest is read, and says so.
+export const HEADLESS = "Loading the message…";
+export const messageOf = (turn) => (turn?.headless ? HEADLESS : turn?.prompt);
 // A typed prompt a sender rule matched says so ("matched by rule"), whatever kind the rule
 // gave it: the session has no sender for it, only the rule's reading of its text.
 export function kindWords(sender) {
