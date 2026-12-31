@@ -11594,7 +11594,7 @@ export default class Threads extends View {
       .child(div().flex_none().size(7).rounded(4).bg(color))
       .child(this.stateWord(t, st, color));
   }
-  // The word. A narrow pane cuts a full machine's name, never "is busy".
+  // A narrow pane cuts a machine's name, never "is busy".
   stateWord(t, st, color) {
     const word = (el, s) => el.text_size(12).text_color(st.tone === "blocked" ? color : t.muted).child(s);
     return st.who ? h_flex().min_w(0).child(word(div().min_w(0).max_w(160).truncate(), st.who)).child(word(div().flex_none(), "\u00a0is busy")) : word(div().flex_none(), st.word);
@@ -11635,7 +11635,7 @@ export default class Threads extends View {
   // replies carry no name.
   badgeTip() {
     const st = this.compact() ? this.agentStateNow() : null;
-    return st ? `${st.word}: ${this.stateTip(st)} · ${STATE_CLICK} · ${this.bindingTip()}` : this.bindingTip();
+    return st ? `${st.tip ?? `${st.word}: ${this.stateTip(st)}`} · ${STATE_CLICK} · ${this.bindingTip()}` : this.bindingTip();
   }
   bindingTip() {
     const s = this.current();

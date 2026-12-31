@@ -38,8 +38,8 @@ export const BUSY_MS = 900;
 const waits = () => (windowState().busy ??= new Set());
 
 // How long the machine refuses a session's follow before the Chat says so, and how long after the last
-// refusal it still counts as refused. One comes at once and the next try about 2 s later, so a follow with
-// no refusal for longer runs there.
+// refusal one that is out still counts as refused. A refusal comes at once and the next try about 2 s
+// later, so a follow with none for longer runs there.
 export const FULL_MS = 10000;
 export const FULL_GAP_MS = 5000;
 
@@ -61,13 +61,14 @@ export function whenFree(ask, of = null) {
     const f = of && followsOf(of);
     const go = async () => {
       tries++;
+      const since = f && refused(f) ? f.full.since : null;
       if (f) f.goes++;
       try {
         const r = await ask();
         if (f) f.full = null;
         yes(r);
       } catch (e) {
-        if (f && isBusy(e)) f.full = { since: refused(f) ? f.full.since : Date.now(), at: Date.now(), why: words(e) };
+        if (f) f.full = isBusy(e) ? { since: since ?? Date.now(), at: Date.now(), why: words(e) } : null;
         if (isBusy(e) && tries < BUSY_TRIES) waits().add({ go, at: Date.now() });
         else no(busyError(e) ?? e);
       } finally { if (f) f.goes--; }
@@ -75,7 +76,9 @@ export function whenFree(ask, of = null) {
     go();
   });
 }
-const refused = (f, now = Date.now()) => Boolean(f.full) && now - f.full.at < FULL_GAP_MS;
+// It counts until a follow runs there again. Every ten minutes the machine itself is asked anew (main.js
+// MACHINE_MS), and a full one refuses that for some 20 s, with no follow sent.
+const refused = (f, now = Date.now()) => Boolean(f.full) && (!f.goes || now - f.full.at < FULL_GAP_MS);
 // Whether that refusal is what ended the last read of s, whose turns are shown. The Chat has no banner for
 // it, which would push the turns: it says so in the state's place (busyState), and only where the turns
 // shown may be behind, not while a follow brings the new ones.

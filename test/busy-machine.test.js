@@ -152,8 +152,10 @@ test("a pane whose follow is refused for 10 seconds says that the machine is bus
   expect([seen.length, seen.at(-1), v.current().turns.length]).toEqual([2, BUSY, 3]);
   draw(v, cx);
   expect(lines()).toBe(place);
-  // It stays while the commands give up and are made anew.
-  for (const until = Date.now() + 14000; Date.now() < until; await sleep(100)) expect(top(v)).toEqual(BUSY);
+  // It stays while the commands give up and are made anew, and while the machine itself is asked anew,
+  // as every ten minutes: no follow is sent then.
+  windowState().machines.get("m1").at -= 11 * 60 * 1000;
+  for (const until = Date.now() + 18000; Date.now() < until; await sleep(100)) expect(top(v)).toEqual(BUSY);
   m.full = false;
   expect(await waitFor(() => v.current().turns.length === 4 && !v.reading, 15000)).toBe(true);
   expect([top(v)[0], said.has("lost")]).toEqual(["Done", false]);
@@ -178,8 +180,11 @@ test("a session says that its machine is busy only while its own follow is refus
   const word = (at = now) => busyState(s, at)?.word ?? null;
   f.full = { since: now - FULL_MS, at: now, why: SAID };
   expect(busyState(s, now)).toEqual({ word: CARD[0], who: "m1", tone: "dim", tip: CARD.join(". ") });
-  // Not refused any more: the follow runs.
-  expect(word(now + FULL_GAP_MS)).toBe(null);
+  // It counts until a follow runs there again.
+  expect(word(now + 10 * FULL_GAP_MS)).toBe(CARD[0]);
+  f.goes = 1;
+  expect([word(now + FULL_GAP_MS - 1), word(now + FULL_GAP_MS)]).toEqual([CARD[0], null]);
+  f.goes = 0;
   f.full = { since: now - FULL_MS + 1, at: now, why: SAID };
   expect(word()).toBe(null);
   // A read beside a follow that runs, and one with none.
@@ -195,6 +200,7 @@ test("a session says that its machine is busy only while its own follow is refus
   const tick = (at) => { askFree(pane, { notify: () => { drawn++; } }, at); return drawn; };
   s.error = null;
   f.full = { since: now, at: now + FULL_MS, why: SAID };
+  f.goes = 1;
   expect([tick(now + FULL_MS - 1), tick(now + FULL_MS), tick(now + FULL_MS + 1), tick(now + FULL_MS + FULL_GAP_MS), tick(now + FULL_MS + FULL_GAP_MS + 1)]).toEqual([0, 1, 1, 2, 2]);
   // What a follow leaves on its session: refused, then let in, then answered.
   let room = false, end;
@@ -214,6 +220,10 @@ test("a session says that its machine is busy only while its own follow is refus
   expect(of.goes).toBe(1);
   end("x");
   expect([await p, of.goes, of.full]).toEqual(["x", 0, null]);
+  // Any other fault ends it: the machine is not full then.
+  of.full = { since: now, at: Date.now(), why: SAID };
+  await whenFree(() => { throw new Error("hc exec: machine m1 is not connected"); }, key).catch(() => null);
+  expect([of.goes, of.full]).toEqual([0, null]);
 });
 
 test("a narrow pane cuts the machine's name and never the words after it", async () => {
@@ -231,6 +241,9 @@ test("a narrow pane cuts the machine's name and never the words after it", async
   expect(say(s.on)).toContain("truncate");
   expect(say("\u00a0is busy")).toContain("flex_none");
   expect(say("\u00a0is busy")).not.toContain("truncate");
+  // In a narrow Pinned view the badge says it, once.
+  v.width = 300;
+  expect(v.badgeTip()).toStartWith(`${s.on} is busy. Herdr runs`);
   expect(calls.find((e) => e[0] === "tooltip")[1]).toBe(`${s.on} is busy. ${CARD[1]} · click to go to the terminal (t)`);
 });
 
