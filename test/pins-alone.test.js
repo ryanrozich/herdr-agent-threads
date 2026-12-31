@@ -189,6 +189,28 @@ test("a pin that is gone takes one request, says so, and loads nothing", async (
   expect([asked(w.st).length, older(w.st).length]).toEqual([2, 0]);
 });
 
+test("the list says that a pin is gone once the server said so, with nothing else new in the session", async () => {
+  const w = await chatAndPins(700);
+  setPins(w, [pinOn(300, "never sent"), pinOn(701, "not yet")]);
+  const lines = () => w.side.v.rows().map((r) => r.text);
+  expect(lines()).toEqual(["1 · #300 · reading this session…", "2 · #701 · reading this session…"]);
+  const was = [w.s.version, w.s.turns.length, w.side.v.pinVer];
+  await settle(w);
+  expect(lines()).toEqual(["1 · #300 is no longer in this session. Click to unpin it.", "2 · #701 is no longer in this session. Click to unpin it."]);
+  // The answer was all that was new: no turn came or changed that would have made the rows anew.
+  expect([w.s.version, w.s.turns.length, w.side.v.pinVer]).toEqual(was);
+  // Looked at again with nothing new, the rows stay as they are.
+  const key = w.side.v.rowsKey;
+  await settle(w);
+  lines();
+  expect(w.side.v.rowsKey).toBe(key);
+  // The turn of one of them comes after all: it is shown, and only the other one's line stays.
+  appendFileSync(w.file, turnLines(701, 701, { prompt: () => "not yet" }));
+  await read(w);
+  expect(w.side.v.rows().filter((r) => r.kind === "turn").map((r) => r.turn.prompt)).toEqual(["not yet"]);
+  expect(lines().filter(Boolean)).toEqual(["1 · #300 is no longer in this session. Click to unpin it."]);
+});
+
 test("a pin whose number is another turn's by now is found by its id", async () => {
   const w = await chatAndPins(700);
   setPins(w, [pinOn(300, undefined, { n: 9999 }), pinOn(200, undefined, { n: null })]);
