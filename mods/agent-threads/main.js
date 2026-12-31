@@ -203,7 +203,7 @@ import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
 import { askLocate } from "./locateask.js";
-import { askFree, busyError, noRoom, noteBusy, whenFree } from "./busy.js";
+import { askFree, busyError, busySaid, noRoom, noteBusy, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
 import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
@@ -12494,7 +12494,7 @@ export default class Threads extends View {
     // The machine gave no answer: one banner, whether the lookup or the read found out.
     const lost = this.lostSpec(t);
     if (lost) out.push(lost);
-    else if (cur?.error && (cur.loaded || cur.turns.length)) out.push([t?.blocked, "alert", "Could not read the transcript", cur.error, () => [this.retryButton(t)]]);
+    else if (cur?.error && (cur.loaded || cur.turns.length)) out.push([t?.blocked, "alert", ...(busySaid(cur.on, cur.error) ?? ["Could not read the transcript", cur.error]), () => [this.retryButton(t)]]);
     return out;
   }
 
@@ -12542,13 +12542,13 @@ export default class Threads extends View {
         .child(mark(h.key, 12))
         .child(h.key === "claude" ? "Claude Code" : h.name)), true);
     if (r.kind === "gone" && !s) return this.empty(t, "circle-x", "Terminal closed", `${this.terminal} is gone, and nothing was read from it.`, null, this.closeButtons(t));
-    if (r.kind === "error" && !s) return this.empty(t, "alert", "Something went wrong", r.error);
+    if (r.kind === "error" && !s) return this.empty(t, "alert", ...(busySaid(r.on, r.error) ?? ["Something went wrong", r.error]));
     if (r.kind === "none" && !s) return this.notFound(t, r);
     const noTurns = () => this.empty(t, mark(this.agent().key, 36) ?? "messages", "No turns yet", `Send a prompt to ${this.agent().cmd} in ${this.terminal ?? "its terminal"}. Each prompt and its final reply will show up here.`, "Threads only reads the session. It never types into the terminal.");
     if (r.kind === "pending" && !s) return noTurns();
     if (this.refusedNow()) return this.refusedView(t);
     if (s && !s.loaded && s.error && s.turns.length === 0)
-      return this.empty(t, "alert", "Couldn't read this session", s.error, s.lost ? lostFoot(s.lost) : null, [this.retryButton(t), ...this.closeButtons(t)]);
+      return this.empty(t, "alert", ...(busySaid(s.on, s.error) ?? ["Couldn't read this session", s.error]), s.lost ? lostFoot(s.lost) : null, [this.retryButton(t), ...this.closeButtons(t)]);
     const gate = this.openGate(t, s, cx);
     if (gate) return gate;
     if (s && !s.loaded && s.turns.length === 0)
