@@ -1753,6 +1753,7 @@ export default class Threads extends View {
     // still runs (budget.js stopped).
     this.mem.clock = cx.timer.every(1000, (cx) => hostScope(() => {
       if (this.forgotten) return;
+      this.ownCx = cx; // a timer's cx redraws its own pane, wherever it is used
       // This copy is alive; the copies a reload replaced let go (budget.js sweepGhosts), unless
       // this timer itself was held up (a sleep). A read of the scripts that one of them began, or a
       // pane that closed, ended with it: it is made again.
@@ -3266,7 +3267,9 @@ export default class Threads extends View {
     // the copy was begun (remark marks s's own turns only). Whoever waits asks live() and compares
     // the rules again after it, with no wait between that and showing the copy.
     const marked = (t, cx) => { const rules = (t.senders = s.senders); return sliced(t.turns, (x) => markTurn(x, rules), cx); };
-    cx.spawn(async (cx) => {
+    cx.spawn(async (run) => {
+      // A push comes in the timer of the pane that opened the link, and run then redraws that pane.
+      const cx = this.ownCx ?? run;
       try {
         do {
           this.readAgain = false;
