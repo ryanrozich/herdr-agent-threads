@@ -245,6 +245,8 @@ async function callDetailPane(entry, { w = 600, rootH = 720, i = 0 } = {}) {
   const { v, cx } = await rowsPane([["Bash", "cd /work/docs-site && npm run lint"], ["Read", "src/cart.ts"], ["Bash", "bun run build"]], { w });
   v.rootH = rootH;
   v.tdetail = true;
+  // A call opens on Summary; what is tested here is Output.
+  v.dtab = "result";
   frame(v, cx);
   v.tsel = callRows(v)[i].key;
   frame(v, cx);
@@ -255,7 +257,7 @@ const LINT = { st: "ok", input: "cd /work/docs-site && npm run lint", whole: "cd
 const after = (c, id) => c.slice(Math.max(0, c.findIndex((e) => e[0] === "id" && e[1] === id)));
 const has = (c, id) => c.some((e) => e[0] === "id" && e[1] === id);
 
-test("under the list a call's detail has its heading line, Input and Output tabs with the line count, and opens on Output", async () => {
+test("under the list a call's detail has its heading line, Input and Output tabs with the line count, and Output has the $ line and the text", async () => {
   const { v, cx } = await callDetailPane(LINT);
   const c = frame(v, cx);
   expect(has(c, "th-traj-tabs")).toBe(true);
@@ -276,11 +278,13 @@ test("under the list a call's detail has its heading line, Input and Output tabs
 test("] and [ step the tabs, Input shows the whole input, and the tab picked stays for the next call", async () => {
   const { v, cx } = await callDetailPane(LINT);
   frame(v, cx);
-  // ] from Output is Timing, then Thinking (no text comes before this call), then round to Input.
+  // ] from Output is Timing, then Thinking (no text comes before this call), then round to Summary and Input.
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   expect(v.dtab).toBe("timing");
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   expect(v.dtab).toBe("thinking");
+  expect(v.ledgerAction("ltabNext", cx)).toBe(true);
+  expect(v.dtab).toBe("summary");
   expect(v.ledgerAction("ltabNext", cx)).toBe(true);
   let c = frame(v, cx);
   // The body's words: the input alone (the call's fields are the Timing tab's), tall or short.
@@ -309,6 +313,8 @@ test("] and [ step the tabs, Input shows the whole input, and the tab picked sta
   // Not read yet: the row's own text, and that it is reading.
   expect(parts().slice(0, 2)).toEqual(["src/cart.ts", "Reading…"]);
   expect(parts().filter((x) => x === "src/cart.ts").length).toBe(1);
+  expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
+  expect(v.dtab).toBe("summary");
   expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
   expect(v.dtab).toBe("thinking");
   expect(v.ledgerAction("ltabPrev", cx)).toBe(true);
