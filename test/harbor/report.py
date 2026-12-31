@@ -1,10 +1,11 @@
 """What Harbor accepts in our ATIF exports and what it sees (TRD-42). Run by test/harbor/run.sh.
 
-Usage: python -I report.py <folder>, where the folder holds nest-claude.json, nest-codex.json
-and codex.json. Prints a Markdown report. Exits 1 when Harbor's checker rejects a file, when a
-file does not load in Harbor's model, when a file's helpers or helper links are not what the
-synthetic session holds, or when a control does not come out as expected. A Harbor tool that
-reads only the main step list is reported, not failed.
+Usage: python -I report.py <folder>, where the folder holds nest-claude.json,
+nest-claude-inline.json, nest-codex.json and codex.json. Prints a Markdown report. Exits 1 when
+Harbor's checker rejects a file, when a file does not load in Harbor's model, when a file's
+helpers or helper links are not what the synthetic session holds, when the session loader or the
+trace exporter misses a helper's reply in the inline file, or when a control does not come out as
+expected. A Harbor tool that reads only the main step list is otherwise reported, not failed.
 """
 import json, subprocess, sys, tempfile
 from importlib.metadata import version
@@ -16,13 +17,15 @@ from harbor.models.trajectories import Trajectory
 from harbor.utils.trajectory_utils import compute_model_usage
 from harbor.utils.traces_utils import extract_conversations_from_trajectory
 
-FLAT_TICKET = "TRD-59"
+FLAT_OPTION = "--inline-helpers"
 SESSION = "00000000-0000-4000-8000-000000000000"
-# file, title, agent, Harbor's loader class, helpers expected anywhere in the tree
+# file, title, agent, Harbor's loader class, helpers expected anywhere in the tree, helpers
+# expected inline in the main step list
 INPUTS = [
-    ("nest-claude.json", "Claude session with two helpers", "claude", ClaudeCode, 2),
-    ("nest-codex.json", "Codex session with a child and a grandchild", "codex", Codex, 2),
-    ("codex.json", "Codex session with no helpers", "codex", Codex, 0),
+    ("nest-claude.json", "Claude session with two helpers", "claude", ClaudeCode, 2, 0),
+    ("nest-claude-inline.json", "Claude session with two helpers, inline", "claude", ClaudeCode, 0, 2),
+    ("nest-codex.json", "Codex session with a child and a grandchild", "codex", Codex, 2, 0),
+    ("codex.json", "Codex session with no helpers", "codex", Codex, 0, 0),
 ]
 failures = []
 
@@ -76,7 +79,20 @@ def what_tools_see(path, t, agent, loader):
     conv = extract_conversations_from_trajectory(path, meta)
     return native, json.dumps(conv), len(conv)
 
-def report(folder, name, title, agent, loader, want):
+# The inline file's helpers are steps of the main list, so both tools must see each one's reply.
+def inline_replies(name, t, native, conv, want):
+    replies = {}
+    for s in t.model_dump()["steps"]:
+        extra = s.get("extra") or {}
+        if extra.get("is_sidechain") and s["source"] == "agent" and s.get("message"):
+            replies[extra.get("agent_id")] = s["message"]
+    loader_n = sum(m in native for m in replies.values())
+    conv_n = sum(m in conv for m in replies.values())
+    print(f"- Helpers inline: {len(replies)}. Each one's last reply: session loader {loader_n} of {len(replies)}; trace exporter {conv_n} of {len(replies)}.")
+    if not loader_n == conv_n == len(replies) == want:
+        fail(f"{name}: expected the replies of {want} inline helpers in both tools")
+
+def report(folder, name, title, agent, loader, want, want_inline):
     path = folder / name
     print(f"## {title} (`{name}`)\n")
     if not path.exists():
@@ -111,6 +127,8 @@ def report(folder, name, title, agent, loader, want):
     print(f"- Control, the main session's last reply: session loader {'found' if main_seen[0] else 'MISSING'}, trace exporter {'found' if main_seen[1] else 'MISSING'}.")
     if not all(main_seen):
         fail(f"{name}: the main reply is missing from a tool's output, so the search is broken")
+    if want_inline:
+        inline_replies(name, t, native, conv, want_inline)
     own = [m for m in (last_reply(h) for h in helpers) if m and m not in json.dumps(t.model_dump(exclude={'subagent_trajectories'}))]
     loader_n = sum(m in native for m in own)
     conv_n = sum(m in conv for m in own)
@@ -120,7 +138,7 @@ def report(folder, name, title, agent, loader, want):
         skips = [None if out == t.final_metrics.total_completion_tokens else "its usage summary (in part)", None if loader_n == len(own) else "its session loader", None if conv_n == len(own) else "its trace exporter"]
         print(f"\nDoes Harbor's count include both helpers' steps? Its main step list ({n(len(t.steps), 'step')}, {n(calls(t), 'tool call')}) and `final_metrics.total_steps` do not. Its model's full tree ({n(total, 'step')}, {n(total_calls, 'tool call')}) does. Harbor reads the helpers in {words(readers)}{f', and not in {words(skips)}' if any(skips) else ', and none of these tools miss them'}.", end="")
         if loader_n < len(own) or conv_n < len(own):
-            print(f" A flat export option, with the helpers' steps inline, is {FLAT_TICKET}.", end="")
+            print(f" The export's {FLAT_OPTION} option writes the helpers' steps inline, where both read them.", end="")
         if out != t.final_metrics.total_completion_tokens:
             print(f" The usage summary counts {out} output tokens of {t.final_metrics.total_completion_tokens}: it skips a helper's steps when the helper names no model.", end="")
         print()
