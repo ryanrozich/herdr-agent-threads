@@ -11,7 +11,6 @@ export function keepText(s, old, fresh) {
   const panes = sharers(s).filter((p) => p.shapes);
   if (!panes.length) return;
   const was = new Map(old.map((t) => [ownTs(t), t]));
-  was.delete(null);
   for (const t of fresh) {
     const w = was.get(ownTs(t));
     if (!w || w === t || w.images?.length || t.images?.length || w.prompt !== t.prompt || reply(w) !== reply(t)) continue;

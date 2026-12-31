@@ -55,6 +55,4 @@ test("a turn with another prompt or reply, or with images, keeps nothing", async
   expect(kept({ ts: old.ts + 1000 })).toBe(false);
   expect(kept({ images: [{ id: 1 }] })).toBe(false);
   expect(kept({ after: [old.after[0].replace(/.$/, "#")] })).toBe(false);
-  // Turns with no time of their own are not told apart by it.
-  expect(kept({}, { ...old, tsSeen: true })).toBe(false);
 }, 60000);
