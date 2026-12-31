@@ -5551,16 +5551,20 @@ test("the opening: a scroll up while parts above wait takes the place on screen 
 });
 
 test("the opening: a list ready within the quiet time is shown at once, and the loading state never paints", async () => {
-  const { v, cx, go } = await openingPane(fixture("--extra", "3"));
-  go(() => false);
-  await settle(v);
-  expect(Date.now() - v.opening.at).toBeLessThan(300);
-  // Drawn hidden under the background alone until what it shows is measured, then shown.
-  const said = openFrames(v, cx).flatMap(drawnText);
-  expect(v.openActive()).toBe(false);
-  expect(v.opening.painted).toBe(false);
-  expect(said).not.toContain("Reading this session");
-  expect(v.turnKeys(v.rows()).length).toBeGreaterThan(0);
+  // Within the quiet time, however long this machine takes: the clock stands still (as in the
+  // openTick test below).
+  setSystemTime(new Date());
+  try {
+    const { v, cx, go } = await openingPane(fixture("--extra", "3"));
+    go(() => false);
+    await settle(v);
+    // Drawn hidden under the background alone until what it shows is measured, then shown.
+    const said = openFrames(v, cx).flatMap(drawnText);
+    expect(v.openActive()).toBe(false);
+    expect(v.opening.painted).toBe(false);
+    expect(said).not.toContain("Reading this session");
+    expect(v.turnKeys(v.rows()).length).toBeGreaterThan(0);
+  } finally { setSystemTime(); }
 });
 
 test("the opening: the loading state's tokens are the status line's, and the newest prompt from the file's end is the newest one typed", async () => {

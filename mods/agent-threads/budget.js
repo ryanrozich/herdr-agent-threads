@@ -416,7 +416,7 @@ function moveOne(t, k, v) {
 // the first trim after it ends. agentIds is made anew, since core/trajectory.js keeps a lookup
 // by the map itself.
 export const AGENTS_WAITING = 200;
-function dropAgents(s) {
+export function dropAgents(s) {
   if (!s.agents?.size && !s.agentIds?.size) return;
   if (s.agents?.size) {
     const named = new Set();
@@ -431,13 +431,17 @@ function dropAgents(s) {
   // Also when no call's record went: one kept while it ran has ended since.
   const held = new Set(s.agents?.values() ?? []);
   const all = [...s.agentIds];
+  // The newest call's record can go while an older call of the same subagent is held: that one
+  // takes its place, so the subagent stays known.
+  const older = new Map([...held].map((a) => [a.of, a]));
+  for (const e of all) if (!held.has(e[1]) && e[1].st !== "running" && older.has(e[0])) e[1] = older.get(e[0]);
   let waiting = 0;
   const keep = new Set();
   for (let i = all.length - 1; i >= 0; i--) {
     const a = all[i][1];
     if (!a.id || held.has(a) || (a.st === "running" && ++waiting <= AGENTS_WAITING)) keep.add(all[i]);
   }
-  if (keep.size < all.length) s.agentIds = new Map(all.filter((e) => keep.has(e)));
+  if (keep.size < all.length || all.some(([k, a]) => s.agentIds.get(k) !== a)) s.agentIds = new Map(all.filter((e) => keep.has(e)));
 }
 // A pane's key for a row, part or turn after trim(s) let go of k turns of session si: the
 // turn's "si:n" in it (a turn's key, or the first two numbers after a part's prefix, as
@@ -786,13 +790,15 @@ export function fileBytes(file, w) {
 // and its view, but a copy's objects come back only once nothing reaches them, and whatever sits
 // in a cycle waits for a collection that may not come before the VM is full (see BUDGET).
 // Emptied in place now, their sessions come back at once whatever still reaches them.
-export function releaseOlder() {
+// leaving: called with each pane before it is emptied.
+export function releaseOlder(leaving = null) {
   const w = windowState();
   let n = 0;
   for (const e of [...w.panes]) {
     if (e.gen === GEN) continue;
     w.panes.delete(e);
     n++;
+    try { leaving?.(deref(e)); } catch (err) { failed(err); }
     try { deref(e)?.forget?.(); } catch (err) { failed(err); }
   }
   if (w.lock && w.lock.e.gen !== GEN) w.lock = null;
