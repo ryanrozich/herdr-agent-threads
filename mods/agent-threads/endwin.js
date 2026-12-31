@@ -205,6 +205,7 @@ export function showTail(s, t) {
   Object.assign(s, t, { offset: 0, startedAt: null, open: [], calls: new Map(), xTurn: null, updateAt: null, guess: null });
   delete s.seed;
   openTail(s, 0);
+  if (partial) s.turns[0].headless = true;
   s.endTail = { size: t.offset, partial, left: 0 };
   tailPlaces(s);
   measure(s);
@@ -306,6 +307,8 @@ export async function openEnd(s, io, limit = WIN_PAGE, was = null) {
   for (const k of ["updateAt", "guess"]) s[k] = null;
   openTail(s, cut, tail ? null : (r.rest?.first ?? null), tail ? null : restSums(r.rest, cut));
   if (tail) {
+    // The one turn sent began before the tail: its message is not known yet (core/words.js messageOf).
+    if (r.tail.partial && s.turns.length === 1) s.turns[0].headless = true;
     s.endTail = { size: r.tail.size, partial: Boolean(r.tail.partial), left: holes, ...(at ? { at } : {}) };
     // With was, the page after it moves every key by the turns before it, which is right for one that
     // has the whole session's number.
