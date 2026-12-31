@@ -1,6 +1,6 @@
 // bun test: one of a session's agents read as a session of its own (docs/protocol.md "One of a
-// session's agents", server/agents.js find): open, turns, turn, calls, detail and follow with
-// agent, and run for one of a workflow run. Everything here is made up, in the shape Claude Code
+// session's agents", server/agents.js find): every op that reads a session, with agent, and run
+// for one of a workflow run. Everything here is made up, in the shape Claude Code
 // 2.1.358 writes.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { TEST_LIMIT_MS } from "./limits.js";
 import { reply } from "../mods/agent-threads/core/turns.js";
 import { agentEvent } from "../mods/agent-threads/server/agents.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { AGENT_READS, capabilities, check, fromWire } from "../mods/agent-threads/server/protocol.js";
+import { AGENT_READS, capabilities, check, checkWs, fromWire } from "../mods/agent-threads/server/protocol.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
 
@@ -100,6 +100,41 @@ test("calls, detail and turn read the agent's transcript", async () => {
   expect((await S.ask("turn", { agent: "a1", n: 1 })).n).toBe(1);
 });
 
+test("search, ledger, thinking and image read the agent's transcript", async () => {
+  const S = session();
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const first = user(1, "");
+  first.message.content = [{ type: "text", text: "Look at the umlauts" }, { type: "image", source: { type: "base64", media_type: "image/png", data: png } }];
+  const thinks = line(2, "assistant", [{ type: "thinking", thinking: "Straße has two forms.", signature: "x" }]);
+  S.agent("a1", sub("Look"), [first, thinks, call(3, "toolu_r", "Read", { file_path: "a.ts" }), result(4, "toolu_r", "ok"), says(5, "Two forms.")]);
+  const hits = async (more) => (await S.ask("search", { q: "umlauts", stream: "s", seq: 1, ...more })).count;
+  expect([await hits({ agent: "a1" }), await hits({})]).toEqual([1, 0]);
+  const rows = JSON.stringify(await S.ask("ledger", { agent: "a1" }));
+  expect([rows.includes("toolu_r"), rows.includes("Look at the umlauts")]).toEqual([true, true]);
+  expect(JSON.stringify(await S.ask("thinking", { agent: "a1", n: 1 }))).toContain("Straße has two forms.");
+  expect(JSON.stringify(await S.ask("image", { agent: "a1", u: first.uuid, i: 0 }))).toContain(png);
+  // Not in the session itself.
+  expect((await S.sent("image", { u: first.uuid, i: 0 })).error.code).toBe("read_failed");
+});
+
+test("a subscription gets what an agent writes, and none for an agent that is not there", async () => {
+  const S = session();
+  S.agent("a1", sub("Read"), [user(1, "Read")]);
+  const address = { op: "subscribe", id: 1, v: 2, file: `${S.base}.jsonl`, harness: "claude" };
+  expect([checkWs({ ...address, agent: "a1" }), checkWs({ ...address, agent: "../x" })?.code]).toEqual([null, "bad_request"]);
+  expect(await server.sided({ ...address, agent: "gone" })).toBe(null);
+  const { cursor } = await S.ask("turns", { agent: "a1" });
+  let told = () => {};
+  const next = new Promise((r) => { told = r; });
+  const own = await server.sided({ ...address, agent: "a1" });
+  const one = server.subscribe({ ...own, cursor }, () => { const ev = one.take(); if (ev) told(ev); });
+  appendFileSync(S.path("a1"), `${JSON.stringify(says(3, "All read."))}\n`);
+  const ev = await next;
+  one.close();
+  expect(["appended", "updated"]).toContain(ev.kind);
+  expect(ev.ok).toContain("All read.");
+});
+
 test("follow answers as soon as a running agent writes, and turns since its cursor has the rest", async () => {
   const S = session();
   S.agent("a1", sub("Read"), [user(1, "Read"), call(2, "toolu_r", "Read", { file_path: "a.ts" })]);
@@ -145,7 +180,7 @@ test("a teammate's typed prompt stays the person's, and nothing else does", () =
 });
 
 test("agent and run are checked, and hello names the ops that take them", () => {
-  const fields = { turn: { n: 1 }, calls: { ids: ["x"] }, detail: { call: "x" }, follow: { cursor: { head: null, offset: 0, seq: "g.0" }, wait_ms: 0 } };
+  const fields = { turn: { n: 1 }, calls: { ids: ["x"] }, search: { q: "x", stream: "s", seq: 1 }, thinking: { n: 1 }, image: { u: "x", i: 0 }, detail: { call: "x" }, follow: { cursor: { head: null, offset: 0, seq: "g.0" }, wait_ms: 0 } };
   const why = (op, x) => check({ id: 1, v: 2, op, file: "/w/s.jsonl", harness: "claude", ...fields[op], ...x })?.message ?? null;
   for (const op of AGENT_READS) {
     expect([op, why(op, { agent: "a1" }), why(op, { agent: "a1", run: "wf_1" }), why(op, { agent: null, run: null })]).toEqual([op, null, null, null]);
@@ -155,6 +190,7 @@ test("agent and run are checked, and hello names the ops that take them", () => 
     expect(why(op, { agent: "a1", harness: "codex" })).toContain("no transcript");
     expect(why(op, { agent: "a1", file: "/w/s" })).toContain(".jsonl");
   }
-  expect(why("search", { agent: "a1", q: "x", stream: "s", seq: 1 })).toContain("unknown field");
-  expect(capabilities().agents.reads).toEqual(["open", "turns", "turn", "calls", "detail", "follow"]);
+  expect(why("export", { agent: "a1" })).toContain("unknown field");
+  const reads = ["open", "turns", "turn", "calls", "detail", "follow", "search", "ledger", "image", "thinking"];
+  expect([capabilities().agents.reads, capabilities(true).agents.reads]).toEqual([reads, [...reads, "subscribe"]]);
 });

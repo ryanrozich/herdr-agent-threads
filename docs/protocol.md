@@ -88,7 +88,7 @@ The server reads a session the first time it is named and keeps it in memory. Th
 
 ### One of a session's agents
 
-`open`, `turns`, `turn`, `calls`, `detail` and `follow` (the ops in `reads` of the `agents` entry in `capabilities`, revision 2) can read one of a Claude Code session's subagents or teammates as a session of its own. The request names the session as always and adds:
+`open`, `turns`, `turn`, `calls`, `detail`, `follow`, `search`, `ledger`, `image` and `thinking`, and over the WebSocket `subscribe` (the ops in `reads` of the `agents` entry in `capabilities`, revision 2), can read one of a Claude Code session's subagents or teammates as a session of its own. The request names the session as always and adds:
 
 | Field | Value |
 | --- | --- |

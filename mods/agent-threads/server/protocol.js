@@ -102,8 +102,11 @@ export const IMAGE_PAGE_MAX = 720000;
 export const AGENTS_DEFAULT = 200;
 export const AGENTS_MAX = 500;
 // The ops that read one of those agents' own transcript as a session, when a request names the
-// session as always and, beside it, the agent (and the run it belongs to).
-export const AGENT_READS = ["open", "turns", "turn", "calls", "detail", "follow"];
+// session as always and, beside it, the agent (and the run it belongs to). Over the WebSocket
+// subscribe does too.
+export const AGENT_READS = ["open", "turns", "turn", "calls", "detail", "follow", "search", "ledger", "image", "thinking"];
+// The message of the read_failed such a request gets when that transcript is not there.
+export const NO_AGENT = "the agent's transcript is not there";
 const AGENT_ID = /^[0-9A-Za-z_-]{1,80}$/;
 function agentName(req) {
   if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
@@ -218,7 +221,7 @@ export const FIELDS = {
 };
 const COMMON = ["id", "v", "op", "deadline_ms"];
 function unknownField(req) {
-  for (const k of Object.keys(req)) if (!COMMON.includes(k) && !FIELDS[req.op].includes(k) && !(AGENT_READS.includes(req.op) && (k === "agent" || k === "run"))) return bad(`unknown field ${JSON.stringify(k).slice(0, 80)}`);
+  for (const k of Object.keys(req)) if (!COMMON.includes(k) && !FIELDS[req.op].includes(k) && !((k === "agent" || k === "run") && (AGENT_READS.includes(req.op) || req.op === "subscribe"))) return bad(`unknown field ${JSON.stringify(k).slice(0, 80)}`);
   return null;
 }
 function deadline(req) {
@@ -456,6 +459,7 @@ export function capabilities(ws = false) {
     pins: { rev: 1, limit: PIN_LIMIT },
     agents: { rev: 2, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS },
   };
+  if (ws) caps.agents.reads = [...AGENT_READS, "subscribe"];
   if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;
 }
@@ -489,7 +493,7 @@ export function checkWs(req) {
   if (req.op === "ack") return isInt(req.upto) && req.upto >= 0 ? null : bad("upto must be an integer >= 0");
   if (!isStr(req.id) && !(typeof req.id === "number" && Number.isFinite(req.id))) return bad("id must be a string or a number");
   if (req.op === "unsubscribe") return isInt(req.sub) ? null : bad("sub must be an integer");
-  const a = address(req);
+  const a = address(req) ?? agentName(req);
   if (a) return a;
   if (req.cursor != null && !isCursor(req.cursor)) return bad("cursor must be a cursor or null");
   if ("credits" in req && req.credits != null && !(isInt(req.credits) && req.credits >= 1 && req.credits <= CREDITS_MAX)) return bad(`credits must be an integer 1..${CREDITS_MAX}`);

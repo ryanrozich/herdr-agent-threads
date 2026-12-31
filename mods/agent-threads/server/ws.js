@@ -22,7 +22,7 @@
 // HELLO_CONNS such connections at once. Nothing here writes a file.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer as httpServer } from "node:http";
-import { CREDITS, WS_OPS, checkWs, failure, idOf, reply, versionOf } from "./protocol.js";
+import { CREDITS, NO_AGENT, WS_OPS, checkWs, failure, idOf, reply, versionOf } from "./protocol.js";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 export const WS_MAX = 8 * 1024 * 1024;
@@ -195,17 +195,29 @@ function serveConn(socket, head, server, tokenOk, track, known) {
         return;
       }
       if (req.credits) credits = req.credits;
-      let sub;
-      try { sub = server.subscribe(req, flush); } catch (err) { write(JSON.stringify(failure(idOf(req), "internal", String(err?.message ?? err).slice(0, 200), req.v))); return; }
-      // Its pushes carry the version the subscribe was sent in.
-      sub.v = req.v;
-      subs.set(sub.id, sub);
-      write(JSON.stringify(reply(req.id, { sub: sub.id, credits, ...sub.about }, req.v)));
-      flush();
+      // One of the session's agents is looked up first; the subscription begins when it is found.
+      if (req.agent != null) {
+        track(server.sided(req).catch(() => null).then((own) => {
+          if (ended) return;
+          if (own) subscribed(own);
+          else write(JSON.stringify(failure(idOf(req), "read_failed", NO_AGENT, req.v)));
+        }));
+        return;
+      }
+      subscribed(req);
       return;
     }
     const { token: _token, ...rest } = req;
     track(requests.handle(rest).then(write));
+  };
+  const subscribed = (req) => {
+    let sub;
+    try { sub = server.subscribe(req, flush); } catch (err) { write(JSON.stringify(failure(idOf(req), "internal", String(err?.message ?? err).slice(0, 200), req.v))); return; }
+    // Its pushes carry the version the subscribe was sent in.
+    sub.v = req.v;
+    subs.set(sub.id, sub);
+    write(JSON.stringify(reply(req.id, { sub: sub.id, credits, ...sub.about }, req.v)));
+    flush();
   };
   readFrames(socket, head, gate, onText, end, (data) => { if (!ended) socket.write(frame(0xa, data)); });
 }

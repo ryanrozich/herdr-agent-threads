@@ -19,7 +19,7 @@ import { turnBy } from "../core/held.js";
 import { turnIds } from "../core/ids.js";
 import { ALL_ROWS, agentWritesEnds, filterRows, ledgerItems, ledgerJoin, ledgerTotals, ledgerTurn, readingTurn, sessionHasEnds } from "../core/ledger.js";
 import { countSender, parseSenders } from "../core/senders.js";
-import { AGENT_READS, AGENTS_DEFAULT, CAP, CHECK_MAX, CODES, DEADLINE_MAX, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
+import { AGENT_READS, AGENTS_DEFAULT, CAP, CHECK_MAX, CODES, DEADLINE_MAX, NO_AGENT, OPS, PUSH_KINDS, VERSIONS, WAIT_DEFAULT, LIMIT_DEFAULT, PROMPT_START, SEARCH_V, SEARCH_PAGE, callOf, capabilities, check, idOf, cursorOf, failure, nextToken, parseNext, parseSeq, reply, toWire, versionOf, wireSession, LEDGER_V, LEDGER_PAGE, LEDGER_LISTS, ledgerToken, parseLedgerToken, wireRow, wireTotals } from "./protocol.js";
 import { createSearchIndex, indexable } from "./searchindex.js";
 import { createSearchPush } from "./searchpush.js";
 import { watchSession, watchFolder } from "./watch.js";
@@ -1509,6 +1509,13 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     return line;
   }
 
+  // A request that names one of the session's agents, with that agent's transcript as its file:
+  // from there on it is a session like any other. null when the transcript is not there.
+  async function sided(req) {
+    const side = await agentLists.find(req.file, { agent: req.agent, run: req.run ?? null });
+    return side && { ...req, file: side.path, side };
+  }
+
   // A subscription, for a WebSocket connection (server/ws.js): the session's watchers stay on
   // while it lasts (it counts as a follow), and notify() is called whenever it may have
   // something to send. The connection calls take() when it has credit: the next event, made of
@@ -1615,11 +1622,10 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       const counts = req.op !== "follow";
       if (counts) active++;
       const work = (async () => {
-        // One of the session's agents, read as a session of its own from its own transcript.
         if (AGENT_READS.includes(req.op) && req.agent != null) {
-          const side = await agentLists.find(req.file, { agent: req.agent, run: req.run ?? null });
-          if (!side) return JSON.stringify(failure(id, "read_failed", "the agent's transcript is not there", v));
-          req = { ...req, file: side.path, side };
+          const own = await sided(req);
+          if (!own) return JSON.stringify(failure(id, "read_failed", NO_AGENT, v));
+          req = own;
         }
         switch (req.op) {
           case "open": return open(req, signal);
@@ -1709,5 +1715,5 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // What a session's search index is doing (tests and the bench), or null for one not held.
   const searchIndexOf = (file) => { const e = [...sessions.values()].find((x) => x.file === file); return e ? index.stateOf(e) : null; };
 
-  return { handle, connection, close, waiting, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
+  return { handle, connection, close, waiting, count, held, kept, exportsKept, tails, sided, subscribe, gen: GEN, sleep, searchIndexOf };
 }
