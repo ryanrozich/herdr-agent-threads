@@ -582,6 +582,8 @@ export function pinGo(p, s, pin) {
 async function pullPin(p, s, pin, cx) {
   const got = await loadPin(s, winOf(s), pin, { ...p.endIo(s, cx), win: () => WIN.get(s), waits: p.olderWait ?? OLDER_WAIT, reads: p.current() === s });
   if (p.forgotten) return;
+  // What the server said of it is every pane's: another Pinned pane on s says so too.
+  if (pinHad(s, pin) != null) p.tellSharers(s);
   const go = p.pinGo;
   if (go?.id === pin.id && (pinHad(s, pin) != null || pinsOf(p, s).some((x) => x.pin === pin && x.turn))) {
     p.pinGo = null;
