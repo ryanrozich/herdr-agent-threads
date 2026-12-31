@@ -1,5 +1,5 @@
 // bun test: turns from the newest turn (from: "end") beside hello's capabilities, version 2,
-// cancel and a deadline. hello gives turns as revision 5 with the bounds of limit; a version 2
+// cancel and a deadline. hello gives turns as revision 6 with the bounds of limit; a version 2
 // request may carry from, limit, summary and after; and a request from the end that waits for
 // a read is ended by cancel, and answers at its deadline with what it has.
 import { afterAll, expect, test, setDefaultTimeout } from "bun:test";
@@ -33,9 +33,9 @@ function slowServer() {
   return made({ runMs: 1000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, THREADS_SCRIPT_READ: "1" } });
 }
 
-test("hello gives turns as revision 5, with the most and the usual number of turns a page from the end holds", () => {
+test("hello gives turns as revision 6, with the most and the usual number of turns a page from the end holds", () => {
   const turns = capabilities().turns;
-  expect(turns.rev).toBe(5);
+  expect(turns.rev).toBe(6);
   expect(turns.limit_max).toBe(LIMIT_MAX);
   expect(turns.limit_default).toBe(LIMIT_DEFAULT);
 });

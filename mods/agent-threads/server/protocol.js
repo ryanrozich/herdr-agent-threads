@@ -41,10 +41,11 @@ export const V = 1;
 export const VERSIONS = [1, 2];
 import { keepsThinking, PROMPT_HEAD } from "../core/thinking.js";
 import { keepsSteps, subFile, STEPS_MAX } from "../core/steps.js";
+import { CHOICES_MAX } from "../core/locate.js";
 import { PIN_LIMIT } from "../core/pinfile.js";
 
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "pins"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "pins", "locate"];
 export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
@@ -82,6 +83,12 @@ export const CHECK_MAX = 10000;
 export const LIMIT_MAX = 500;
 export const LIMIT_DEFAULT = 50;
 export const PROMPT_START = 200;
+// locate: the most folders and arguments a request names, and the characters in each and in every
+// other text of it.
+export const FOLDERS_MAX = 8;
+export const ARGS_MAX = 256;
+export const TEXT_MAX = 4096;
+const PID_MAX = 2147483647;
 
 // ledger: the op's own version (hello names it in methods.ledger, a request may carry it as
 // lv, and every reply does), the rows in a page when no limit is given, the most a request may
@@ -103,7 +110,7 @@ export const ATIF = "ATIF-v1.7";
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
-export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "id", "file", "on", "senders", "reason", "partial"];
+export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "from", "back", "clockSeen", "id", "file", "on", "senders", "reason", "partial"];
 // What the client keeps of its own and never takes from a header.
 export const MOD_KEYS = ["id", "file", "on", "senders", "reason", "partial", "loaded", "error", "missing"];
 
@@ -163,6 +170,23 @@ function sendersShape(list) {
   return null;
 }
 
+// What locate is told of an agent process, which any client can send: each goes to a script as
+// one argument, or is compared with what one prints. So no text has a control character, and a
+// path is absolute (none can be taken for an option).
+const isText = (x) => isStr(x) && x.length <= TEXT_MAX && !/\p{Cc}/u.test(x);
+const isPath = (x) => isText(x) && x.startsWith("/");
+function agentProcess(req) {
+  const text = `of at most ${TEXT_MAX} characters, with no control character`;
+  if (req.harness != null && !HARNESSES.includes(req.harness)) return bad(`harness must be null or one of ${HARNESSES.join(", ")}`);
+  if (req.pid != null && !(isInt(req.pid) && req.pid >= 1 && req.pid <= PID_MAX)) return bad(`pid must be an integer 1..${PID_MAX} or null`);
+  if (req.folders != null && !(Array.isArray(req.folders) && req.folders.length <= FOLDERS_MAX && req.folders.every(isPath))) return bad(`folders must be at most ${FOLDERS_MAX} absolute paths, each ${text}`);
+  if (req.argv != null && !(Array.isArray(req.argv) && req.argv.length <= ARGS_MAX && req.argv.every(isText))) return bad(`argv must be at most ${ARGS_MAX} strings, each ${text}`);
+  for (const k of ["title", "current"]) if (req[k] != null && !isText(req[k])) return bad(`${k} must be a string ${text}`);
+  if (req.labels != null && typeof req.labels !== "boolean") return bad("labels must be a boolean or null");
+  for (const k of ["shown", "left"]) if (req[k] != null && !isPath(req[k])) return bad(`${k} must be an absolute path ${text}`);
+  return null;
+}
+
 // A search's version and words, as the search op and a subscription's search have them.
 function searchWords(x) {
   if ("sv" in x && x.sv != null && x.sv !== SEARCH_V) return { code: "bad_version", message: `this server's search is sv ${SEARCH_V}` };
@@ -179,9 +203,9 @@ function searchShape(x) {
 // The fields each op takes, beside id, v, op and deadline_ms. Version 2 refuses any other.
 const ADDR = ["file", "harness", "db", "oid"];
 export const FIELDS = {
-  hello: ["hash", "versions", "client", "stats"],
+  hello: ["hash", "versions", "client", "stats", "answers"],
   open: [...ADDR, "wait_ms", "senders"],
-  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before", "fill"],
+  turns: [...ADDR, "since", "next", "max", "wait_ms", "from", "limit", "summary", "after", "before", "fill", "senders"],
   turn: [...ADDR, "n", "at", "tv", "max", "turn_id"],
   detail: [...ADDR, "call", "tail", "rev", "next", "from", "max"],
   calls: [...ADDR, "ids", "tail"],
@@ -195,6 +219,7 @@ export const FIELDS = {
   steps: [...ADDR, "agent"],
   export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
   pins: [...ADDR, "on"],
+  locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left", "labels"],
   subscribe: [...ADDR, "cursor", "credits", "search"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -249,9 +274,11 @@ export function check(req) {
   if (req.op === "hello") {
     if ("client" in req && req.client != null && !isStr(req.client)) return bad("client must be a string");
     if (req.stats != null && typeof req.stats !== "boolean") return bad("stats must be a boolean");
+    if (req.answers != null && typeof req.answers !== "boolean") return bad("answers must be a boolean");
     return "hash" in req && req.hash != null && !isStr(req.hash) ? bad("hash must be a string") : null;
   }
   if (req.op === "cancel") return isId(req.target) ? null : bad("target must be a request's id");
+  if (req.op === "locate") return agentProcess(req);
   const a = address(req);
   if (a) return a;
   switch (req.op) {
@@ -278,6 +305,11 @@ export function check(req) {
       if (req.before != null && (req.from !== "end" || req.next != null || req.after != null)) return bad('before goes with from: "end" and no next or after');
       if (req.fill != null && !(isInt(req.fill) && req.fill >= MAX_MIN && req.fill <= CAP)) return bad(`fill must be an integer ${MAX_MIN}..${CAP}`);
       if (req.fill != null && req.from !== "end") return bad('fill goes with from: "end"');
+      if (req.senders != null) {
+        if (req.from !== "end") return bad('senders goes with from: "end"');
+        const b = sendersShape(req.senders);
+        if (b) return b;
+      }
       return waitMs(req);
     }
     case "turn":
@@ -416,9 +448,9 @@ export function wireTotals(t) {
 // bounds of its fields. ws: the WebSocket's three ops too, which a line does not have.
 export function capabilities(ws = false) {
   const caps = {
-    hello: { rev: 2, max_versions: MAX_VERSIONS },
+    hello: { rev: 3, max_versions: MAX_VERSIONS },
     open: { rev: 2, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
-    turns: { rev: 5, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT },
+    turns: { rev: 6, wait_max: WAIT_MAX, wait_default: WAIT_DEFAULT, max_min: MAX_MIN, max_max: CAP, limit_max: LIMIT_MAX, limit_default: LIMIT_DEFAULT, senders_max: SENDERS_MAX, rule_chars: RULE_CHARS },
     turn: { rev: 3, max_min: MAX_MIN, max_max: CAP },
     detail: { rev: 2, max_min: MAX_MIN, max_max: CAP },
     calls: { rev: 1, max_ids: MAX_IDS },
@@ -432,6 +464,7 @@ export function capabilities(ws = false) {
     steps: { rev: 1, steps_max: STEPS_MAX },
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     pins: { rev: 1, limit: PIN_LIMIT },
+    locate: { rev: 1, folders_max: FOLDERS_MAX, args_max: ARGS_MAX, text_max: TEXT_MAX, choices_max: CHOICES_MAX },
   };
   if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });
   return caps;

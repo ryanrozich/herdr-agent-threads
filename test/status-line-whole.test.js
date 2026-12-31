@@ -298,7 +298,7 @@ test("a trim lets no turn go that the next read brings again, so the line counts
   expect(budget.trim(Object.assign(t, { srv: true }), 0, 1)).toBe(4);
 }, 30000);
 
-test("the hidden count is there only while every turn is held, and the turns are all of them without it", async () => {
+test("the hidden count covers the turns not held once it is known, and the turns are all of them without it", async () => {
   const s = made(30);
   for (const t of s.turns.slice(20, 25)) Object.assign(t, { agent: true, finals: null, after: [] });
   const says = await lineOf(s);
@@ -306,6 +306,10 @@ test("the hidden count is there only while every turn is held, and the turns are
   const m = /^(\d+) turns · (\d+) hidden/.exec(first);
   expect(Number(m[1]) + Number(m[2])).toBe(30);
   cut(s, 20);
+  s.version++;
+  expect(says()[0]).toBe("25 turns · 5 hidden · 30 tool calls");
+  // By other sender rules than the session's it is no number.
+  budget.setHidden(s, 5, "other rules", 1);
   s.version++;
   expect(says()[0]).toBe("30 turns · 30 tool calls");
 }, 30000);
@@ -380,7 +384,7 @@ test("the server's sums are those of the turns before the page, for a page from 
     }
     expect(sumsStats(turnSums(first.turns.map(fromWire), 0, 5, first.rest.sums))).toEqual(sessionStats(all));
   } finally { srv.close(); }
-  expect(capabilities().turns.rev).toBe(5);
+  expect(capabilities().turns.rev).toBe(6);
 }, 30000);
 
 // ---- the header's tooltip ----
