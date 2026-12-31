@@ -18,7 +18,7 @@ const turns = (from, to) => Array.from({ length: to - from }, (_, k) => {
   ];
 }).flat();
 // A session whose rows are all in the list with no text yet, as after a load whose draws were
-// stopped, at turn `n`.
+// stopped, at turn `n`: the jump there gave up its wait for them (scrollWait, textSince).
 async function blankAt(n) {
   const { v, cx, s } = await scripted(turns(0, TURNS));
   const sim = simList(v);
@@ -29,7 +29,7 @@ async function blankAt(n) {
   for (let k = 0; v.rowJob && k < 100; k++) { cx.flush(0); draw(v, cx); }
   v.command(`search:#${n}`, cx);
   v.command("escape", cx);
-  for (let k = 0; k < 60 && (v.rowJob || v.scrollTo); k++) { v.scrollWait = 1; cx.flush(120); draw(v, cx); }
+  for (let k = 0; k < 60 && (v.rowJob || v.scrollTo); k++) { v.scrollWait = v.textSince = 1; cx.flush(120); draw(v, cx); }
   cx.flush(120);
   draw(v, cx);
   expect(v.staleRows.length).toBeGreaterThan(TURNS / 2);

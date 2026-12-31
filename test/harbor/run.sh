@@ -26,6 +26,11 @@ git -C "$s/harbor" -c advice.detachedHead=false checkout -q FETCH_HEAD
 # The exports: Claude with two helpers and Codex with a child and a grandchild, from the two
 # tests in test/atif.test.js that write them to ATIF_KEEP, and a Codex session with none.
 ATIF_KEEP="$s/out" bun test test/atif.test.js -t "the command line nests" > "$s/bun-test.txt" 2>&1 || { cat "$s/bun-test.txt"; exit 1; }
+# The same Claude session with the helpers inline, as --inline-helpers writes it.
+bun -e 'import { readFileSync, writeFileSync } from "node:fs";
+import { inlineHelpers } from "./mods/agent-threads/core/atif.js";
+const [from, to] = process.argv.slice(-2);
+writeFileSync(to, JSON.stringify(inlineHelpers(JSON.parse(readFileSync(from, "utf8")))));' "$s/out/nest-claude.json" "$s/out/nest-claude-inline.json"
 codex=$(bun test/make-agents.js "$s/agents" /Users/dev/acme-web 2026-11-01T09:00:00Z | head -n 1)
 bun mods/agent-threads/core/atif.js "$codex" codex > "$s/out/codex.json"
 

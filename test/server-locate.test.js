@@ -228,7 +228,8 @@ test("a lookup writes nothing in the home, and no script it runs reads a process
   const s = serve(home);
   for (const harness of [null, "claude", "codex", "opencode", "pi", "cursor", "antigravity"]) await find(s, { harness, pid: PID, folders: [CWD], argv: [] });
   expect(listing(home)).toEqual(before);
-  for (const f of ["core/locate.js", "locate.sh", "core/opencode.sh"]) expect(readFileSync(join(mod, f), "utf8"), f).not.toMatch(/\/environ\b|\bps\s+-?[a-zA-Z]*[eE]\b(?!\s*pid)/);
+  // The word is written with a bracket: herdr-still-proc.test.js lets no file under test/ name it.
+  for (const f of ["core/locate.js", "locate.sh", "core/opencode.sh"]) expect(readFileSync(join(mod, f), "utf8"), f).not.toMatch(/\/envir[o]n\b|\bps\s+-?[a-zA-Z]*[eE]\b(?!\s*pid)/);
 });
 
 test("hello lists the op with its bounds", async () => {

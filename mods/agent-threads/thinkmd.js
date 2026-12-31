@@ -243,17 +243,21 @@ export function thinkCut(text, n) {
 // The pieces of a page ({ n } characters of text at most), kept on it: { list, shown, job }. Each
 // call makes a few more until job is null. Until then the pieces the page had before stand in for
 // those not made yet, so Show more, a turn that goes on and new link rules (ver) move nothing on
-// screen. piece(md): a piece as it is kept, with its links. asked is the timer's (tabview.js
-// thinkTick): it asked for the next draw.
+// screen. shown: how many characters list has. A page with more to show keeps its old figure until
+// list has a piece past the old ones: the line with Show more goes as that piece comes, and not a
+// draw before it, which would leave the page shorter than it was and the text slip down.
+// piece(md): a piece as it is kept, with its links. asked is the timer's (tabview.js thinkTick):
+// it asked for the next draw.
 export function thinkPage(page, text, ver, piece, now = () => globalThis.performance?.now?.() ?? Date.now()) {
   if (page.text !== text || page.ver !== ver || page.of !== page.n) {
     const end = thinkCut(text, page.n);
     const was = text.startsWith(page.text ?? "") ? page.list ?? [] : [];
-    Object.assign(page, { text, ver, of: page.n, shown: end, job: thinkPieces(text, end), made: [], was, skip: 0, cut: false });
+    const shown = was.length && page.shown < page.text.length ? page.shown : end;
+    Object.assign(page, { text, ver, of: page.n, end, shown, job: thinkPieces(text, end), made: [], was, skip: 0, cut: false });
   }
   page.asked = false;
   // Herdr stopped a draw in the middle of a piece, which ends the job: it goes on after those made.
-  if (page.cut) Object.assign(page, { job: thinkPieces(text, page.shown), skip: page.made.length, cut: false });
+  if (page.cut) Object.assign(page, { job: thinkPieces(text, page.end), skip: page.made.length, cut: false });
   if (page.job) {
     const t0 = now();
     do {
@@ -265,6 +269,7 @@ export function thinkPage(page, text, ver, piece, now = () => globalThis.perform
       page.cut = false;
     } while (page.job && now() - t0 < STEP_MS);
     page.list = page.job ? [...page.made, ...page.was.slice(page.made.length)] : page.made;
+    if (!page.job || page.made.length > page.was.length) page.shown = page.end;
     if (!page.job) page.was = null;
   }
   return page;
