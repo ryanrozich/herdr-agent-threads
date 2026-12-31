@@ -190,7 +190,7 @@ function offBuilding(kind, c) {
   return { on, off, now, prev, st };
 }
 
-test("timeline working off, the heads change while the build runs: an event in the last turn, a new turn, working on again; each draw shows its own heads, the draw that ends the build too, and the strip ends as a whole build of the last heads", () => {
+test("timeline working off, the heads change while the build runs: an event in the last turn, a new turn, working on again; each draw shows its own heads (for a new turn those before it), the draw that ends the build too, and the strip ends as a whole build of the last heads", () => {
   // An event in the last turn that leaves its length as it was: a note 30 s in. The build runs
   // on, for the heads it began with; the draw it ends in shows the new ones.
   {
@@ -209,17 +209,18 @@ test("timeline working off, the heads change while the build runs: an event in t
     // Field for field, the step count and the zoom limit from it too (geo.steps, L.zmax).
     sameStrip(s.M, TL.timelineModel(null, ev, CW, "clock", now, null));
   }
-  // A new turn: the strip is placed again whole for it in that draw, so the build is dropped.
+  // A new turn: the strip stays as it was while the build ends, and is then placed for that turn
+  // by a build of its own.
   {
     const c = slowClock();
     const { off, now, st } = offBuilding("grown", c);
     const nt = [...off, { ...doneTurn(off.length), t0: off.at(-1).t0 + 16 * 86400000 - 120000 }];
-    const m = made();
     const d = TL.tlDraw(st.M, st.J, nt, CW, now, c.until(), c.clock);
-    expect(since(m).geo).toBe(1);
-    expect(d.J === null).toBe(true);
-    expect(d.M.heads === nt).toBe(true);
-    sameStrip(d.M, TL.timelineModel(null, nt, CW, "clock", now, null));
+    expect([d.M === st.M, d.J === st.J]).toEqual([true, true]);
+    const { s, shown } = drawOut(d, nt, CW, now, c);
+    expect(shown.some((x) => x.J?.heads === nt)).toBe(true);
+    expect([s.J, s.M.heads === nt]).toEqual([null, true]);
+    sameStrip(s.M, TL.timelineModel(null, nt, CW, "clock", now, null));
   }
   // Working on again before the build ends: each draw shows the running heads; the builds end.
   for (const kind of ["grown", "open", "widest"]) {
