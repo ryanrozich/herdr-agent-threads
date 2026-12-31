@@ -85,7 +85,8 @@ export function endRetry(e) {
 }
 
 // A session's window state, kept here and not on the session: out (a page before is asked
-// for), fails and wait (the pause after one that failed, until that time), floor (the number
+// for), fails and wait (the pause after one that failed, until that time), errs (how many failed
+// in a row, whatever was reached for between), floor (the number
 // of a turn a pane reaches back for, 0 for none), land (what to do once it is held), by (the
 // pane that reaches, null for a reach that is nobody's) and at (that pane's count of its
 // reader's moves when it reached, main.js readerMoved). others: the pages in a row that were
@@ -94,7 +95,7 @@ export function endRetry(e) {
 const WIN = new WeakMap();
 export function winOf(s) {
   let w = WIN.get(s);
-  if (!w) WIN.set(s, (w = { out: false, fails: 0, wait: 0, floor: 0, land: null, by: null, at: 0, others: 0, halt: null }));
+  if (!w) WIN.set(s, (w = { out: false, fails: 0, errs: 0, wait: 0, floor: 0, land: null, by: null, at: 0, others: 0, halt: null }));
   return w;
 }
 // The session starts over, or is the local reader's again: no window, and no tail. An opening
@@ -434,6 +435,7 @@ export async function pageOlder(s, pane, limit = WIN_PAGE, waits = OLDER_WAIT) {
   let pause = 0;
   if (got === "other") w.others++;
   else if (got === "failed" || got === "came") w.others = 0;
+  if (got === "failed") w.errs++; else if (got === "came") w.errs = 0;
   if (got === "failed" || got === "other" || got === "wait") {
     w.fails++;
     pause = got === "wait" ? END_AGAIN_MS : waits[Math.min(w.fails, waits.length) - 1];
@@ -495,6 +497,9 @@ const pinSpare = (p, s) => Math.min(...pinsOf(p, s).map((x) => (x.turn && !timel
 export function canPage(s, caps) {
   return Boolean(s?.srv && s.loaded && s.cursor && !s.endTail && droppedOf(s) > 0 && endOk(caps));
 }
+// Whether pane p still gets the pages before the turns held of s: not once it gave up on them
+// (halted).
+export const pagesOn = (p, s, caps) => canPage(s, caps) && !halted(p, WIN.get(s));
 // Pane by reaches back for turn n of the whole session (a jump to its number, the first turn, a
 // pin, a search's older match): the pages before come until it is held, and land says what that
 // pane does then. The reach is that reader's for as long as they do nothing else: a key, a

@@ -335,6 +335,13 @@ test("ledger status line: turns and steps, failed, tokens, time worked; time giv
   expect(text(500)).toEqual(["1 turn · 4 steps", "1 failed", `${t.tokens} tokens`]);
   expect(text(400)).toEqual(["1 turn · 4 steps", "1 failed"]);
   expect(ledgerStatus({ ...t, failed: 0 }, 400).map((g) => g.key)).toEqual(["turns"]);
+  // The list has a part of the session: how many turns it has, and no figure of the part.
+  const part = (w, p) => ledgerStatus(t, w, true, null, p).map((g) => g.text);
+  expect(part(900, { turns: 3000, loading: true })).toEqual(["3,000 turns", "Loading totals…"]);
+  expect(part(900, { turns: 3000, loading: false })).toEqual(["3,000 turns"]);
+  expect(part(250, { turns: 3000, loading: true })).toEqual(["3,000 turns"]);
+  expect(part(250, { turns: null, loading: true })).toEqual(["Loading totals…"]);
+  expect(part(900, { turns: null, loading: false })).toEqual([]);
 });
 
 test("ledger: the last turn read so far of a session still being read claims no 'no result' and no last activity", () => {
