@@ -209,6 +209,7 @@ import { askFree, busyError, busySaid, noRoom, noteBusy, whenFree } from "./busy
 import { apartOf } from "./core/held.js";
 import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
+import { lateChange } from "./latechange.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
@@ -3736,7 +3737,8 @@ export default class Threads extends View {
             if (t.answeredBy) t.answeredBy = Math.max(0, t.answeredBy - cut) || null;
           }
           markTurn(t, s.senders);
-          if (s.turns[t.n - 1]) other = true;
+          // Above every version a draw between two pages can have built it at.
+          if (s.turns[t.n - 1]) { other = true; t.v = Math.max(t.v, s.version + 1); }
           s.turns[t.n - 1] = t;
           grew = true;
         }
@@ -5244,6 +5246,9 @@ export default class Threads extends View {
         f.rows.length = f.row;
         f.railRows.length = f.rail;
         if (job.sizes.length > f.row) job.sizes.length = f.row;
+        // Rows that waited to be sized and are made again (jobGoesOn) can differ from the last
+        // build's, which they were counted as so far: a tool's late result among them.
+        job.same = Math.min(job.same, f.row);
       } else if (f) {
         // buildRows takes the kept rows as they are now, and a text can have come into one since
         // the build began (textInView).
@@ -5349,7 +5354,11 @@ export default class Threads extends View {
     if (job.from.si !== L) return false;
     const turns = S[L].turns;
     if (turns.length < job.lens[L]) return false;
-    return job.from.ti <= this.firstChanged(turns, job.lens[L], job.vers[L], job.open);
+    const near = this.firstChanged(turns, job.lens[L], job.vers[L], job.open);
+    const safe = lateChange(this, L, near, Math.max(job.vers[L], job.late ?? 0), job.from.rows);
+    // One among the rows built but not sized yet: that slice is built again, once for each change.
+    if (safe < near && safe >= job.from.ti) { job.sizing = null; job.late = S[L].version; }
+    return job.from.ti <= safe;
   }
 
   // The first turn that can have changed since a build that had n turns, at session version ver,
@@ -5388,7 +5397,7 @@ export default class Threads extends View {
     const turns = S[L].turns;
     const was = b.lens[L];
     if (turns.length < was || was < 2) return null;
-    const safe = this.firstChanged(turns, was, b.vers[L], b.open);
+    const safe = lateChange(this, L, this.firstChanged(turns, was, b.vers[L], b.open), b.vers[L], this.baseRows);
     for (let k = b.marks.length - 1; k >= 0; k--) {
       const m = b.marks[k];
       if (m.ti <= safe) return { ...m, marks: b.marks.slice(0, k) };
