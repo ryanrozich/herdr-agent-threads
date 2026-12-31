@@ -2,7 +2,7 @@
 // dock move it was written for is in dock-chat-keeps.test.js. The session is on machine m1, whose
 // answers are held back, so nothing a pane shows here came from a lookup of its own.
 import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
-import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, fakeMachine, fixture, H, makeCx, setup, Threads, unsliced } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
@@ -40,6 +40,13 @@ function machine() {
   writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: ID, cwd: CWD }));
   fake = fakeServers();
   const w = { dir, held: null, serve: fake.hook("m1") };
+  // The terminal's record is gone and OTHER was written last: a lookup of its own guesses OTHER.
+  w.guesses = () => {
+    rmSync(join(m.root, ".claude/sessions", `${PID}.json`));
+    const at = Date.now() / 1000;
+    utimesSync(join(dir, `${ID}.jsonl`), at - 600, at - 600);
+    utimesSync(join(dir, `${OTHER}.jsonl`), at, at);
+  };
   H.rpcHook = async (...a) => { if (w.held) await w.held; return w.serve(...a); };
   H.state = {
     terminals: [{ address: "m1/t4", status: "idle", name: "claude" }],
@@ -79,6 +86,41 @@ test("a session still being read is taken too, and the new pane reads on once th
   w.release();
   expect(await waitFor(() => { second(b); return quiet(b); })).toBe(true);
   expect([b.v.current().id, b.v.current().turns.length > 3]).toEqual([ID, true]);
+});
+
+test("a pane a person opens shows what its own lookup finds, a guess too, and only that: a new pane is the way out of a wrong session", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  w.guesses();
+  a.v.resolve(a.cx);
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  // The pane that was told keeps what it was told.
+  expect([a.v.current().id, a.v.res.guess]).toEqual([ID, false]);
+  w.hold();
+  const b = open();
+  await beat();
+  expect([b.v.current()?.id, Boolean(b.v.current()?.loaded)]).toEqual([ID, true]);
+  w.release();
+  expect(await waitFor(() => quiet(b) && b.v.current().id === OTHER)).toBe(true);
+  expect([b.v.sessions.map((s) => s.id), b.v.res.guess, b.v.res.ended ?? null]).toEqual([[OTHER], true, null]);
+  // What was tried is its own lookup's, not the other pane's.
+  expect(b.v.res.tried.find((x) => x.what === "Live session record").ok).toBe(false);
+  // The other pane and its session are as they were.
+  expect([a.v.sessions.map((s) => s.id), a.v.current().loaded, a.v.current().turns.length > 3]).toEqual([[ID], true, true]);
+});
+
+test("a pane whose own lookup finds the session it took is told of it as any pane is: a later guess does not replace it", async () => {
+  const w = machine();
+  const a = open();
+  expect(await waitFor(() => quiet(a))).toBe(true);
+  const b = open();
+  expect(await waitFor(() => quiet(b))).toBe(true);
+  const { turns } = b.v.current();
+  w.guesses();
+  b.v.resolve(b.cx);
+  expect(await waitFor(() => quiet(b))).toBe(true);
+  expect([b.v.sessions.map((s) => s.id), b.v.res.guess, b.v.current().turns === turns]).toEqual([[ID], false, true]);
 });
 
 test("a transcript picked by hand stays picked in the new pane, also after its lookup", async () => {

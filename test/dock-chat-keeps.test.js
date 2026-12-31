@@ -4,7 +4,7 @@
 // found it by then: the turns were let go of, and both panes stood at "Finding…" and read it all
 // again. Here the session is on machine m1, whose answers can be held back.
 import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, setup, fakeMachine, fixture, keyEv, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
@@ -50,6 +50,13 @@ async function world() {
   // What the terminal's Claude Code says it is in.
   w.says = (id) => writeFileSync(join(m.root, ".claude/sessions", `${PID}.json`), JSON.stringify({ pid: PID, sessionId: id, cwd: CWD }));
   w.says(ID);
+  // Its record is gone and NEXT was written last: a lookup guesses NEXT.
+  w.guesses = () => {
+    rmSync(join(m.root, ".claude/sessions", `${PID}.json`));
+    const at = Date.now() / 1000;
+    utimesSync(join(dir, `${ID}.jsonl`), at - 600, at - 600);
+    utimesSync(join(dir, `${NEXT}.jsonl`), at, at);
+  };
   fake = fakeServers();
   const serve = fake.hook("m1");
   H.rpcHook = async (...a) => { if (w.held) await w.held; return serve(...a); };
@@ -159,6 +166,18 @@ test("a /clear just before the key: the session the terminal is in now wins over
   const { inspector, chat } = await inspectorBelow(w);
   w.release();
   for (const x of [chat, inspector]) expect(await waitFor(() => x.v.current()?.id === NEXT && x.v.current().loaded)).toBe(true);
+});
+
+test("a lookup that can only guess does not take the session the closed Chat was told of from the panes of the move", async () => {
+  const w = await world();
+  w.hold();
+  w.guesses();
+  const { inspector, chat } = await inspectorBelow(w);
+  w.release();
+  for (const x of [chat, inspector]) {
+    expect(await waitFor(() => !x.v.resolving && !x.v.reading)).toBe(true);
+    expect([x.v.sessions.map((s) => s.id), x.v.current().loaded, x.v.res.guess]).toEqual([[ID], true, false]);
+  }
 });
 
 test("a pane on another terminal takes nothing from this one's Chat", async () => {

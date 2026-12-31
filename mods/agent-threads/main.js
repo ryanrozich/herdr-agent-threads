@@ -3120,7 +3120,7 @@ export default class Threads extends View {
           // pick() bumps the generation: a lookup that started before it is dropped and
           // the loop runs again for the picked file.
           const gen = this.resolveGen ?? 0;
-          const look = () => { this.lookAt = Date.now(); return resolve(this.terminal, this.claudeHome, this.current()?.id ?? null, this.current()?.file ?? null, this.current()?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); };
+          const look = () => { this.lookAt = Date.now(); const c = this.taken ? null : this.current(); return resolve(this.terminal, this.claudeHome, c?.id ?? null, c?.file ?? null, c?.leftFile ?? null, this.mem, () => { if (!over()) this.lookAt = Date.now(); }); };
           // The span of the tries is counted from before the first (LOST_SPAN_MS).
           const t0 = Date.now();
           let r = this.pinned ? this.pinnedResult() : await look();
@@ -3230,6 +3230,8 @@ export default class Threads extends View {
   }
 
   adopt(r, cx) {
+    // The first session its own lookup finds takes the place of one taken from another pane (takeover.js).
+    if (this.taken && r.kind === "found") { this.taken = false; if (r.file !== this.current()?.file) { this.leaveSessions(); this.res = { kind: "resolving" }; } }
     const cur = this.current();
     // Any answer but "can't be reached" means the machine answered: the banner goes (lostNow).
     // A read that got none reads on now, not at the timer's next turn.
@@ -10584,6 +10586,13 @@ export default class Threads extends View {
     this.pinnedOn = this.res.on ?? this.res.found?.on ?? null;
     this.pinnedVia = "picked";
     this.choosing = false;
+    this.leaveSessions();
+    this.res = { kind: "resolving" };
+    this.resolve(cx);
+    cx.notify();
+  }
+  // The pane lets go of every session it shows, and of its place in them.
+  leaveSessions() {
     this.dropAnchor();
     this.win.reset();
     this.capKey = null;
@@ -10605,9 +10614,6 @@ export default class Threads extends View {
     this.sel = null;
     // The selected turn's id holds its session: let it go with the list.
     this.selIdMemo = null;
-    this.res = { kind: "resolving" };
-    this.resolve(cx);
-    cx.notify();
   }
 
   // ---- the image viewer ----

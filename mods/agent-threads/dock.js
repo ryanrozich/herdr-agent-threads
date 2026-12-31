@@ -351,6 +351,8 @@ export class DockMethods {
     const k = shared(KEEP_KEY)?.[this.terminal];
     if (!k || Date.now() - (k.at ?? 0) > KEEP_FRESH_MS) return;
     this.keepBack = k;
+    // It stands in for the Chat that closed, and keeps its session as that one did (takeover.js).
+    this.taken = false;
     this.pinAutoDone = true;
     if (k.pinOpen) this.openPin = Date.now();
     else this.pinColClosed = true;
