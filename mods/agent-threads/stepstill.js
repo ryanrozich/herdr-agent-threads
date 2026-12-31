@@ -12,19 +12,13 @@ export function heightsNew(p, rows, slots) {
   return Boolean(rows && slots) && (p.rowsMemo !== rows || p.slotsMemo !== slots) && filling(p);
 }
 
-// The scroll waits: what is on screen stays where it is.
-export function stillWaiting(p, cx) {
+// What is on screen stays where it is in this draw, whether the scroll waits or was taken by it and
+// asks for its row in the next ones. Not when it asked in this one (stayDue: scrollAsk), as for a
+// turn just opened.
+export function stillHere(p, cx) {
   const st = p.scrollTo;
-  if (!st || st.held) return;
   p.scrollTo = null;
-  if (p.stayDue(p.rowsMemo, p.slotsMemo)) p.stayPut(p.rowsMemo, p.slotsMemo, cx);
-  p.scrollTo = st;
-}
-
-// The scroll is taken: its row is asked for in this draw, as for a list cut anew (held). Not a turn
-// just opened, which goes to its place in this draw by itself.
-export function landsNow(p, st, i, how) {
-  if (st.held || st.opened || i < 0) return;
-  p.ownAsk(p.landTop(p.rowsMemo, i, how), how === "center" ? "center" : "top");
-  st.held = true;
+  try {
+    if (p.stayDue(p.rowsMemo, p.slotsMemo)) p.stayPut(p.rowsMemo, p.slotsMemo, cx);
+  } finally { p.scrollTo = st; }
 }

@@ -179,17 +179,23 @@ for (const [act, way] of [["prev", -1], ["next", 1]]) {
   }, 60000);
 }
 
-test("a jump that puts a turn at the top has it there in the draw that takes it, and at the end, while older rows wait", async () => {
-  const p = await above(870);
-  p.v.scrollTo = { key: "0:865", how: "head", flash: false };
-  p.cx.notify();
-  p.until(() => !p.v.scrollTo, 20000);
-  expect(p.top("0:865")).toBe(0);
-  tops(p, 1500);
-  // Under the floating top, by the landing's later asks.
-  expect(p.top("0:865")).toBeGreaterThanOrEqual(0);
-  expect(p.top("0:865")).toBeLessThan(100);
-}, 60000);
+// how: a turn at the top (a day, a pin, a turn in the timeline: level with its tick, at), or centred.
+for (const [what, how, at, y] of [["to the top", "head", null, 32], ["level with its tick", "head", 150, 150], ["centred", "center", null, 185]]) {
+  test(`a jump ${what} lands on its turn while older rows wait, up or down, near or far`, async () => {
+    const away = [];
+    for (const from of [700, 870]) for (const d of [-60, -5, -1, 1, 5, 20]) {
+      const p = await above(from);
+      const key = `0:${from + d}`;
+      p.v.scrollTo = { key, how, flash: false, ...(at == null ? {} : { at }) };
+      p.cx.notify();
+      // Past its landing's last ask, and the text of the rows around it.
+      expect(p.until(() => !p.v.scrollTo, 9000)).toBe(true);
+      tops(p, 1500);
+      if (Math.abs(p.top(key) - y) > 40) away.push(`${from} to ${from + d}: ${p.top(key)}`);
+    }
+    expect(away).toEqual([]);
+  }, 60000);
+}
 
 test("a turn opened while older rows wait goes to its place in one step, and shows more than its first line", async () => {
   for (const [n, most] of [[880, 1], [881, 2], [882, 3]]) {

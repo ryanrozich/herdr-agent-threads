@@ -71,7 +71,13 @@ export function jumpWaits(p) {
   // A list made anew where it was (rowCut): nothing else holds the place until it is taken.
   if (st.own) return false;
   if (p.toBottom) return null;
-  if (!jumpBlanks(p).length) { p.textSince = null; return false; }
+  if (!jumpBlanks(p).length) {
+    // Their heights are only estimated in the draw that gives them their text, and a landing worked
+    // out from those missed its row by a screen: so it waits for their measures too, as a pin's does.
+    if (p.textSince) st.until = Math.max(st.until ?? 0, Date.now() + 400);
+    p.textSince = null;
+    return false;
+  }
   return Date.now() - (p.textSince ??= Date.now()) < JUMP_TEXT_MS;
 }
 // Whether the rows out of view wait with their text for a scroll: until it is taken and has landed.

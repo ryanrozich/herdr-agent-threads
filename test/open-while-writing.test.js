@@ -26,7 +26,7 @@ const turn = (k, at) => [
 // ms. place: the pane opens at this turn, kept from the Chat it stands in for (dock.js). whole: go
 // on until every row has its text, too: a long session's list shows before (textwait.js). Gives
 // the ms until the list shows, and with whole until then (null past max), the turns written that
-// it does not show yet, and the most time the rows took in one draw.
+// it does not show yet, as it first shows (late) and at the end (behind), and the most time the rows took in one draw.
 async function open({ n = 300, cost = SLOW, every = 0, apart = 0, grow = false, at = [], flip = 0, place = null, whole = false, max = 60000 } = {}) {
   const { v, cx } = await pane(fixture("--only", "1"));
   sliced(v);
@@ -86,17 +86,18 @@ async function open({ n = 300, cost = SLOW, every = 0, apart = 0, grow = false, 
   const turnOver = () => { status = status === "working" ? "idle" : "working"; cx.notify(); q.push({ at: T + flip, fn: turnOver }); };
   if (flip) q.push({ at: flip, fn: turnOver });
   if (place) v.keepPlace = { sel: `0:${place}`, scrollTo: { key: `0:${place}`, how: "center" } };
+  const behind = () => s.turns.at(-1).n - v.baseRows.findLast((r) => r.turn).turn.n;
   const going = () => v.openActive() || (whole && v.baseRows.some((r) => r.shape?.blank));
   let shown = null;
+  let late = null;
   while (going() && T < max) {
     if (dirty) draw();
-    if (!v.openActive()) shown ??= Math.round(T);
+    if (!v.openActive() && shown == null) { shown = Math.round(T); late = behind(); }
     if (!going()) break;
     const now = q.filter((x) => x.at <= T).sort((a, b) => a.at - b.at);
     if (now.length) { q = q.filter((x) => x.at > T); for (const x of now) x.fn(cx); }
     else if (!dirty) spend(Math.min(...q.map((x) => x.at)) - T);
   }
-  const behind = () => s.turns.at(-1).n - v.baseRows.findLast((r) => r.turn).turn.n;
   // The agent stops writing: draws until nothing asks for one, and the turns still not shown.
   const finish = () => {
     q = q.filter((x) => x.fn !== write && x.fn !== turnOver);
@@ -108,7 +109,7 @@ async function open({ n = 300, cost = SLOW, every = 0, apart = 0, grow = false, 
     }
     return behind();
   };
-  return { ms: going() ? null : Math.round(T), shown, behind: behind(), blank: v.baseRows.some((r) => r.shape?.blank), most, finish, sel: v.sel, status: () => [v.rowBuild.other.split("|")[1], status] };
+  return { ms: going() ? null : Math.round(T), shown, late, behind: behind(), blank: v.baseRows.some((r) => r.shape?.blank), most, finish, sel: v.sel, status: () => [v.rowBuild.other.split("|")[1], status] };
 }
 // The list took three times as long to show, or never did on a slower computer: each write
 // started a build of the rows, and the older rows had what time was left to be shaped in.
@@ -123,8 +124,9 @@ for (const [what, how] of [["new turns", { every: 700 }], ["turns that run a whi
     expect(quiet.ms).toBeGreaterThan(quiet.shown + 5000);
     expect(live.ms).not.toBeNull();
     expect(live.ms).toBeLessThan(quiet.ms * 4);
-    // What was written while it opened is in the list, but for what came in the last moments,
-    // and no row is blank.
+    // What was written while it opened is in the list as it first shows, but for what came in the
+    // last moments, and in the end no row is blank.
+    expect(live.late).toBeLessThanOrEqual(1);
     expect(live.behind).toBeLessThanOrEqual(1);
     expect(live.blank).toBe(false);
     // No draw does more than the longest one of the quiet session: Herdr stops a longer one.
@@ -133,6 +135,12 @@ for (const [what, how] of [["new turns", { every: 700 }], ["turns that run a whi
     expect(live.finish()).toBe(0);
   }, 30000);
 }
+
+// The list waits once for the rows of what was written since they were built (openLate).
+test("what is written while a session opens is in the list as it first shows, but for the last moment's", async () => {
+  const live = await open({ every: 250 });
+  expect(live.late).toBeLessThanOrEqual(1);
+}, 30000);
 
 // Writes that come faster than the pane can take them in still do not hold the opening.
 test("a session opens while its agent writes faster than the pane can draw the turns", async () => {
