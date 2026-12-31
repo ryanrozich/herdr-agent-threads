@@ -106,7 +106,9 @@ case $harness in
     # for any number of them.
     if [ -n "$tail" ]; then tail -c 4194304 -- "$file"; else cat -- "$file"; fi |
       pick_ids | lines | jqp calls-claude -c --arg ids "$ids" "$whole$outcap"'
-      def text: if type == "string" then . elif type == "array" then (map(select(type == "object" and .type == "text") | .text) | join("\n")) else "" end;
+      # A result is text, the names of the tools a tool search loaded, or an image, which is only named.
+      def text: if type == "string" then . elif type == "array" then (map(select(type == "object")
+        | if .type == "text" then .text elif .type == "tool_reference" then (.tool_name | strings) elif .type == "image" then "[Image]" else empty end) | join("\n")) else "" end;
       ($ids | split(" ") | map(select(. != ""))) as $want
       | (fromjson? // empty) | select(type == "object" and (.type == "assistant" or .type == "user")) | . as $l
       | ($l.message.content? // empty) | arrays | .[] | select(type == "object")
