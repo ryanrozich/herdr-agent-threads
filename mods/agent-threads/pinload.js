@@ -107,11 +107,11 @@ export async function loadPin(s, w, pin, io) {
   }
 }
 // The turns beside the run that stay: the ones of pins (every Pinned pane's of the session) and the
-// ones with their answers. null when all of them do.
-export function pinnedApart(s, pins) {
+// ones with their answers, and more, the ones a search lists (olderhits.js). null when all of them do.
+export function pinnedApart(s, pins, more = []) {
   const apart = apartOf(s.turns);
   if (!apart) return null;
-  const keep = new Set();
+  const keep = new Set(more);
   for (const { turn } of pins) if (turn && turn.n < 1) keep.add(turn).add(apart.get(answerOf(turn)));
   return [...apart.values()].every((t) => keep.has(t)) ? null : keep;
 }

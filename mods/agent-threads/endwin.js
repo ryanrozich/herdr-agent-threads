@@ -21,6 +21,7 @@ import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
 import { checkSums, restSums, sumsDue, sumsOk } from "./oldsums.js";
 import { apartOf, firstKey, heldBefore } from "./core/held.js";
 import { answerOf, loadPin, passed, pinnedApart, pinsById, timeless, wantPin } from "./pinload.js";
+import { hitBig, hitsHeld, hitsKept, HITS_NEAR, loadHit, nextHit, wantHit } from "./olderhits.js";
 import { apply } from "./core/turns.js";
 
 // How many turns a page holds, how many when the pane reaches for a turn far back or wants every
@@ -510,8 +511,69 @@ async function pullPin(p, s, pin, cx) {
   await cx.sleep(got === "read" ? END_AGAIN_MS : got);
   if (!p.forgotten && !p.resting) cx.notify();
 }
-// The turns beside the run that no Pinned pane on s has a pin on go: pinnedApart, over all of them.
-const pinsKept = (s, p) => pinnedApart(s, panesOn(s, p).flatMap((x) => pinsOf(x, s)));
+// The turns beside the run that no Pinned pane on s has a pin on, and no Chat's search lists, go:
+// pinnedApart, over all of them.
+function pinsKept(s, p) {
+  if (!apartOf(s.turns)) return null;
+  const panes = panesOn(s, p);
+  return pinnedApart(s, panes.flatMap((x) => pinsOf(x, s)), panes.flatMap((x) => hitsKept(s, x.hitView?.(s))));
+}
+
+// ---- a search's matches before the turns held (olderhits.js) ----
+// Whether pane p's reader is near the oldest match listed, as nearOldest is for the turns held.
+function nearHits(p, s, v) {
+  const si = p.sessions.indexOf(s);
+  const first = hitsHeld(s, v).slice(0, HITS_NEAR).map((t) => `${si}:${t.n}`);
+  const near = (key) => key === `tail:${si}` || first.some((k) => key === k || String(key).endsWith(`:${k}`));
+  return (p.bottomShown === false && !p.toBottom && !p.scrollTo && near(p.topKey)) || (!p.follow && near(p.sel));
+}
+// The match pane p asks for now, by its number, or 0. o: endOpts.
+function hitDue(p, s, o) {
+  const v = o.room && canPage(s, o.caps) ? p.hitView?.(s) : null;
+  return v ? wantHit(WIN.get(s), s, v, Boolean(p.hitGo) || nearHits(p, s, v)) : 0;
+}
+// The reader of pane p steps back past the oldest match listed of s: whether the next one comes by
+// itself. They are taken there once it is held, unless they moved meanwhile.
+export function hitGo(p, s) {
+  const o = p.endOpts(s);
+  const n = o.room && canPage(s, o.caps) ? nextHit(s, p.hitView?.(s)) : 0;
+  if (!n || hitBig(WIN.get(s), n)) return false;
+  p.hitGo = { s, n, at: movesOf(p), q: p.query };
+  return true;
+}
+// What came of it: null while it is on its way or with none, else what is done now: the key to go
+// to, or "" when there is none. One the pane does not show after all (a server that does not say so) is
+// passed over for the next.
+function hitCame(p, s) {
+  const go = p.hitGo;
+  if (!go || go.s !== s) return null;
+  if (movesOf(p) !== go.at || p.query !== go.q) return "";
+  // It came with a page meanwhile, another pane's: it is in the run.
+  const here = go.n - droppedOf(s);
+  if (here >= 1 && s.turns[here - 1] && p.showsHit(s, s.turns[here - 1])) return `${p.sessions.indexOf(s)}:${here}`;
+  const v = p.hitView?.(s);
+  if (v?.pending) return null;
+  if (!v || hitBig(WIN.get(s), go.n)) return "";
+  const t = hitsHeld(s, v).findLast((x) => x.n + droppedOf(s) <= go.n && p.showsHit(s, x));
+  if (t) return `${p.sessions.indexOf(s)}:${t.n}`;
+  return nextHit(s, v) ? null : "";
+}
+function hitLand(p, s) {
+  const key = hitCame(p, s);
+  if (key == null) return false;
+  p.hitGo = null;
+  if (key) Object.assign(p, { sel: key, follow: false, toBottom: false, scrollTo: { key, how: "center", flash: true } });
+  return true;
+}
+async function pullHit(p, s, n, cx) {
+  const got = await loadHit(s, winOf(s), n, { ...p.endIo(s, cx), win: () => WIN.get(s), waits: p.olderWait ?? OLDER_WAIT });
+  if (p.forgotten) return;
+  hitLand(p, s);
+  if (!p.resting) cx.notify();
+  if (!got) return;
+  await cx.sleep(got);
+  if (!p.forgotten && !p.resting) cx.notify();
+}
 // The numbers below 1 whose keys pane p keeps when the turns held of s move: of the turns beside
 // the run, and for a Pinned pane of its pins, which are asked for again after a restart.
 export function apartKeys(p, s) {
@@ -620,7 +682,8 @@ export function olderPlan(p, s, { caps, all = false, room = true } = {}) {
     const pin = pinFloor(p, s);
     return pin ? { limit: Math.min(WIN_BULK, cut - pin + 1) } : null;
   }
-  if (nearOldest(p, s)) return { limit: WIN_PAGE };
+  // The list of a search its server answered has each older match by itself (hitDue).
+  if (!p.hitView?.(s) && nearOldest(p, s)) return { limit: WIN_PAGE };
   return moreAfter(p, s, w) ? { limit: WIN_PAGE - s.turns.length } : null;
 }
 // Whether the pages before a first page held to bytes (FAR_FILL) still come unasked for pane p.
@@ -958,9 +1021,12 @@ function checkOne(p, s, cx) {
   checkSums(s, p, cx);
   const kept = pinsKept(s, p);
   if (kept && dropApart(s, (t) => !kept.has(t))) p.trimmedAll(s, 0);
+  if (hitLand(p, s)) cx.notify();
   const o = p.endOpts(s);
   const pin = pinDue(p, s, o);
   if (pin) { cx.spawn((cx) => pullPin(p, s, pin, cx)); return; }
+  const hit = hitDue(p, s, o);
+  if (hit) { cx.spawn((cx) => pullHit(p, s, hit, cx)); return; }
   const plan = droppedOf(s) ? olderPlan(p, s, o) : null;
   if (plan?.stop) {
     // A reader's own reach is told so; a place kept from before (keepPlaces) just stays lost.
@@ -1051,7 +1117,7 @@ export function paneDue(p) {
   return p.sessions.some((s) => {
     if (!s?.srv || !s.loaded) return false;
     const o = p.endOpts(s);
-    return Boolean(sumsDue(s) || reachDue(p, s) || pinsKept(s, p) || pinDue(p, s, o) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
+    return Boolean(sumsDue(s) || reachDue(p, s) || pinsKept(s, p) || hitCame(p, s) != null || pinDue(p, s, o) || hitDue(p, s, o) || (droppedOf(s) && olderPlan(p, s, o)) || (!o.all && letGo(s, o.caps, p)));
   });
 }
 // The turn reached for is held (reach). A pin is gone to as its key goes. The places kept
