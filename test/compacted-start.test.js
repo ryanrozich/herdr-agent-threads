@@ -2,7 +2,7 @@
 // such a file when it goes on in a new one: the summary first, then work with no prompt before it.
 // That work is a row of its own, as other work that starts by itself. Made-up lines, read through
 // the real extractors.
-import { test, expect } from "bun:test";
+import { test, expect, setDefaultTimeout } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,9 @@ import { join } from "node:path";
 import { newSession, apply, parseChunk, nextChunk, reply } from "../mods/agent-threads/core/turns.js";
 import { ledgerTurn } from "../mods/agent-threads/ledger.js";
 import { kindWords, noticeTurn } from "../mods/agent-threads/core/words.js";
+import { TEST_LIMIT_MS } from "./limits.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const extractor = join(import.meta.dir, "..", "mods/agent-threads/core/extract.sh");
 const at = (s) => new Date(Date.UTC(2026, 10, 1, 9, 0, s)).toISOString();
