@@ -1,3 +1,4 @@
+#!/bin/sh
 # The window of test/release-walk.js. test/herdr-still.sh reads this file in place of taking its still, so
 # everything here has its functions (h, fail, appenv) and its folders ($R the run, $A the app's home).
 # WALK_MOD    the copy of the mod to start with (test/walk/marks.js made it)
@@ -41,6 +42,7 @@ far_machine() {
 printf '{"pid":%s,"sessionId":"$sid","cwd":"$B/work"}' \$\$ > "$B/.claude/sessions/\$\$.json"
 exec -a claude "$B/.local/bin/claude-real" 900
 E
+  # shellcheck disable=SC2154 # n: this run's number, from test/herdr-still.sh
   cat > "$R/via.sh" <<E
 #!/bin/sh
 cd "$B/work" && exec "$NODE" "$WALK_DIR/relay.js" $WALK_HALF env -i PATH="$B/.local/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 SHELL=/bin/bash HOME="$B" TMPDIR="$B/tmp" XDG_CONFIG_HOME="$B/config" XDG_DATA_HOME="$B/data" XDG_CACHE_HOME="$B/cache" XDG_STATE_HOME="$B/state" XDG_RUNTIME_DIR="$B/run" HC_SESSION=far$n DO_NOT_TRACK=1 HERDR_TELEMETRY=0 sh -c "\$1"
@@ -58,7 +60,7 @@ scene_step() {
   case $verb in
     wait) sleep "$rest" ;;
     # do: a command of Herdr or the mod. key: the same as a person's keys.
-    do) note do "\"what\":\"$rest\""; h "do" "$rest" > "$R/do.out" 2>&1 || fail "$rest failed: $(tail -c 300 "$R/do.out")"; sleep 1.2 ;;
+    do) note "do" "\"what\":\"$rest\""; h "do" "$rest" > "$R/do.out" 2>&1 || fail "$rest failed: $(tail -c 300 "$R/do.out")"; sleep 1.2 ;;
     key) note key "\"what\":\"$rest\""; xd key --clearmodifiers "$rest" || fail "key $rest" ;;
     focus) h "do" pane.focus --pane "$TP" > /dev/null || fail "focus" ;;
     # add: lines that the agent writes to the session's file.

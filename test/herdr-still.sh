@@ -139,6 +139,7 @@ if [ "$THEME" = light ]; then printf '{ "zoom": 1, "appearance": "light" }\n'; e
 printf '{"state":"windowed","bounds":[40.0,40.0,%s.0,%s.0]}\n' "$W" "$H" > "$A/window.json"
 
 SCENE=${HERDR_STILL_SCENE:-}
+# shellcheck source=test/walk/scene.sh
 [ -z "$SCENE" ] || { . "$SCENE"; scene_home; }
 
 while [ -e "$X11/X$n" ] && [ $n -lt 140 ]; do n=$((n + 1)); done
