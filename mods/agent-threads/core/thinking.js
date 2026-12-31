@@ -208,7 +208,8 @@ export function shed(turn) {
 // head: prompt is only the turn's first that many characters (a request to the session server
 // carries no more: PROMPT_HEAD), so a turn matches when its prompt starts with it.
 // base, near: how much one read takes, from the top and from the wanted turn (thinkChunks).
-// top: where the session starts in its file (a fork's does not start at its first line). events:
+// top: where the session starts in its file (a fork's does not start at its first line); a line
+// found before it is not the session's. events:
 // gives, for each read, what turns.js applyAs takes, for a session whose events are read as others.
 // Returns { found, cells }: found false when the session no longer has that turn, with
 // missing true when the session's file is not there.
@@ -217,7 +218,7 @@ export async function readThinking({ read, seek = null, ts = null, prompt = null
     let from = null;
     try { from = seekOffset(await seek(new Date(ts).toISOString())); } catch { from = null; }
     if (alive && !alive()) return null;
-    if (from != null && from > 0) {
+    if (from != null && from > 0 && from >= top) {
       // From its own line the turn is the first with its time and prompt: its number from the
       // session's first turn means nothing here.
       const got = await readFrom({ read, ts, prompt, head, n: null, alive, base: near, from, events });

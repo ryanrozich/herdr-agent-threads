@@ -9,6 +9,11 @@
 
 import { apartOf } from "./held.js";
 
+// The time the session itself has for a turn's prompt, or null. A time that is only when the
+// prompt was first seen (turn.tsSeen, turns.js clockStart) is no part of the turn: another
+// reader has another one, or none.
+export const ownTs = (turn) => (turn.tsSeen ? null : turn.ts);
+
 export const hash = (x) => {
   let h = 2166136261;
   for (let i = 0; i < x.length; i++) { h ^= x.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -20,7 +25,7 @@ const bases = new WeakMap();
 // The fingerprint's first part, the prompt's time in seconds: a turn from another second
 // cannot match, so its prompt is never hashed (a pasted prompt of 950 KB took 41 ms, and
 // stopped a draw while a session loaded).
-const secOf = (turn) => (turn.ts ? String(Math.floor(turn.ts / 1000)) : "-");
+const secOf = (turn) => (ownTs(turn) ? String(Math.floor(turn.ts / 1000)) : "-");
 function baseOf(turn) {
   const prompt = turn.prompt ?? "";
   const m = bases.get(turn);

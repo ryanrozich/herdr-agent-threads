@@ -86,10 +86,15 @@ test("a fork's session starts at its own prompt, with its caller's records copie
 
 test("a fork's thinking is its own, not its caller's", async () => {
   const thinks = (s, t) => line(s, "assistant", [{ type: "thinking", thinking: t, signature: "x" }]);
-  const S = session([user(0, "Get the checkout ready"), thinks(1, "The caller weighs it."), says(2, "I started one.")].map((l) => ({ ...l, isSidechain: false })));
+  const S = session([user(0, "Get the checkout ready"), thinks(1, "The caller weighs it."), says(2, "Ready."), user(3, "And the tax"), thinks(3.5, "The caller counts it."), says(4, "I started one.")].map((l) => ({ ...l, isSidechain: false })));
   S.agent("af1", sub("Copied", { isFork: true }), [...S.main.map((l) => ({ ...l, isSidechain: true })), call(5, "toolu_f", "Agent", { prompt: "Check the tax" }), result(6, "toolu_f", "Fork started", [{ type: "text", text: "Check the tax" }]), thinks(7, "The fork adds it up."), says(8, "It is right.")]);
   const said = JSON.stringify(await S.ask("thinking", { agent: "af1", n: 1 }));
   expect([said.includes("The fork adds it up."), said.includes("The caller weighs it.")]).toEqual([true, false]);
+  // The caller's turn, named by its own time and prompt, is not one of the fork's.
+  for (const [ts, prompt] of [[T0, "Get the checkout ready"], [T0 + 3000, "And the tax"]]) {
+    const of = await S.ask("thinking", { agent: "af1", ts, prompt_head: prompt });
+    expect([of.found, /The caller (weighs|counts) it/.test(JSON.stringify(of))]).toEqual([false, false]);
+  }
 });
 
 test("a subagent a skill started has its first record as its prompt", async () => {
@@ -206,6 +211,17 @@ test("a run's agent has one opening prompt: the person's request and its own tas
   expect([ev(p), ev({ k: "t", t: "x" })]).toEqual([null, [{ ...p, o: "peer", n: "main", t: "[Workflow harness — user request]\n  Review the change" }, { k: "t", t: "x" }]]);
 });
 
+test("a run's agent whose file is written again keeps nothing of the request it had before", async () => {
+  const S = session();
+  const w = { agent: "w2", run: "wf_2" };
+  S.agent("w2", {}, [user(1, `[Workflow harness — user request] The harness relays it below:\n  Review the change ${"with care ".repeat(40)}`)], "wf_2");
+  expect(list(await S.ask("turns", w))).toEqual([]);
+  S.agent("w2", {}, [user(9, "Look for races"), says(10, "None.")], "wf_2");
+  const r = await S.ask("turns", w);
+  expect(list(r)).toEqual([["peer", "main", "Look for races", "None.", true]]);
+  expect(r.turns[0].ts).toBe(T0 + 9000);
+});
+
 test("calls, detail and turn read the agent's transcript", async () => {
   const S = session();
   S.agent("a1", sub("Read"), [user(1, "Read"), call(2, "toolu_r", "Read", { file_path: "cart/total.ts" }), result(4, "toolu_r", "line one\nline two"), says(5, "Two lines.")]);
@@ -313,6 +329,32 @@ test("over the WebSocket a subscription to an agent gets its turns, and one that
   const own = (await until((m) => m.id === 3)).ok.sub;
   const push = await until((m) => m.sub === own || m.push?.sub === own);
   expect(JSON.stringify(push)).toContain("All read.");
+  ws.close();
+  listen.close();
+});
+
+test("a subscription whose agent is not found by its deadline is refused, and begins nothing later", async () => {
+  const S = session();
+  S.agent("a1", sub("Read"), [user(1, "Read"), says(2, "All read.")]);
+  let go;
+  const held = new Promise((r) => { go = r; });
+  const listen = await listenWs({ ...server, sided: async (req) => { await held; return server.sided(req); } });
+  const ws = new WebSocket(`ws://127.0.0.1:${listen.port}/`);
+  const got = [];
+  let wake = () => {};
+  ws.onmessage = (ev) => { got.push(JSON.parse(String(ev.data))); wake(); };
+  await new Promise((r) => { ws.onopen = r; });
+  const reply = async (id) => { while (!got.some((m) => m.id === id)) await new Promise((r) => { wake = r; }); return got.find((m) => m.id === id); };
+  const say = (m) => ws.send(JSON.stringify({ v: 2, ...m }));
+  say({ id: 1, op: "hello", token: listen.token });
+  await reply(1);
+  const address = { op: "subscribe", file: `${S.base}.jsonl`, harness: "claude", agent: "a1" };
+  say({ id: 2, ...address, deadline_ms: 5 });
+  expect((await reply(2)).error?.code).toBe("timeout");
+  go();
+  say({ id: 3, ...address, deadline_ms: 20000 });
+  expect((await reply(3)).ok.sub).toBeDefined();
+  expect(got.filter((m) => m.id === 2).length).toBe(1);
   ws.close();
   listen.close();
 });

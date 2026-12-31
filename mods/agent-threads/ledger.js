@@ -12,8 +12,8 @@
 // so a colour per kind is one change there. Each kind has an ink (TRAJ_INKS, trajInks) and a
 // lane (Input, Model or Tools: core/ledger.js ROW_LANES), which the filter buttons go by.
 
-import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
-import { callTime } from "./ui.js";
+import { fmtClock, fmtCount, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
+import { STATUS_LOADING, callTime } from "./ui.js";
 import { kindWords } from "./core/words.js";
 import { resultText, readSettles } from "./core/timing.js";
 import {
@@ -331,7 +331,9 @@ export function dockStep(plan, st, { alive, self = null, chat = null, made = fal
     }
     case "gone":
       if ([plan.from, plan.pin, plan.chat].some(has)) return wait;
-      return { st: { stage: "chat", at: now, tries: 1 }, cmds: [["chat", plan.term]], done: false };
+      // asked: by this pane, before the mod was loaded again in the middle of the move. Not made: that
+      // is any new pane of the window, also one a person opened on another terminal.
+      return { st: { stage: "chat", at: now, tries: 1 }, cmds: plan.asked ? [] : [["chat", plan.term]], done: false };
     case "chat":
       if (chat && chat !== plan.chat && chat !== self && has(chat)) return { st: { stage: "size", at: now }, cmds: plan.chatPx ? [["resize", chat, { px: plan.chatPx }]] : [], done: false };
       if (!made && st.tries < 2 && now - st.at >= DOCK_RETRY_MS && has(plan.term)) return { st: { ...st, at: now, tries: st.tries + 1 }, cmds: [["chat", plan.term]], done: false };
@@ -446,8 +448,15 @@ export function filterButtons(totals, width, held = false) {
 // draws them ({ key, icon, text }). Time worked gives way under FILTER_MIN px, tokens under
 // 420 px. A turn still running makes the time "so far", and with now (ms) given the time counts
 // to it (core/ledger.js workedAt), so it moves with the clock while no event arrives.
-export function ledgerStatus(t, width, going = false, now = null) {
-  const many = (x, w) => `${x.toLocaleString()} ${w}${x === 1 ? "" : "s"}`;
+// part: the list has a part of the session, so t is of that part and no figure of it is shown:
+// { turns: how many the session has, or null, loading: whether the rest is on its way }. The
+// words that stand for the figures give way under 260 px.
+export function ledgerStatus(t, width, going = false, now = null, part = null) {
+  const many = (x, w) => `${fmtCount(x)} ${w}${x === 1 ? "" : "s"}`;
+  if (part) {
+    return [part.turns != null ? { key: "turns", icon: "list", text: many(part.turns, "turn") } : null,
+      part.loading && (width >= 260 || part.turns == null) ? { key: "loading", icon: "database", text: STATUS_LOADING } : null].filter(Boolean);
+  }
   const out = [{ key: "turns", icon: "list", text: `${many(t.turns, "turn")} · ${many(t.steps, "step")}` }];
   if (t.failed) out.push({ key: "failed", icon: "circle-x", text: `${t.failed}${t.partial.length ? "+" : ""} failed` });
   if (t.tokens && width >= 420) out.push({ key: "tokens", icon: "database", text: `${fmtTokens(t.tokens)} tokens` });
@@ -461,7 +470,7 @@ export function ledgerStatus(t, width, going = false, now = null) {
 // that says "no result" leaves its duration blank and draws no duration bar. A direct call with
 // no result is open, and main.js ledgerBar draws the grey unfinished bar for it before it asks
 // this; a subagent whose launch returned but whose run was never seen to finish is not open, so
-// it shows no bar, and the launch call's time stays in the detail.
+// it shows no bar, and the detail says no time either: how long the start took is not the run's.
 export function rowTimes(r) {
   const none = r.status === "no result";
   return {
@@ -509,7 +518,7 @@ export function detailOf(r, read = null) {
   // "No result" once.
   const cut = !settled && (r.lk === "noresult" || r.noResult || (r.open && r.lastAt != null) || r.interrupted);
   if ((call || r.lk === "reply") && !(cut && r.dur == null)) {
-    const took = r.dur != null ? durText(r.dur) : read?.ms != null && (settled || !r.open) ? durText(read.ms) : r.reading || read?.pending ? "" : !settled && (r.lk === "running" || r.open) ? "still running" : "not recorded";
+    const took = r.dur != null ? durText(r.dur) : read?.ms != null && !r.sub?.bg && (settled || !r.open) ? durText(read.ms) : r.reading || read?.pending ? "" : !settled && (r.lk === "running" || r.open || r.sub?.state === "running") ? "still running" : "not recorded";
     F.push(["Took", took]);
   }
   if (call) {

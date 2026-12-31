@@ -1106,7 +1106,7 @@ test("narrow, opening the detail under the list scrolls the selected row into vi
   expect(scrolled).toEqual([]);
 });
 
-test("until the first build is done: no counts in the heading or the bottom line, and f, Shift f, Home and End do nothing", async () => {
+test("until the first build is done: no counts in the heading, the bottom line says they are on their way, and f, Shift f, Home and End do nothing", async () => {
   const { v, cx } = await pane(fixture("--extra", "6"));
   v.width = 600;
   v.paneW = 600;
@@ -1128,8 +1128,8 @@ test("until the first build is done: no counts in the heading or the bottom line
   expect(ids(c)).toContain("th-traj-heading");
   expect(ids(c)).not.toContain("th-traj-fails");
   expect(ids(c)).toContain("th-status");
-  expect(ids(c).filter((x) => String(x).startsWith("th-status-"))).toEqual([]);
-  expect(statusTexts(c).join(" ")).not.toMatch(/turn|step|failed|token|\?/);
+  expect(ids(c).filter((x) => String(x).startsWith("th-status-"))).toEqual(["th-status-turns", "th-status-loading"]);
+  expect(statusTexts(c)).toEqual([`${s.turns.length} turns`, "Loading totals…"]);
   const sel = v.tsel;
   for (const name of ["lfail", "lfailBack", "lfirst", "llast"]) {
     expect(v.ledgerAction(name, cx)).toBe(false);
@@ -1697,7 +1697,7 @@ test("a Trajectory split on a session that arrives in chunks: no counts and no f
 
 // A clear, a restart or a resume during the first read of a long session: the new session is
 // found and read, and the earlier one is never read to its end.
-test("an earlier session left unread holds nothing: once the current one is read and built, f, m, Home and End work and the counts show", async () => {
+test("an earlier session left unread holds nothing: once the current one is read and built, f, m, Home and End work, and no figure without the turns it lacks shows", async () => {
   const { v, cx } = await pane(fixture("--extra", "6"));
   v.width = 960;
   v.paneW = 960;
@@ -1720,7 +1720,8 @@ test("an earlier session left unread holds nothing: once the current one is read
   const c = frame(v, cx);
   const ids = c.filter((e) => e[0] === "id").map((e) => e[1]);
   expect(ids).toContain("th-traj-fails");
-  expect(ids).toContain("th-status-turns");
+  expect(ids.filter((x) => String(x).startsWith("th-status-"))).toEqual([]);
+  expect(v.failCount(L, [], -1)).toBe("failed");
   expect(L.totals.failed).toBeGreaterThan(0);
   for (const name of ["lfirst", "llast", "lfail", "lfailBack", "luser", "luserBack"]) {
     v.tsel = L.rows.find((r) => r.kind === "trh" && r.key.startsWith("1:")).key;
