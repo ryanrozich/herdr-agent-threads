@@ -254,7 +254,7 @@ export class AgentViewMethods {
     const a = this.agv;
     if (this.trajPane || this.agentIn || !a?.all) return [];
     const on = Boolean(this.agentsWant() && this.trajPaneOpen());
-    const chip = agentCount(t, this.agentsSum(a.all, this.agentsWork(), a.more), { narrow: this.pw() < 440, on, toggle: (cx) => this.agentsToggle(cx) });
+    const chip = agentCount(t, this.agentsSum(a.all, this.agentsWork(), a.more), { narrow: this.pw() < 440, tiny: this.pw() < 380, on, toggle: (cx) => this.agentsToggle(cx) });
     return chip ? [chip] : [];
   }
   agentsToggle(cx) {

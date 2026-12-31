@@ -266,3 +266,19 @@ test("another program in the terminal during a visit ends the agent's work", asy
   v.agentStood();
   expect(v.agentIn.stands).toBe("stopped");
 });
+
+test("the count in a narrow pane says who works, and is short only where the buttons beside it need the room", async () => {
+  const S = session();
+  const p = await open(S.file);
+  const { v, cx } = p;
+  const said = (w) => {
+    v.pw = () => w;
+    const c = frame(v, cx);
+    const i = c.findIndex(([n, x]) => n === "id" && x === "th-agents-count");
+    return c.slice(i).filter(([n]) => n === "child").slice(0, 2).map(([, x]) => x).filter((x) => typeof x === "string");
+  };
+  expect(said(439)[0]).toBe("1 agent working");
+  expect(said(380)[0]).toBe("1 agent working");
+  for (const w of [379, 440]) expect(said(w)[0]).toMatch(/^\d+ agents$/);
+  expect([said(379)[1], said(440)[1]]).toEqual(["\u00a0· 1", "\u00a0· 1 working"]);
+});

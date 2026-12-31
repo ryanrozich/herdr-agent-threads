@@ -130,7 +130,12 @@ test("more runs than were listed put a plus on the total", () => {
 test("the count says who works and who failed, and at 300 px only how many work", () => {
   const sum = agentGroups(reply([agent("a", "open", 1), agent("b", "failed", 2)]), { works: true });
   expect(countWords(sum)).toEqual([["2 agents", false], ["1 working", false], ["1 failed", true]]);
-  expect(countWords(sum, true)).toEqual([["2 agents", false], ["1", false]]);
+  // In a narrow pane who works; the bare number only where that has no room.
+  expect(countWords(sum, true)).toEqual([["1 agent working", false]]);
+  expect(countWords(sum, true, true)).toEqual([["2 agents", false], ["1", false]]);
+  const two = agentGroups(reply([agent("a", "open", 1), agent("b", "open", 2), agent("c", "done", 3)]), { works: true });
+  expect(countWords(two, true)).toEqual([["2 agents working", false]]);
+  for (const tiny of [false, true]) expect(countWords(agentGroups(reply([agent("a", "done", 1), agent("b", "failed", 2)])), true, tiny)).toEqual([["2 agents", false]]);
   expect(countWords(agentGroups(reply([agent("a", "done", 1)])))).toEqual([["1 agent", false]]);
 });
 

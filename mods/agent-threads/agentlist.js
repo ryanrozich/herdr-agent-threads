@@ -153,9 +153,11 @@ export function agentGroups(reply, { works = false, now = reply?.now ?? Date.now
   return { total, ...n, older: Math.max(0, count(reply?.run_count) - runs.length), groups };
 }
 
-// The words of the count: "22 agents · 4 working · 1 failed", and "22 agents · 4" where there is
-// no room. A "+" follows the total when there are more runs than were listed.
-export function countWords(sum, narrow = false) {
+// The words of the count: "22 agents · 4 working · 1 failed". In a narrow pane "4 agents working",
+// or "22 agents" when none is; in a tiny one, where that would reach the buttons beside it,
+// "22 agents · 4". A "+" follows the total when there are more runs than were listed.
+export function countWords(sum, narrow = false, tiny = false) {
+  if (narrow && !tiny && sum.working) return [[`${agents(sum.working)} working`, false]];
   const out = [[agents(sum.total, sum.older ? "+" : ""), false]];
   if (sum.working) out.push([narrow ? fmtCount(sum.working) : `${fmtCount(sum.working)} working`, false]);
   if (sum.failed && !narrow) out.push([`${fmtCount(sum.failed)} failed`, true]);
@@ -200,13 +202,13 @@ function agentLine(t, r, { act, picked }) {
 
 // The count at the top of the Chat. null for a session without agents, which looks as it did.
 // on: the list or an agent is open. toggle(cx): what a click does.
-export function agentCount(t, sum, { narrow = false, on = false, toggle } = {}) {
+export function agentCount(t, sum, { narrow = false, tiny = false, on = false, toggle } = {}) {
   if (!sum?.total) return null;
   return h_flex().id("th-agents-count").flex_none().h(22).px(8).items_center().rounded(6).border_1().border_color(t.border)
     .bg(on ? t.selected : t.raised).cursor_pointer().hover((s) => s.bg(t.hover)).text_size(11.5).text_color(t.foreground)
     .tooltip(countWords(sum).map(([text]) => text).join(" · "))
     .on_click((_e, cx) => { cx.stop_propagation(); toggle?.(cx); })
-    .children(countWords(sum, narrow).map(([text, bad], i) => div().when(bad, (el) => el.text_color(t.blocked)).child(i ? `\u00a0· ${text}` : text)));
+    .children(countWords(sum, narrow, tiny).map(([text, bad], i) => div().when(bad, (el) => el.text_color(t.blocked)).child(i ? `\u00a0· ${text}` : text)));
 }
 
 // "1 in a workflow run", "2 in workflow runs", with "other" where the group shows a run itself.
