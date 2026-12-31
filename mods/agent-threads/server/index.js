@@ -26,7 +26,7 @@ import { watchSession, watchFolder } from "./watch.js";
 import { extractChunk } from "./extract.js";
 import { imagePage, imageStore } from "./image.js";
 import { createExports } from "./export.js";
-import { agentEvent, createAgents } from "./agents.js";
+import { agentEvent, createAgents, cutOf } from "./agents.js";
 import { createCodexAgents } from "./agents-codex.js";
 import { opencodeAgents } from "./agents-opencode.js";
 import { pinsKey, pinsOf, pinsRead } from "./pins.js";
@@ -1169,8 +1169,8 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   const agentLists = createAgents();
   const codexLists = createCodexAgents();
   async function agents(req, signal) {
-    const got = req.harness === "opencode" ? opencodeAgents(await printed(["opencode.sh", "agents", req.db, req.oid, String(req.limit ?? AGENTS_DEFAULT)], signal))
-      : await (req.harness === "codex" ? codexLists : agentLists).list(req.file, { run: req.run ?? null, limit: req.limit ?? AGENTS_DEFAULT });
+    const got = req.harness === "opencode" ? opencodeAgents(await printed(["opencode.sh", "agents", req.db, req.oid, String(req.limit ?? AGENTS_DEFAULT), String(cutOf(req.age))], signal))
+      : await (req.harness === "codex" ? codexLists : agentLists).list(req.file, { run: req.run ?? null, limit: req.limit ?? AGENTS_DEFAULT, age: req.age ?? null });
     for (;;) {
       const line = JSON.stringify(reply(req.id, got, req.v));
       if (Buffer.byteLength(line) + 1 <= CAP) return line;

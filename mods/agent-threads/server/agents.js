@@ -101,7 +101,11 @@ export function startOf(text, fork = false) {
 const STATES = ["open", "done", "failed", "stopped"];
 export const statesOf = (agents) => Object.fromEntries(STATES.map((s) => [s, agents.filter((a) => a.state === s).length]));
 
-// createAgents(): list(file, { run, limit }) answers the op, and find(file, { agent, run }) says
+// A program that has run for age ms (null: not known) can only have at work what wrote since it
+// began, 5 s allowed for times written late: before cutOf(age) an agent with no end was cut off.
+export const cutOf = (age) => (age == null ? 0 : Math.max(0, Date.now() - age - 5000));
+
+// createAgents(): list(file, { run, limit, age }) answers the op, and find(file, { agent, run }) says
 // where one agent's transcript is and how it is read. Its reads are kept between calls.
 export function createAgents() {
   const kept = new Map();
@@ -172,50 +176,54 @@ export function createAgents() {
     }
     return out.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs || (a.id < b.id ? -1 : 1));
   }
-  // log: the journal of the run it is in. over: that run has ended.
-  async function agent(dir, { id, st }, log, over) {
+  // log: the journal of the run it is in. over: that run has ended. cut: cutOf.
+  async function agent(dir, { id, st }, log, over, cut) {
     const path = join(dir, `agent-${id}.jsonl`);
     const m = (await whole(join(dir, `agent-${id}.meta.json`), META_MAX)) ?? {};
     const t = await tail(path, st);
     const j = log?.get(id);
     const team = m.taskKind === "in_process_teammate";
+    const at = t?.at ?? Math.round(st.mtimeMs);
     // Claude Code notes the end of a subagent (finished) and of a run's agent (the journal);
     // an error of the API ends one too, and is no answer. A teammate has no such note: it is
     // done with each turn, until it is written to again. One a person stopped has not finished,
-    // and neither has one whose run ended before it did.
-    const state = j?.end === "failed" || t?.end === "failed" ? "failed" : j?.end === "done" ? "done" : t?.end === "stopped" ? "stopped" : m.finished === true || t?.end === "done" ? "done" : over ? "stopped" : "open";
+    // and neither has one whose run, or whose program, ended before it did.
+    const state = j?.end === "failed" || t?.end === "failed" ? "failed" : j?.end === "done" ? "done" : t?.end === "stopped" ? "stopped" : m.finished === true || t?.end === "done" ? "done" : over || Math.max(at, st.mtimeMs) < cut ? "stopped" : "open";
     return {
       id, kind: team ? "teammate" : log ? "workflow" : "subagent",
       name: (team ? str(m.name) : null) ?? j?.label ?? str(m.description) ?? str(m.name) ?? str(m.agentType) ?? id,
       type: str(m.agentType, 80), color: str(m.color, 40), model: t?.model ?? str(m.model, 80), effort: t?.effort ?? null,
       up: typeof m.parentAgentId === "string" && ID.test(m.parentAgentId) ? m.parentAgentId : null, call: str(m.toolUseId),
-      state, started: await started(path, st, m.isFork === true), at: t?.at ?? Math.round(st.mtimeMs), last: t?.last ?? null,
+      state, started: await started(path, st, m.isFork === true), at, last: t?.last ?? null,
     };
   }
   // Every agent in a folder, newest first.
-  async function agentsOf(dir, log = null, over = false) {
+  async function agentsOf(dir, cut, log = null, over = false) {
     const all = await found(dir);
     const out = [];
-    for (let i = 0; i < all.length; i += AT_ONCE) out.push(...await Promise.all(all.slice(i, i + AT_ONCE).map((a) => agent(dir, a, log, over))));
+    for (let i = 0; i < all.length; i += AT_ONCE) out.push(...await Promise.all(all.slice(i, i + AT_ONCE).map((a) => agent(dir, a, log, over, cut))));
     return out;
   }
   // A run and its agents, by one rule: { row, agents }, or null when it has none.
-  async function runOf(session, flows, run) {
+  async function runOf(session, flows, run, cut) {
     const dir = await real(flows, run);
     if (!dir) return null;
     const kin = await real(session, "workflows");
     const end = kin && await whole(join(kin, `${run}.json`), RUN_MAX);
     // A run says how it ended: completed, failed or killed. One with no such file goes on.
     const status = str(end?.status, 40);
-    const agents = await agentsOf(dir, await journal(dir), status != null);
+    const agents = await agentsOf(dir, cut, await journal(dir), status != null);
     if (!agents.length) return null;
     // Until then its name is in its script's: <name>-<run>.js.
     const scripts = kin && !end && await real(kin, "scripts");
     const script = scripts ? (await names(scripts)).find((n) => n.endsWith(`-${run}.js`)) : null;
+    const at = Math.max(...agents.map((a) => a.at));
+    // Its journal is written too when it goes on in another program, before any agent of it writes.
+    const wrote = Math.max(at, (await stat(join(dir, "journal.jsonl")))?.mtimeMs ?? 0);
     const begun = agents.map((a) => a.started).filter((t) => t != null);
     const row = {
-      run, name: str(end?.workflowName) ?? str(script?.slice(0, -`-${run}.js`.length)), state: status == null ? "open" : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed",
-      count: agents.length, states: statesOf(agents), started: begun.length ? Math.min(...begun) : null, at: Math.max(...agents.map((a) => a.at)),
+      run, name: str(end?.workflowName) ?? str(script?.slice(0, -`-${run}.js`.length)), state: status == null ? (wrote < cut ? "stopped" : "open") : status === "completed" ? "done" : status === "killed" ? "stopped" : "failed",
+      count: agents.length, states: statesOf(agents), started: begun.length ? Math.min(...begun) : null, at,
     };
     return { row, agents };
   }
@@ -252,18 +260,19 @@ export function createAgents() {
 
   // The session's own agents and its workflow runs, or with run the agents of that one.
   // limit: how many agents, and how many runs, the newest; count, states and run_count are of all.
-  async function list(file, { run = null, limit }) {
+  async function list(file, { run = null, limit, age = null }) {
+    const cut = cutOf(age);
     const session = file.replace(/\.jsonl$/, "");
     const reply = (agents, runs = []) => ({ now: Date.now(), agents: agents.slice(0, limit), count: agents.length, states: statesOf(agents), runs: runs.slice(0, limit), run_count: runs.length });
     const own = await real(dirname(session), basename(session));
     const top = own && await real(own, "subagents");
     if (!top) return reply([]);
     const flows = await real(top, "workflows");
-    if (run != null) return reply((flows && await runOf(own, flows, run))?.agents ?? []);
+    if (run != null) return reply((flows && await runOf(own, flows, run, cut))?.agents ?? []);
     const runs = [];
-    for (const n of flows ? (await names(flows)).filter((x) => ID.test(x)) : []) { const r = await runOf(own, flows, n); if (r) runs.push(r.row); }
+    for (const n of flows ? (await names(flows)).filter((x) => ID.test(x)) : []) { const r = await runOf(own, flows, n, cut); if (r) runs.push(r.row); }
     runs.sort((a, b) => b.at - a.at || (a.run < b.run ? -1 : 1));
-    return reply(await agentsOf(top), runs);
+    return reply(await agentsOf(top, cut), runs);
   }
   return { list, find };
 }
