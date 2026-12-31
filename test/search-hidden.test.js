@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { setup, fakeMachine, draw } from "./render-harness.js";
 import { claudeOn, cleanup, endServer, idle, older, paneOn, session, waitFor } from "./endwin-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
+import { apartOf } from "../mods/agent-threads/core/held.js";
 import { parseSenders } from "../mods/agent-threads/core/senders.js";
 import { hiddenBy } from "../mods/agent-threads/core/turns.js";
 import { olderHit, olderHits } from "../mods/agent-threads/endwin.js";
@@ -48,13 +49,13 @@ test("matches in hidden agent messages that are not loaded are counted as hidden
   expect(await says("1 of 3 · newest first · 3 hidden")).toBe("1 of 3 · newest first · 3 hidden");
 }, 60000);
 
-test("a step back passes the hidden ones: it loads to the next match that is shown, and no further", async () => {
+test("a step back passes the hidden ones: it brings the next match that is shown, and no other turn", async () => {
   const { v, cx, s, says } = await searched(mailed(400, [20, 200, 210, 330, 390], [200, 210, 330], [200, 210, 330]));
   expect(await says("1 of 2 · newest first · 3 hidden")).toBe("1 of 2 · newest first · 3 hidden");
   v.action("olderMatch", cx);
   expect(await waitFor(() => { draw(v, cx); cx.flush(0); v.olderCheck(cx); return v.findTurn(v.sel)?.prompt === "deploy 20."; }, 10000)).toBe(true);
-  // The figures are the same with every one of them loaded.
-  expect(droppedOf(s)).toBeLessThan(20);
+  expect(droppedOf(s)).toBe(350);
+  expect([...apartOf(s.turns).values()].map((t) => t.prompt)).toEqual(["deploy 20."]);
   expect(await says("2 of 2 · first mention · 3 hidden")).toBe("2 of 2 · first mention · 3 hidden");
 }, 60000);
 
@@ -114,8 +115,9 @@ test("rules another client set on the session do not hide this pane's own matche
   const five = () => { draw(v, cx); cx.flush(0); v.olderCheck(cx); return v.filterCount() === "1 of 5 · newest first" && idle(v); };
   expect(await waitFor(five, 5000)).toBe(true);
   for (let i = 0; i < 8 && v.findTurn(v.sel)?.n + droppedOf(s) !== 20; i++) {
+    const was = v.sel;
     v.action("olderMatch", cx);
-    await waitFor(() => { draw(v, cx); cx.flush(0); v.olderCheck(cx); return idle(v); }, 5000);
+    await waitFor(() => { draw(v, cx); cx.flush(0); v.olderCheck(cx); return idle(v) && v.sel !== was; }, 5000);
   }
   expect(v.findTurn(v.sel).n + droppedOf(s)).toBe(20);
 }, 60000);

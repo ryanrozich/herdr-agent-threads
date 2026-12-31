@@ -509,7 +509,7 @@ test("the selected turn stays when the server is gone and the pane's own reader 
   }
 }, 90000);
 
-test("a search counts its matches in turns before the ones held, and a step past the oldest one held loads back to the next", async () => {
+test("a search counts its matches in turns before the ones held, and a step past the oldest one held brings the next alone", async () => {
   const m = fakeMachine("m1");
   claudeOn(m, session(130, { reply: (k) => (k === 12 || k === 100 || k === 120 ? `reply ${k} with a walrus` : `reply ${k}`) }));
   const st = endServer("m1");
@@ -537,17 +537,15 @@ test("a search counts its matches in turns before the ones held, and a step past
   expect(at()).toBe("prompt 100");
   expect(await says("2 of 3 · newest first")).toBe("2 of 3 · newest first");
   expect(older(st)).toEqual([]);
-  // One more step is past the oldest match held: the turns load back to turn 12, in one page as
-  // large as the way there, and it is selected.
+  // One more step is past the oldest match held: turn 12 comes by itself (olderhits.js), with
+  // no page, and it is selected.
   expect(v.action("olderMatch", cx)).toBe(true);
-  expect(await waitFor(() => droppedOf(s) === 11 && idle(v))).toBe(true);
-  expect(older(st)).toEqual([expect.objectContaining({ from: "end", before: 81, limit: 69 })]);
-  expect(at()).toBe("prompt 12");
+  expect(await waitFor(() => at() === "prompt 12" && idle(v))).toBe(true);
+  expect([droppedOf(s), older(st)]).toEqual([80, []]);
   expect(v.follow).toBe(false);
   expect(v.olderMatches()).toBe(0);
   expect(await says("3 of 3 · first mention")).toBe("3 of 3 · first mention");
-  // No match is before it: one more step reaches for nothing and stays. (The selection is
-  // near the oldest turn held now, which asks for the page before in its own time.)
+  // No match is before it: one more step reaches for nothing and stays.
   v.action("olderMatch", cx);
   expect(winOf(s).floor).toBe(0);
   await waitFor(() => idle(v));
