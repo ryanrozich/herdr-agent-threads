@@ -407,7 +407,7 @@ test("a resumed build Herdr stops in the running turn's last row, whose done eve
 }, 60000);
 
 // The Inspector's list is kept with its totals: a stop while the totals are counted, after the
-// rows, leaves no list without them, which every draw and the debug report read next.
+// rows are joined, leaves no list without them, which every draw and the debug report read next.
 test("an Inspector draw stopped while it counts the session's totals leaves no list without them", async () => {
   const { v, cx } = await pane(fixture("--extra", "6"));
   v.width = 600;
@@ -421,7 +421,8 @@ test("an Inspector draw stopped while it counts the session's totals leaves no l
   const join = v.ledgerJoin;
   v.ledgerJoin = function (...a) {
     const rows = join.apply(this, a);
-    if (armed) rows[Symbol.iterator] = function () { armed = false; delete rows[Symbol.iterator]; throw STOP; };
+    const heads = a[3]; // what the totals are counted from
+    if (armed) heads[Symbol.iterator] = function () { armed = false; delete heads[Symbol.iterator]; throw STOP; };
     return rows;
   };
   try { v.ledger(); } catch (e) { if (e !== STOP) throw e; stops++; }
