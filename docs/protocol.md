@@ -680,7 +680,7 @@ An agent:
 | `state` | `done`, `failed` (its last message is an error of the API or a refusal, or its run says so), `stopped` (a person stopped it, or its run, or with `age` its program, ended before it did) or `open`: nothing on disk says it ended. An `open` agent is at work only while the session is; in a session that has ended, or whose program was started again since (`age`), it was cut off. A teammate is `done` after each turn, and `open` again once it is written to. |
 | `started` | When its transcript begins, in milliseconds, or `null` when not known: a fork whose transcript begins with a copy of its caller's has none. |
 | `at` | When its last message was written, in milliseconds. |
-| `last` | What it said last, `{ "kind": "text", "name": null, "text" }`, or the call it made after that, `{ "kind": "call", "name", "text" }`: the first line, at most 200 characters. `null` when it has done nothing yet. |
+| `last` | What it said last, `{ "kind": "text", "name": null, "text" }`, or the call it made after that, `{ "kind": "call", "name", "text" }`: the first line, at most 200 characters. For one that failed it is the reason, when its file or database has one. `null` when it has done nothing yet. |
 
 ## Sender rules
 

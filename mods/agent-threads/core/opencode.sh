@@ -190,10 +190,10 @@ agents)
     ended="case coalesce($(col idle_outcome), (select json_extract(data,'\$.outcome') from session_message where session_id = s.id and type = 'idle' and json_valid(data) order by seq desc limit 1), 'succeeded')
       when 'interrupted' then 'stopped' when 'failed' then 'failed' else 'done' end"
     # Busy while its last start is newer than its last end. The start is kept from 2.2.2 on, and
-    # before that a prompt newer than the end is one. A session with neither (one 2.x copied from
+    # before that a message newer than the end is one. A session with neither (one 2.x copied from
     # 1.x) goes by its last message: an idle row ends it, and so does a reply with no call to make.
     state="case when $(col time_busy) is not null then case when coalesce($(col time_idle), -1) < $(col time_busy) then 'open' else $ended end
-      when $(col time_idle) is not null then case when $(col time_idle) < (select max(time_created) from session_message where session_id = s.id and type = 'user') then 'open' else $ended end
+      when $(col time_idle) is not null then case when $(col time_idle) < (select max(time_created) from session_message where session_id = s.id and type in ('user','synthetic','assistant')) then 'open' else $ended end
       else coalesce((select case type when 'idle' then $ended when 'user' then 'open' else
           case when json_extract(data,'\$.error.type') = 'aborted' then 'stopped' when json_extract(data,'\$.error.type') is not null then 'failed'
             when coalesce(json_extract(data,'\$.finish'), 'tool-calls') <> 'tool-calls' then 'done' else 'open' end end

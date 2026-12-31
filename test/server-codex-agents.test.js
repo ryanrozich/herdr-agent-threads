@@ -206,6 +206,11 @@ test("the model is found where the end of the file does not say it, and is not t
   expect(await six()).toBe("sécond");
   h.put(D1, 7, [first(7, 10, 1), ...two.slice(1)], 13);
   expect((await h.ask(main)).agents.find((x) => x.id === uuid(7)).model).toBe("sécond");
+  // A line that has the word many times is read once.
+  const said = h.put(D1, 8, [first(8, 10, 1), context(11, "third"), { ...out(12, 10), many: Array(3000).fill("turn_context"), pad: "x".repeat(400000) }], 13);
+  const t = Date.now();
+  expect((await h.ask(main)).agents.find((x) => x.file === said).model).toBe("third");
+  expect(Date.now() - t).toBeLessThan(1500);
   // None said yet, and then one.
   const b = h.put(D1, 4, [first(4, 10, 1), says(11, "No model yet.")], 11);
   expect((await h.ask(main)).agents.find((x) => x.id === uuid(4)).model).toBe(null);
