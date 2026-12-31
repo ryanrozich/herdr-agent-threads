@@ -27,16 +27,18 @@
 #   locate.sh codex-held                             the session files they hold
 #   locate.sh mtimes <file>...                       each file's last write, "<mtime> <path>"
 #   locate.sh codex-meta <file>...                   each one's folder, start and origin (JSON lines)
-#   locate.sh codex-peers <pid> <folder>             how many other codex terminals run there
+#   locate.sh codex-peers <pid> <folder> [sure]      how many other codex terminals run there; with
+#                                                    sure (as for the peers below), "unknown" when
+#                                                    it counts none and could not look at them all
 #   locate.sh claude-bg <sessions dir> <id|name>     the session id of a claude --bg session
 #   locate.sh pi-dir                                 the folder Pi keeps its sessions in
-#   locate.sh pi-peers <pid> <folder>                how many other pi processes run there
+#   locate.sh pi-peers <pid> <folder> [sure]         how many other pi processes run there
 #   locate.sh pi-label <file>                        a Pi session's name, else its first prompt
 #   locate.sh cursor-dir                             the folder Cursor keeps its data in
 #   locate.sh cursor-open <pid>                      the chat store a Cursor process has open
 #   locate.sh cursor-find <data> <id>                the transcript for a Cursor chat id
 #   locate.sh cursor-list <folder>                   a project's transcripts, as list prints them
-#   locate.sh cursor-peers <pid> <folder>            how many other Cursor processes run there
+#   locate.sh cursor-peers <pid> <folder> [sure]     how many other Cursor processes run there
 #   locate.sh cursor-label <file>                    a Cursor chat's first prompt
 #   locate.sh agy-dir                                the folder Antigravity's CLI keeps its data in
 #   locate.sh agy-open <pid>                         the conversation folder an agy process has open
@@ -87,6 +89,11 @@ goes_on() {
         else m[o] = ($0 == e[n - o - 3]) ? 1 : 0
       } }
     END { exit !ok }'
+}
+# Whether process $1 is alive and this user's, so that its folder should have shown.
+unseen() {
+  kill -0 "$1" 2>/dev/null || return 1
+  case $(ps -o stat= -p "$1" 2>/dev/null) in Z*) return 1 ;; esac
 }
 case "$cmd" in
 find)
@@ -226,12 +233,17 @@ codex-peers)
   # Codex terminals in the folder, not counting this one, its own children (a launcher runs
   # the real program as a child) or the app servers.
   n=0
-  for p in $(pgrep -x codex 2>/dev/null || true); do
+  blind=
+  others=$(pgrep -x codex 2>/dev/null) || [ $? -eq 1 ] || blind=1
+  for p in $others; do
     [ "$p" = "$1" ] && continue
     [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$1" ] && continue
     case " $(ps -o args= -p "$p" 2>/dev/null) " in *" app-server"*) continue ;; esac
-    [ "$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)" = "$2" ] && n=$((n + 1))
+    at=$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
+    [ "$at" = "$2" ] && n=$((n + 1))
+    [ -n "${3:-}" ] && [ -z "$at" ] && unseen "$p" && blind=1
   done
+  [ -n "${3:-}" ] && [ "$n" = 0 ] && [ -n "$blind" ] && n=unknown
   printf '%s\n' "$n" ;;
 claude-bg)
   # claude attach <id|name> writes no session record; the background session's own record
@@ -261,10 +273,15 @@ pi-dir)
 pi-peers)
   # Pi runs under node and names its process "pi".
   n=0
-  for p in $(pgrep -x pi 2>/dev/null || true); do
+  blind=
+  others=$(pgrep -x pi 2>/dev/null) || [ $? -eq 1 ] || blind=1
+  for p in $others; do
     [ "$p" = "$1" ] && continue
-    [ "$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)" = "$2" ] && n=$((n + 1))
+    at=$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
+    [ "$at" = "$2" ] && n=$((n + 1))
+    [ -n "${3:-}" ] && [ -z "$at" ] && unseen "$p" && blind=1
   done
+  [ -n "${3:-}" ] && [ "$n" = 0 ] && [ -n "$blind" ] && n=unknown
   printf '%s\n' "$n" ;;
 pi-label)
   # /name writes a session_info line; the last one wins. Else the first prompt, 100 characters.
@@ -304,11 +321,16 @@ cursor-list)
 cursor-peers)
   # Cursor runs under node; its script path names it.
   n=0
-  for p in $(pgrep -f '/cursor-agent/versions/' 2>/dev/null || true); do
+  blind=
+  others=$(pgrep -f '/cursor-agent/versions/' 2>/dev/null) || [ $? -eq 1 ] || blind=1
+  for p in $others; do
     [ "$p" = "$1" ] && continue
     [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$1" ] && continue
-    [ "$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)" = "$2" ] && n=$((n + 1))
+    at=$(lsof -a -d cwd -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
+    [ "$at" = "$2" ] && n=$((n + 1))
+    [ -n "${3:-}" ] && [ -z "$at" ] && unseen "$p" && blind=1
   done
+  [ -n "${3:-}" ] && [ "$n" = 0 ] && [ -n "$blind" ] && n=unknown
   printf '%s\n' "$n" ;;
 cursor-label)
   # The first prompt as typed, 100 characters, read as the pane reads it.
