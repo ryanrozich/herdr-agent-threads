@@ -414,7 +414,8 @@ test("every file BOOT sends fits one argument (Linux takes 128 KiB), and all of 
 // the first such throw, and stayed on the card until Retry. H.machines without m1 is the
 // harness's failed command ("hc exec: machine m1 is not connected"); a test puts it back in the
 // pane's wait between tries (cx.sleep), as a machine that answers the next command.
-const waitsOf = (cx, during = () => {}) => { const ms = []; cx.sleepHook = (n) => { ms.push(n); during(ms.length); return new Promise((r) => setTimeout(r, 0)); }; return ms; };
+// The 50 ms a pane takes to go on in a timer of its own (localsrv.js ownTurn) is no wait between tries.
+const waitsOf = (cx, during = () => {}) => { const ms = []; cx.sleepHook = (n) => { if (n !== 50) { ms.push(n); during(ms.length); } return new Promise((r) => setTimeout(r, 0)); }; return ms; };
 const hellos = (on) => onCalls(on).filter((e) => e[3] === "-c" && e[5] === "remote.sh");
 // A test that ends with its session found lets the read finish and closes the pane, so no read
 // of its own is still writing to the window when the next test starts.

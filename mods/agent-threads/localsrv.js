@@ -131,11 +131,11 @@ export function localLink(cx, owner, { info, mod, shown, backoff }) {
     return typeof m?.WebSocket?.connect === "function" ? m.WebSocket : null;
   };
   const link = new WsLink({
-    info: async () => {
+    info: () => ownTurn(cx, () => link.state !== "down", async () => {
       if (await ws()) return info();
       setLocalNo("no websocket");
       return null;
-    },
+    }),
     connect: async (url) => (await ws()).connect(url),
     sleep: (ms) => cx.sleep(ms),
     spawn: (fn) => cx.spawn(() => fn()),
@@ -178,6 +178,21 @@ export function leaveLink(owner) {
 export function linkTurn(pane, again) {
   if (!pane.linkHeld) return null;
   return new Promise((resolve) => { (pane.linkWaits ??= []).push(() => resolve(again())); });
+}
+// What ask() gives, gone on with in the timer of the pane that calls this, while on() holds, else null.
+// What waits for an answer goes on inside the timer it came in, and that is another pane's when the
+// panes share the question (the mod's scripts, a server's start), or when it comes over the window's
+// link, which one of them opened. Herdr gives what is begun in there to that pane, draws too. So the
+// sleeps begin before the answer is there. Called inside another pane's timer, it stays in that one.
+const OWN_MS = 50;
+export async function ownTurn(cx, on, ask) {
+  let end = null;
+  ask().then((v) => { end = () => v; }, (e) => { end = () => { throw e; }; });
+  while (!end) {
+    if (!on()) return null;
+    await cx.sleep(OWN_MS);
+  }
+  return end();
 }
 // How long past its own limit (WsLink.open) a link may still be opening.
 const STUCK_MS = 3000;
