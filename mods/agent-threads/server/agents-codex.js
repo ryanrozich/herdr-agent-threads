@@ -5,7 +5,7 @@
 // A first line is read once, and of an agent's file after that only the end, once it has changed.
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { AT_ONCE, bytes, line1, parse, part, stat, statesOf, str } from "./agents.js";
+import { AT_ONCE, bytes, cutOf, line1, parse, part, stat, statesOf, str } from "./agents.js";
 import nojq from "./nojq.js";
 
 // Of a first line, which holds the whole system prompt too, the part with who started it; the
@@ -240,7 +240,8 @@ export function createCodexAgents({ keep = KEEP } = {}) {
     return found;
   }
 
-  async function list(file, { limit }) {
+  async function list(file, { limit, age = null }) {
+    const cut = cutOf(age);
     const reply = (agents) => ({ now: Date.now(), agents: agents.slice(0, limit), count: agents.length, states: statesOf(agents), runs: [], run_count: 0 });
     const st = await stat(file);
     const root = st && await who(file, true);
@@ -250,9 +251,10 @@ export function createCodexAgents({ keep = KEEP } = {}) {
     const found = await under(root.id, dirs, st.mtimeMs);
     const agents = await inTurn([...found.values()], async (m) => {
       const t = await tail(m.path, m.st, m.from);
+      const at = t?.at ?? Math.round(m.st.mtimeMs);
       return {
         id: m.id, kind: "subagent", name: m.name ?? m.type ?? m.id, type: m.type, color: null, model: t?.model ?? null, effort: t?.effort ?? null,
-        up: m.up === root.id ? null : m.up, call: null, state: t?.end ?? "open", started: m.started, at: t?.at ?? Math.round(m.st.mtimeMs), last: t?.last ?? null, file: m.path,
+        up: m.up === root.id ? null : m.up, call: null, state: t?.end ?? (at < cut ? "stopped" : "open"), started: m.started, at, last: t?.last ?? null, file: m.path,
       };
     });
     return reply(agents.sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1)));

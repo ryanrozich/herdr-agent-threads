@@ -15,7 +15,8 @@ export function takeSession(v, cx) {
   if (v.tookSession) return;
   v.tookSession = true;
   if (v.pinned || !v.mem || !v.terminal || v.current()) return;
-  const has = (p) => { const s = p.current(); return Boolean(s && p.res?.kind === "found" && p.res.file === s.file && !s.missing && !p.refused); };
+  // Not one that shows an agent of the session for now (agentsview.js): its way back is that pane's own.
+  const has = (p) => { const s = p.current(); return Boolean(s && !p.agentIn && p.res?.kind === "found" && p.res.file === s.file && !s.missing && !p.refused); };
   const from = windowPanes().find((p) => p !== v && p.terminal === v.terminal && has(p));
   if (!from) return;
   // A transcript its reader picked by hand stays picked.

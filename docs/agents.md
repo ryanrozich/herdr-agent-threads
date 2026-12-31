@@ -18,7 +18,8 @@ Tested on Claude Code 2.1.318, Codex CLI 0.160.0, OpenCode 1.19.5, 2.2.5 and 2.7
 | What the tool of a call is, in the Inspector's Schema tab: its description and parameters | Yes, from version 2.1.268 on | Yes, a custom tool with its input format | No, not in its database | No, not in its session | No, not in its session | No, not in its session |
 | What the model thought before a step, in the Inspector's Thinking tab | Its text where Claude Code saved it (its `showThinkingSummaries` setting), else a count of the blocks with no text | Yes: the reasoning summary, or a count where it is encrypted | Yes, where the provider sent it, else a count of the blocks with no text | Yes, where the provider sent it, else a count of the blocks with no text | No, it joins its thinking onto the reply | No, not read yet |
 | Agent messages | Yes | Yes | No | No | No | No |
-| Subagent states (working, back, failed) and times | Yes | No | No | No | No | No |
+| Subagent states (working, back, failed) and times, at the call in the chat | Yes | No | No | No | No | No |
+| The list of a session's subagents beside the chat, and one of them opened as a chat | Yes | Yes | Yes | No | No | No |
 | A call's start, how long it took and its failed mark, in the Inspector's list | Yes, with its result's first line | Yes | No, the call's detail says it failed and how long it took | Yes, with its result's first line | No, and its detail says "not recorded" | No, the call's detail says it failed and how long it took |
 | Each call's command and output, in an open group | Yes | Yes | Yes | Yes | No, Cursor records no call ids or output, so tool names only | Yes |
 | Reads its session from | A JSONL file | A JSONL file | A SQLite database, read-only | A JSONL file | A JSONL file | A JSONL file |

@@ -241,7 +241,7 @@ export const FIELDS = {
   export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
   pins: [...ADDR, "on"],
   locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left", "labels"],
-  agents: [...ADDR, "run", "limit"],
+  agents: [...ADDR, "run", "limit", "age"],
   subscribe: [...ADDR, "cursor", "credits", "search"],
   unsubscribe: ["sub"],
   ack: ["upto"],
@@ -404,6 +404,7 @@ export function check(req) {
       if (req.harness !== "opencode" && !req.file.endsWith(".jsonl")) return bad("file must be a session's .jsonl");
       if (req.run != null && !(isStr(req.run) && AGENT_ID.test(req.run))) return bad("run must name a workflow run");
       if (req.run != null && !keepsSteps(req.harness)) return bad("this agent has no workflow runs");
+      if (req.age != null && !(isInt(req.age) && req.age >= 0)) return bad("age must be an integer >= 0");
       return req.limit != null && !(isInt(req.limit) && req.limit >= 1 && req.limit <= AGENTS_MAX) ? bad(`limit must be an integer 1..${AGENTS_MAX}`) : null;
     case "follow":
       if (!isCursor(req.cursor)) return bad("cursor must be a cursor");
@@ -493,7 +494,7 @@ export function capabilities(ws = false) {
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     pins: { rev: 1, limit: PIN_LIMIT },
     locate: { rev: 1, folders_max: FOLDERS_MAX, args_max: ARGS_MAX, text_max: TEXT_MAX, choices_max: CHOICES_MAX },
-    agents: { rev: 3, harnesses: AGENTS_OF, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS },
+    agents: { rev: 4, harnesses: AGENTS_OF, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS },
   };
   if (ws) caps.agents.reads = [...AGENT_READS, "subscribe"];
   if (ws) Object.assign(caps, { subscribe: { rev: 2, credits_default: CREDITS, credits_max: CREDITS_MAX, sv: SEARCH_V, max_q: MAX_Q }, unsubscribe: { rev: 1 }, ack: { rev: 1 } });

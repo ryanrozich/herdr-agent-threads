@@ -33,11 +33,13 @@ function waiting(p, now) {
 }
 // An update replaces pane p. One that has not come to its place yet (it was replaced itself, while it
 // opened) hands that place on, from now on; one from a dock move without its height, which was another pane's. One whose turns have no numbers yet has none to give.
+// A copy of 1.5.0 or older names no height itself: it is read from the list it laid out, or the Chat would
+// go to the turn before its reader's, whose last line is still under the header.
 export function keepOver(p, now = Date.now()) {
   if (!p?.terminal || p.forgotten || p.pinnedPane) return;
   if (p.trajPane) { const view = p.sideView?.(now); if (view || p.tmoves) put(sideOf(p.terminal), p, view && { ...view, over: true }, now); return; }
   const own = p.sessions?.length && p.sessions.every((s) => s.loaded && !s.endTail);
-  const given = waiting(p, now), k = given ?? (own ? p.keepState() : null);
+  const given = waiting(p, now), k = given ?? (own ? { anchor: anchorOf(p), ...p.keepState() } : null);
   if (!k && !p.readerMoves) return;
   put(p.terminal, p, k ? { ...k, over: true, anchor: given && !given.over ? null : k.anchor } : null, now);
 }
