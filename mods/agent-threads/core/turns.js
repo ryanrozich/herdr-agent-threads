@@ -508,22 +508,21 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   g.count++;
 }
 
-// A model turn starts: an "s" estimates its time from here. s.from: where the time a "d" gives can
-// have begun at the earliest, which is the first row still open (its prompt is answered together
-// with this one), else here.
-function startModelTurn(s, e) {
+// A model turn starts: an "s" estimates its time from here. s.from: the earliest that the time a
+// "d" gives can have begun. That is here, or where the work began that this comes into (going).
+function startModelTurn(s, e, going) {
   s.since = e.ts ? Date.parse(e.ts) : null;
-  if (!s.open.length) s.from = s.since;
+  if (!going || s.from == null) s.from = s.since;
   s.guess = null;
 }
 
-// The time a "d" gives, or the time there was for it when it gives more. Claude Code's
-// turn_duration sometimes counts from many turns before (seen in 2.1.333 to 2.1.358: 1 in 100 of
-// them, by hours). DURATION_SLACK: it also has the moments before its prompt's line was written.
-const DURATION_SLACK = 2000;
-function turnTime(s, given, end) {
-  const room = end && s.from != null ? Math.max(0, end - s.from) : null;
-  return room != null && given > room + DURATION_SLACK ? room : given;
+// The time a "d" gives. Claude Code's turn_duration (e.c) sometimes counts from many turns before
+// (seen in 2.1.333 to 2.1.358: 1 in 100 of them, most by hours): one that is DURATION_OVER past
+// the time there was is not believed, and the time there was is taken.
+const DURATION_OVER = 180000;
+function turnTime(s, e, end) {
+  const room = e.c && end && s.from != null ? Math.max(0, end - s.from) : null;
+  return room != null && e.ms > room + DURATION_OVER ? room : e.ms;
 }
 
 // A row ended by what came after it, at its own last activity.
@@ -535,6 +534,7 @@ function endRow(t) {
 function openRow(s, e) {
   // Later events go to the new row, so an open row with its reply has nothing more to come.
   const above = s.turns[s.turns.length - 1];
+  const going = s.open.length > 0 || s.followActive;
   if (above) foldNote(above);
   s.open = s.open.filter((t) => {
     if (!hasReply(t)) return true;
@@ -542,7 +542,7 @@ function openRow(s, e) {
     return false;
   });
   s.pendingSelf = null;
-  startModelTurn(s, e);
+  startModelTurn(s, e, going);
   const turn = newTurn(s, e);
   s.turns.push(turn);
   s.open.push(turn);
@@ -695,6 +695,7 @@ function applyOne(s, e) {
         cur.latestParts = [];
         s.updateAt = null;
         s.seg = "follow";
+        const going = s.followActive;
         s.followActive = true;
         // This wake-up's own clock and tool count, apart from the prompt's.
         s.followSince = e.ts ? Date.parse(e.ts) : null;
@@ -702,7 +703,7 @@ function applyOne(s, e) {
         // The ATIF export (s.keepWakes) keeps each wake-up's texts and calls as steps of its
         // own. The panel never sets it: it shows a wake-up as its last text only.
         if (s.keepWakes) (cur.wakes ??= []).push({ steps: [], after: [], afterAt: null });
-        startModelTurn(s, e);
+        startModelTurn(s, e, going);
       }
       return;
     }
@@ -803,9 +804,10 @@ function applyOne(s, e) {
       // Pi records no turn time: the turn ran from its prompt to its last stop.
       if (e.ms != null) {
         if (s.guess?.turn === cur) cur.durationMs -= s.guess.ms;
-        cur.durationMs += turnTime(s, e.ms, end);
+        cur.durationMs += turnTime(s, e, end);
         s.since = null;
-        s.from = null;
+        // The next one cannot reach back past this one.
+        s.from = end;
         s.guess = null;
       } else if (end && cur.ts) cur.durationMs = Math.max(cur.durationMs, end - cur.ts);
       closeOpen(s, cur, end, e);

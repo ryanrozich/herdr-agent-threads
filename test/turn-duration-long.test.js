@@ -1,8 +1,12 @@
 // bun test: Claude Code's turn_duration line sometimes gives far more time than its turn had: it
-// counts from many turns before. The turn then shows the time there was, from its prompt (or the
-// first prompt answered with it) to that line.
+// counts from many turns before. The turn then shows the time there was, from where its work began
+// to that line. A time that is up to three minutes past that is left as given.
 import { expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
+import { refBuild } from "./server-harness.js";
 
 const at = (min, sec = 0) => new Date(Date.UTC(2026, 10, 6, 10, min, sec)).toISOString();
 const MIN = 60000;
@@ -11,41 +15,70 @@ function session(...events) {
   for (const e of events) apply(s, e);
   return s;
 }
-const ask = (ts, t = "Check the cart totals", o = "human") => ({ k: "p", o, ts, t });
+const ask = (ts, t = "Check the cart totals") => ({ k: "p", o: "human", ts, t });
+const wake = (ts, o = "auto-continuation") => ({ k: "p", o, ts, t: null });
 const text = (ts, t = "They add up.") => ({ k: "t", t, ts });
 const call = (ts) => ({ k: "u", n: "Bash", id: `c${ts}`, ts });
-const times = (s) => s.turns.map((t) => t.durationMs);
+const stop = (ts) => ({ k: "s", ts });
+const took = (ts, min) => ({ k: "d", ms: min * MIN, ts, c: 1 });
+const mins = (s) => s.turns.map((t) => t.durationMs / MIN);
 
-test("a turn of 10 minutes whose line says 4 hours took 10 minutes, and the next one is its own", () => {
-  const s = session(ask(at(0)), text(at(1)), { k: "d", ms: MIN, ts: at(1) }, ask(at(5)), call(at(6)), text(at(15)), { k: "s", ts: at(15) }, { k: "d", ms: 240 * MIN, ts: at(15) }, ask(at(20)), text(at(22)), { k: "d", ms: 2 * MIN, ts: at(22) });
-  expect(times(s)).toEqual([MIN, 10 * MIN, 2 * MIN]);
+test("a turn of 10 minutes whose line says 4 hours took 10 minutes, and the ones beside it keep theirs", () => {
+  expect(mins(session(ask(at(0)), text(at(1)), took(at(1), 1), ask(at(5)), call(at(6)), text(at(15)), stop(at(15)), took(at(15), 240), ask(at(20)), text(at(22)), took(at(22), 2)))).toEqual([1, 10, 2]);
 });
 
-test("a time that fits is kept as it is given: one with a pause, and one a moment longer than its lines", () => {
-  const s = session(ask(at(0)), text(at(9)), { k: "d", ms: 3 * MIN, ts: at(9) }, ask(at(10)), text(at(11)), { k: "d", ms: MIN + 1500, ts: at(11) });
-  expect(times(s)).toEqual([3 * MIN, MIN + 1500]);
+test("through both readers of a session file", () => {
+  const f = join(mkdtempSync(join(tmpdir(), "threads-long-")), "s.jsonl");
+  writeFileSync(f, [
+    { type: "user", uuid: "00000000-0000-4000-8000-000000000001", timestamp: at(0), origin: { kind: "human" }, message: { role: "user", content: "Check the cart totals" } },
+    { type: "assistant", uuid: "00000000-0000-4000-8000-000000000002", timestamp: at(10), message: { id: "m1", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "They add up." }] } },
+    { type: "system", subtype: "turn_duration", durationMs: 240 * MIN, uuid: "00000000-0000-4000-8000-000000000003", timestamp: at(10) },
+  ].map((l) => `${JSON.stringify(l)}\n`).join(""));
+  for (const THREADS_NOJQ of ["0", "1"]) expect(mins(refBuild(f, "claude", { env: { ...process.env, THREADS_NOJQ } }))).toEqual([10]);
 });
 
-test("a prompt sent while the first one had no reply: both are answered together, and the time counts from the first", () => {
-  const s = session(ask(at(0)), call(at(1)), ask(at(4), "And the taxes"), text(at(6)), { k: "s", ts: at(6) }, { k: "d", ms: 6 * MIN, ts: at(6) });
-  expect(s.turns[0].answeredBy).toBe(2);
-  expect(times(s)).toEqual([0, 6 * MIN]);
-  // Too long a time is cut there as well, not at the second prompt.
-  const long = session(ask(at(0)), call(at(1)), ask(at(4), "And the taxes"), text(at(6)), { k: "s", ts: at(6) }, { k: "d", ms: 300 * MIN, ts: at(6) });
-  expect(times(long)).toEqual([0, 6 * MIN]);
+test("a time that is shorter, or up to three minutes longer, is kept as given; one past that is not", () => {
+  const one = (given) => mins(session(ask(at(0)), text(at(9)), took(at(9), given)));
+  expect([3, 9, 12, 12.1].map(one)).toEqual([[3], [9], [12], [9]]);
 });
 
-test("a prompt sent after the first one had its text: each turn has its own time, and the two do not overlap", () => {
-  const s = session(ask(at(0)), text(at(3)), { k: "m", id: "m1", u: { i: 1, o: 1, cr: 0, cc: 0 }, ts: at(3) }, ask(at(4), "And the taxes"), text(at(6)), { k: "s", ts: at(6) }, { k: "d", ms: 6 * MIN, ts: at(6) });
-  expect(times(s)).toEqual([3 * MIN, 2 * MIN]);
+test("another agent's time is kept as given", () => {
+  const { c, ...d } = took(at(5), 240);
+  expect(c).toBe(1);
+  expect(mins(session(ask(at(0)), text(at(5)), d))).toEqual([240]);
 });
 
-test("a background wake-up's time is added to its turn, cut to its own start", () => {
-  const s = session(ask(at(0)), text(at(2)), { k: "d", ms: 2 * MIN, ts: at(2) }, { k: "p", o: "auto-continuation", ts: at(30), t: null }, text(at(31)), { k: "d", ms: 200 * MIN, ts: at(31) });
-  expect(times(s)).toEqual([3 * MIN]);
+test("a prompt sent while Claude works: the time counts from the first one, right or cut", () => {
+  const two = (given, ...said) => mins(session(ask(at(0)), call(at(1)), ...said, ask(at(6), "And the taxes"), text(at(9)), stop(at(9)), took(at(9), given)));
+  expect(two(9)).toEqual([0, 9]);
+  expect(two(300)).toEqual([0, 9]);
+  // The first one had a text by then.
+  expect(two(9, text(at(3))).at(-1)).toBe(9);
+  expect(two(300, text(at(3))).at(-1)).toBe(9);
+});
+
+test("a background wake-up's time is added to its turn, from the first line that woke it", () => {
+  const first = [ask(at(0)), text(at(2)), took(at(2), 2), wake(at(30)), call(at(31))];
+  expect(mins(session(...first, text(at(40)), took(at(40), 200)))).toEqual([12]);
+  expect(mins(session(...first, wake(at(35)), text(at(40)), took(at(40), 10)))).toEqual([12]);
+  // A person's prompt, or a notice, comes into it: the time is the new row's, from there too.
+  expect(mins(session(...first, ask(at(35), "And the taxes"), text(at(40)), took(at(40), 10)))).toEqual([2, 10]);
+  expect(mins(session(...first, wake(at(35), "task-notification"), text(at(40)), took(at(40), 10)))).toEqual([2, 10]);
+});
+
+test("a second line with no prompt between counts from the first", () => {
+  expect(mins(session(ask(at(0)), text(at(5)), stop(at(5)), took(at(5), 5), text(at(7)), stop(at(7)), took(at(7), 240)))).toEqual([7]);
+});
+
+test("a stopped turn, or one with no line of its own, does not lend its start to the next", () => {
+  expect(mins(session(ask(at(0)), call(at(1)), { k: "i", ts: at(2) }, ask(at(20)), text(at(25)), took(at(25), 240))).at(-1)).toBe(5);
+  expect(mins(session(ask(at(0)), text(at(2)), stop(at(2)), ask(at(20)), text(at(25)), took(at(25), 240)))).toEqual([2, 5]);
+});
+
+test("a session read from its end, whose first row has no time: the next prompt's time is cut to its own", () => {
+  expect(mins(session({ k: "p", o: "human", t: "" }, ask(at(0)), call(at(1)), text(at(10)), took(at(10), 240))).at(-1)).toBe(10);
 });
 
 test("lines with no time are taken as given", () => {
-  const s = session({ k: "p", o: "human", t: "Check the cart totals" }, text(undefined), { k: "d", ms: 240 * MIN });
-  expect(times(s)).toEqual([240 * MIN]);
+  expect(mins(session({ k: "p", o: "human", t: "Check the cart totals" }, text(undefined), { k: "d", ms: 240 * MIN, c: 1 }))).toEqual([240]);
 });
