@@ -101,7 +101,7 @@ export class JsonViewMethods {
         Object.assign(e, { busy: false, due: false });
         // One that is longer after all is drawn in pages, as any long text.
         if (r?.whole) this.jsonMade(cx, j, tab, r.text, newHandle);
-        else e.rows = null;
+        else Object.assign(e, { rows: null, lay: null, drawn: null });
         cx.notify();
       });
     }
@@ -117,6 +117,13 @@ export class JsonViewMethods {
       // Lines still being laid out are of the rows before (jsonLay).
       Object.assign(e, { busy: false, laying: null, drawn: null, text: ok ? text : null, rows: ok ? rows : null, lay, folds: new Set() });
     };
+    // The same text again, of which only the counts were new: its folds and its place stay.
+    if (e.rows && e.text === text) {
+      e.busy = false;
+      if (atOnce(e)) e.lay = null;
+      else this.jsonLay(cx, e, e.cols ?? this.jsonCols ?? 40);
+      return;
+    }
     if (text.length <= AT_ONCE || !OPENS.test(text)) return done(jsonRows(text));
     e.busy = true;
     const gone = () => this.forgotten || this.djson !== j || j[tab] !== e;

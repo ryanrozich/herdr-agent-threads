@@ -139,10 +139,10 @@ const wide = (c) => c >= 0x1100 && (c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) 
   || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff));
 const ODD = /[\u1100-\u115f\u2e80-\uffff]/;
 // Where the part of x from i that takes at most room columns ends (at least one character), and how
-// many columns that part takes.
+// many columns that part takes, and whether they were measured one by one.
 function fits(x, i, room) {
   const to = Math.min(x.length, i + room);
-  if (!ODD.test(x.slice(i, to))) return [to, to - i];
+  if (!ODD.test(x.slice(i, to))) return [to, to - i, false];
   let at = i;
   let w = 0;
   while (at < x.length) {
@@ -152,14 +152,14 @@ function fits(x, i, room) {
     w += n;
     at += c > 0xffff ? 2 : 1;
   }
-  return [at, w];
+  return [at, w, true];
 }
 export const widthOf = (text) => fits(text, 0, Number.MAX_SAFE_INTEGER)[1];
 // Pieces in lines of cols columns, the ones after the first in cols - hang, broken after a space where
 // one stands in the line's second half. A line end in a piece of spaces starts a line too.
 export const wrapPieces = (pieces, cols, hang = 0) => atOnce(wrapIn(pieces, cols, hang));
 // How much work a step of laying out does, in units of about a microsecond or two: a row, a line, and
-// each wide character of a line, which are measured one by one. work: what is left of this step's.
+// each column of a line whose characters are measured one by one. work: what is left of this step's.
 const STEP_WORK = 12000;
 const [ROW_WORK, LINE_WORK, WIDE_WORK] = [8, 40, 2];
 function* wrapIn(pieces, cols, hang, work = { left: STEP_WORK }) {
@@ -183,8 +183,8 @@ function* wrapIn(pieces, cols, hang, work = { left: STEP_WORK }) {
     for (let i = 0; i < x.length;) {
       if (work.left <= 0) { yield; work.left = STEP_WORK; }
       if (room <= 0) fresh(cols - hang);
-      let [to, w] = fits(x, i, room);
-      work.left -= LINE_WORK + (w > to - i ? w * WIDE_WORK : 0);
+      let [to, w, slow] = fits(x, i, room);
+      work.left -= LINE_WORK + (slow ? w * WIDE_WORK : 0);
       // One wide character does not fit in a line's last column.
       if (w > room && lines[lines.length - 1].length) { fresh(cols - hang); continue; }
       if (to < x.length) {

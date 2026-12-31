@@ -115,6 +115,11 @@ test("a long text's rows and lines are made in many small steps, whatever is in 
   expect(n).toBeGreaterThan(8);
   count(linesIn(rows, new Set(), 200));
   expect(n).toBeGreaterThan(15);
+  // So are signs of one column that a text of plain letters does not have, and an emoji's two halves.
+  for (const [x, few] of [["\ufffd", 20], ["🙂", 20]]) {
+    count(linesIn(jsonRows(JSON.stringify([x.repeat(131000 / x.length)])), new Set(), 400));
+    expect([x, n > few]).toEqual([x, true]);
+  }
 });
 
 const at = (n) => new Date(Date.UTC(2026, 10, 1, 9, 0) + n * 1000).toISOString();
@@ -377,4 +382,44 @@ test("a Herdr that does not say where the view is shows a long JSON text in page
   const short = await pane("result", { out: OUT }, { says: false });
   await short.rest();
   expect(shown(short.v, "result")).toHaveLength(10);
+});
+
+test("a read that fails after the view has moved leaves the pages, and nothing left to do", async () => {
+  const { v, put, tick, draw, rest, view } = await pane("result", some(many(1500)), { whole: { out: many(1500) } });
+  await rest();
+  v.pageRead = () => new Promise((_, no) => { v.failRead = no; });
+  put(some(many(1400, "plate")));
+  tick();
+  draw();
+  view.y = 40000;
+  v.failRead(new Error("gone"));
+  await new Promise((r) => setTimeout(r, 0));
+  v.pageRead = async () => ({ text: "x", next: null, lines: 1 });
+  await rest();
+  expect([v.jsonNow("result"), v.jsonBusy(), tick(), tick()]).toEqual([null, false, 0, 0]);
+});
+
+test("a text that comes back the same with another size keeps its folds", async () => {
+  const text = many(1500);
+  const { v, cx, put, rest } = await pane("result", { ...some(text), chars: text.length }, { whole: { out: text } });
+  await rest();
+  v.jsonFold(v.jsonNow("result"), 1, cx);
+  await rest();
+  expect(shown(v, "result")).toHaveLength(3);
+  put({ ...some(text), chars: text.length + 1 });
+  await rest();
+  expect(shown(v, "result")).toHaveLength(3);
+});
+
+test("Summary says there is more only of an input summary that is cut", () => {
+  const short = '{"city":"Oslo","days":3}';
+  const input = (text) => {
+    const c = { st: "ok", input: text, out: "ok", lines: 1, err: false };
+    const view = { ...callView(c, false), summary: true };
+    return summaryOf({ r: { key: "k", tool: true, text }, c: { ...c, view }, steps: [], timing: null, tabs: ["input", "result"], cols: 60 }).parts.find((x) => x.tab === "input");
+  };
+  const words = (x) => x.json.map((l) => l.s.map((y) => y[1]).join("")).join("\n");
+  expect([input(short).cut, words(input(short)).includes("…")]).toEqual([false, false]);
+  const long = JSON.stringify({ note: "cups ".repeat(200) }).slice(0, 400);
+  expect([input(long).cut, words(input(long)).endsWith("…")]).toEqual([true, true]);
 });

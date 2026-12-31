@@ -64,13 +64,13 @@ export function summaryOf({ r, c, steps, timing, tabs, cols, schema = null, whol
     const p = text ? peek(text, cols, n, say ? 0 : total) : { text: null, left: 0, cut: false };
     const json = text ? jsonPeek(text, cols - 2, n, more || Boolean(say)) : null;
     // Its lines are not the text's own, so how many of those are left is not said.
-    if (json) Object.assign(p, { json: json.lines, cut: !json.all, left: json.all ? 0 : p.left && null });
+    if (json) Object.assign(p, { json: json.lines, cut: !json.all && (!say || p.cut), left: json.all ? 0 : p.left && null });
     if (!say && tab === "input" && v?.summary) say = wholeDue ? "Reading…" : "The summary only";
     return { tab, count: say && !has ? 0 : total ?? 0, ...p, say, bad: tab === "result" && failed };
   };
   // Of an input past what the first read brings, and of a summary cut at its 400 characters, only the
   // start's lines are counted.
-  const input = part("input", String(c?.whole ?? c?.input ?? ""), v?.inputOf != null || (v?.summary && String(c.input).length >= 400) ? null : v?.input?.total ?? 0, SUM_INPUT, v?.inputOf != null || Boolean(v?.summary));
+  const input = part("input", String(c?.whole ?? c?.input ?? ""), v?.inputOf != null || (v?.summary && String(c.input).length >= 400) ? null : v?.input?.total ?? 0, SUM_INPUT, v?.inputOf != null || (Boolean(v?.summary) && String(c.input).length >= 400));
   const output = part("result", String(c?.out ?? ""), v?.result?.total ?? 0, SUM_OUTPUT, Boolean(v?.outMore));
   const parts = failed ? [output, input] : [input, output];
   if (tabs.includes("steps")) parts.push({ tab: "steps", say: callState({ sub: r.sub }) ?? "Open the tab to read what the subagent did" });
