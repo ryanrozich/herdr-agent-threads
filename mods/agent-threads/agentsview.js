@@ -178,18 +178,19 @@ export class AgentViewMethods {
       let lost = false;
       try {
         const { ask } = this.agentsIo(s);
-        let age = await this.agentsAge(s, a, false);
-        let old = age == null ? {} : { age };
-        let all = await ask(old);
+        // Made anew for each question: it grows while one is on its way.
+        const old = async (look) => { const age = await this.agentsAge(s, a, look); return age == null ? {} : { age }; };
+        const first = await old(false);
+        const was = a.began;
+        let all = await ask(first);
         // Only one that seems to be at work can have been cut off. The lookup can take seconds, so
         // a list that shows nothing yet shows this reply first.
         if (mine() && (all.states?.open || all.runs?.some((r) => r.state === "open"))) {
           if (!a.all) { a.all = all; a.got = Date.now(); cx.notify(); }
-          const was = age;
-          age = await this.agentsAge(s, a);
-          if (age != null && (was == null || Math.abs(age - was) > 5000) && mine()) { old = { age }; all = await ask(old); }
+          const then = await old(true);
+          if (then.age != null && (first.age == null || Math.abs(a.began - was) > 5000) && mine()) all = await ask(then);
         }
-        const one = flow && mine() ? await ask({ run: flow, ...old }) : null;
+        const one = flow && mine() ? await ask({ run: flow, ...(await old(false)) }) : null;
         if (!mine()) return;
         Object.assign(a, { all, got: Date.now(), one: one && { run: flow, reply: one }, err: null });
       } catch (e) {

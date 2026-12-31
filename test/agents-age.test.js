@@ -140,6 +140,33 @@ test("a slow lookup does not hold back the list", async () => {
   expect([v.agv.all.agents[0].state, asked.length - n]).toEqual(["stopped", 2]);
 });
 
+test("answers that take seconds make the pane ask once each time, with the age as it is then", async () => {
+  const { v, cx, on, asked, next } = await pane();
+  await next();
+  const real = Date.now;
+  let more = 0;
+  Date.now = () => real() + more;
+  try {
+    on.reply = () => { more += 6000; return reply("open"); };
+    const n = asked.length;
+    await next();
+    await next();
+    expect(asked.length - n).toBe(2);
+    // Nor twice where no age is known, however long that stays so.
+    const { began } = v.agv;
+    v.agv.began = null;
+    await next();
+    expect(asked.length - n).toBe(3);
+    v.agv.began = began;
+    // The run's question goes out after the list's answer.
+    v.agentsToggle(cx);
+    v.agentsRun("wf_1", cx);
+    expect(await waitFor(() => asked.some((x) => x.run) && !v.agv.busy)).toBe(true);
+    const i = asked.findIndex((x) => x.run);
+    expect(asked[i].age - asked[i - 1].age).toBeGreaterThan(5900);
+  } finally { Date.now = real; }
+});
+
 test("while one agent is open the age is that of its session's program", async () => {
   const { v, cx, next } = await pane();
   await next();
