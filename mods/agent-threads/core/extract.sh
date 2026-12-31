@@ -209,10 +209,18 @@ while :; do
             printf qq({"type":"_x","ts":%s,"ids":["%s"],"err":%s%s%s}\n), defined $ts ? qq("$ts") : "null", $id, $err, defined $ms ? qq(,"ms":$ms) : "", $o'; fi \
         | lines | jqp extract-pi -c --arg reasoning "$reasoning" -f "$here/extract-pi.jq" > "$out"
     elif [ "$harness" = antigravity ]; then
-      # Tool output (GENERIC steps) is most of an Antigravity file. A quote inside a string is
-      # escaped, so this pattern only matches a step's own type.
+      # Tool output (GENERIC and CODE_ACTION steps) is most of an Antigravity file. Such a step
+      # becomes a short "_x" line: its place, its status, its time and the time lines its text
+      # starts with. A step's own type comes before its text, and a quote inside a string is
+      # escaped, so the first type in a line is the step's.
       head -c "$used" "$tmp" \
-        | LC_ALL=C grep -v -F '"type":"GENERIC"' \
+        | if [ -z "$threads_perl" ]; then prefilter pre-agy; else LC_ALL=C perl -ne 'my ($y) = /"type":"([^"\\]*)"/;
+            if (!defined $y || ($y ne "GENERIC" && $y ne "CODE_ACTION")) { print; next }
+            my ($n) = /"step_index":(\d+)/; next unless defined $n;
+            my ($s) = /"status":"([A-Za-z_]{1,40})"/;
+            my ($at) = /"created_at":"([0-9T:.Z+-]{1,40})"/;
+            my ($h) = /"content":"((?:(?:Created|Completed) At: [0-9T:.Z+-]{1,40}(?:\\n|(?=")))+)/;
+            printf qq({"type":"_x","step_index":%s,"status":"%s","created_at":%s,"content":"%s"}\n), $n, defined $s ? $s : "", defined $at ? qq("$at") : "null", defined $h ? $h : ""'; fi \
         | lines | jqp extract-agy -c -f "$here/extract-agy.jq" > "$out"
     elif [ "$harness" = codex ]; then
       # Tool output, reasoning and finished commands are most of a Codex file. A quote inside
