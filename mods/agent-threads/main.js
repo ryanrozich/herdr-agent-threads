@@ -201,6 +201,7 @@ import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweep
 import { askAgain, askEarly } from "./early.js";
 import { askFree, busyError, noRoom, noteBusy, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
+import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
 import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
@@ -3417,6 +3418,7 @@ export default class Threads extends View {
               this.readWaiting = false;
               beat();
               if (r.code !== 0) throw new Error(`The extractor stopped (exit ${r.code}): ${clean(r.stderr) || "no message"}`);
+              if (sameRead(rd, r.stdout)) { if (this.mem) dropRead(this.mem, gen); break; }
               c = newChunk();
               if (!(await sliced(r.stdout.split("\n"), (line) => parseLine(c, line), cx))) return;
             } catch (e) {
@@ -3478,6 +3480,7 @@ export default class Threads extends View {
             rd.partial = false;
             // The chunk is applied: its output and events go now, before anything waits.
             const { cut, used } = c;
+            keepRead(rd, r.stdout, c.rewind && !used);
             c = null;
             r = null;
             // The chunk's turns measured in slices, then the window's guard (budget.js), still
