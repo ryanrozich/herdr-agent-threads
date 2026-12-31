@@ -11,6 +11,7 @@ import { harnessOfFile } from "../mods/agent-threads/harness.js";
 import { readThinking, seekArgs, thinkArgs, thinkingView } from "../mods/agent-threads/core/thinking.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { frame, scripted, setup } from "./render-harness.js";
+import { words as wordsOf } from "./thinking-words.js";
 
 setup();
 
@@ -141,7 +142,7 @@ test("a reply in the Inspector has a Thinking tab, which reads its thinking and 
   v.twant.at -= 1000;
   cx.everies.find((x) => x.ms === 120).fn(cx);
   for (let k = 0; k < 1000 && v.thinkEntry()?.busy; k++) await Bun.sleep(5);
-  const words = frame(v, cx).filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
+  const words = wordsOf(frame(v, cx));
   expect(words).toContain("Thinking");
   expect(words).toContain("Weigh both ways first.");
 });
