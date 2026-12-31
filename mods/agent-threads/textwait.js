@@ -5,8 +5,8 @@
 // A session read shows its list once every row has its text, so that nothing moves above the view.
 // That can take minutes in a long one. Past this time from the first draw with every row built, the
 // rows in view are enough: the others get their text while the list shows, as older turns that come
-// in do.
-export const OPEN_ALL_MS = 10000;
+// in do. Short, as the loading state says 100% by then: 10 s more got 70 of 2,500 rows their text.
+export const OPEN_ALL_MS = 1000;
 // A scroll to a turn waits for the text of the rows it lands on for so long: longer than the pause
 // after a stopped draw (CUT_MS), in which no row gets any.
 export const JUMP_TEXT_MS = 6000;
@@ -25,7 +25,7 @@ export function openEnough(p, rows) {
 
 // Whether the rows wait for their first text alone, or have just got it (textInView). While rows are
 // built, or change to another width, scrolls wait as before. Worked out once for each list of them.
-function filling(p) {
+export function filling(p) {
   const list = p.staleRows;
   if (p.rowJob || !list?.length) return false;
   if (p.fillList !== list) {
