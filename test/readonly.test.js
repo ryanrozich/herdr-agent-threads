@@ -66,6 +66,8 @@ const RPC_SH_WRITES = [
 const SERVER_RUN = '  const r = await hc(["run", ...(on ? ["--on", on] : []), "--bg", "--no-parent", "--rm", "--name", serverName(hash), "--json", "sh", `${dir}/core/rpc.sh`, "--daemon"]).catch(() => null);';
 // The one terminal.scroll: this pane's terminal, by a count of lines.
 const TERMINAL_SCROLL = '      if (lines !== 0) run("terminal.scroll", { terminal: this.terminal, lines });';
+// The one sqlite3 that is no call: core/remote.sh asks which tools a machine has.
+const TOOLS_LIST = { file: join("core", "remote.sh"), line: "  for t in jq perl lsof sqlite3 pgrep ps; do" };
 // The one paste, inside quoteToTerminal().
 const TERMINAL_PASTE = '        if (ok) run("terminal.paste");';
 
@@ -205,12 +207,15 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
   }
   if (qt && pastes !== 1) out.push(`${QUOTE.file} ${QUOTE.method}() pastes ${pastes} times; exactly one paste is allowed`);
   // OpenCode's database is opened read-only, always, and its SQL only selects. Every folder of
-  // the mod is read, since the scripts and the SQL are in core/. A name in a for loop's word list
-  // (core/remote.sh asks which tools a machine has) is no call; every other sqlite3 counts as one.
+  // the mod is read, since the scripts and the SQL are in core/. Every sqlite3 counts as a call,
+  // but for the first line that is TOOLS_LIST: any other list of names could hide a call.
   const under = (end) => readdirSync(modDir, { recursive: true }).filter((n) => n.endsWith(end));
   for (const f of under(".sh")) {
-    readFileSync(join(modDir, f), "utf8").split("\n").forEach((raw, i) => {
-      const line = raw.replace(/^\s*#.*$/, "").replace(/\bfor \w+ in [\w ]+;/, "");
+    const lines = readFileSync(join(modDir, f), "utf8").split("\n");
+    const tools = f === TOOLS_LIST.file ? lines.indexOf(TOOLS_LIST.line) : -1;
+    lines.forEach((raw, i) => {
+      if (i === tools) return;
+      const line = raw.replace(/^\s*#.*$/, "");
       const calls = line.match(/\bsqlite3\b/g)?.length ?? 0;
       if (calls !== (line.match(/\bsqlite3 -readonly\b/g)?.length ?? 0)) out.push(`${f}:${i + 1} sqlite3 without -readonly`);
     });
@@ -301,17 +306,18 @@ test("the check catches a writable open and a write in OpenCode's database, in c
   cpSync(mod, dir, { recursive: true });
   const found = () => violations(dir, join(root, "install.sh")).filter((x) => /sqlite3 without|changes the database|no SQL file/.test(x)).map((x) => x.replace(/:\d+/, "")).sort();
   const add = (f, text) => writeFileSync(join(dir, f), `${readFileSync(join(mod, f), "utf8")}\n${text}\n`);
-  // One reading of the mod with every fault in it, since each reading takes time. The last
-  // line names the program once in a word list, which is no call, and calls it once.
-  const lines = ['sqlite3 "$file" "select 1"', 'x=$(sqlite3 -batch "$file" "select 1")', 'sqlite3 -readonly "$file" "select 1" | sqlite3 "$out"', 'for t in jq sqlite3; do sqlite3 "$t"; done'];
+  // One reading of the mod with every fault in it, since each reading takes time. The fourth line
+  // calls the program by a name from its list, and the last is the allowed list in another file.
+  const lines = ['sqlite3 "$file" "select 1"', 'x=$(sqlite3 -batch "$file" "select 1")', 'sqlite3 -readonly "$file" "select 1" | sqlite3 "$out"', 'for t in sqlite3; do "$t" "$file" "delete from session"; done', TOOLS_LIST.line];
   const scripts = ["core/opencode.sh", "image.sh"];
   for (const f of scripts) add(f, lines.join("\n"));
+  add(TOOLS_LIST.file, TOOLS_LIST.line);
   const sqls = readdirSync(mod, { recursive: true }).filter((f) => f.endsWith(".sql"));
   for (const f of sqls) add(f, "update session set title = '';");
-  expect(found()).toEqual([...scripts.flatMap((f) => lines.map(() => `${f} sqlite3 without -readonly`)), ...sqls.map((f) => `${f} changes the database`)].sort());
+  expect(found()).toEqual([...scripts.flatMap((f) => lines.map(() => `${f} sqlite3 without -readonly`)), `${TOOLS_LIST.file} sqlite3 without -readonly`, ...sqls.map((f) => `${f} changes the database`)].sort());
   // The files moved once and the check went on without them.
   for (const f of sqls) rmSync(join(dir, f));
-  for (const f of scripts) writeFileSync(join(dir, f), readFileSync(join(mod, f), "utf8"));
+  for (const f of [...scripts, TOOLS_LIST.file]) writeFileSync(join(dir, f), readFileSync(join(mod, f), "utf8"));
   expect(found()).toEqual(["no SQL file was read: has it moved?"]);
 });
 
