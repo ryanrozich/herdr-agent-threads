@@ -153,6 +153,8 @@ import { JsonViewMethods } from "./jsonview.js";
 import { RailMethods } from "./rail.js";
 import { READ_TURN_MS, ReadTurnMethods } from "./readturn.js";
 import { ReplyLinkMethods } from "./replylinks.js";
+import { HitViewMethods } from "./hitview.js";
+import { apartKey } from "./olderhits.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
 import { bubbleBold, boldLines, boldRows, boldMd, BOLD_WIDE } from "./peerbold.js";
@@ -212,7 +214,7 @@ import { apartOf } from "./core/held.js";
 import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
 import { lateChange } from "./latechange.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, olderHit, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder(keepOver);
@@ -2472,11 +2474,17 @@ export default class Threads extends View {
   // goes to that turn (placeTurn). was: the search's text before.
   searchLeft(was) {
     const q = this.filterText();
-    // A jump still to come is where the reader is going: it lands in the new rows.
-    if (!was || was === q || !was.includes(q) || this.scrollTo) return;
+    if (!was || was === q || !was.includes(q)) return;
+    // A jump still to come is where the reader is going: it lands in the new rows. Not one to an
+    // older match, which they do not have. One that keeps the place (keepRow) is no such jump.
+    const st = this.scrollTo;
+    const to = st?.key;
+    if (st && (q || st.keep || st.own || !apartKey(to))) return;
     const from = this.searchFrom;
-    const key = this.placeTurn() ?? (q ? from?.at : from?.key);
+    const key = to ?? this.placeTurn() ?? (q ? from?.at : from?.key);
     if (!key) return;
+    // An older match, with none of the turns around it held (hitview.js).
+    if (!q && apartKey(key)) { this.scrollTo = null; this.goBackTo(key); return; }
     // A reader who followed the session and was moved nowhere by the search follows on. A follow
     // that began in the search's list is of its last match.
     if (this.follow || this.toBottom) {
@@ -2660,7 +2668,7 @@ export default class Threads extends View {
     // No terminal status in the key: whether a pin's turn is live does not depend on it
     // (isLive), and reading it here, once per row drawn, read Herdr's panes thousands of
     // times a draw in a long session.
-    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}.${pinsComing(this, s) ? 1 : 0}.${pinSeen(s)}`).join(",")}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
+    const memoKey = `${this.pinVer}|${this.sessions.map((s) => `${s.version}.${s.turns.length}.${s.loaded ? 1 : 0}.${droppedOf(s)}.${s.endTail ? 1 : 0}.${pinsComing(this, s) ? 1 : 0}.${pinSeen(s)}`).join(",")}|${this.hitsKey()}|${this.sel}|${this.sel && this.open.has(this.sel) ? 1 : 0}`;
     if (this.pinMemoKey === memoKey) return this.pinMemo;
     const out = [];
     this.sessions.forEach((s, si) => {
@@ -2676,6 +2684,7 @@ export default class Threads extends View {
         // One held beside the run is in no list of a Chat's: only the Pinned pane shows it. Its
         // number is known all the same.
         if (turn && turn.n < 1 && !this.pinnedPane) { this.numberPin(s, pin, turn); turn = null; }
+        turn ??= this.pinHit(s, pin);
         const had = turn ? null : pinHad(s, pin);
         // A pin brought to a copy (carryPins) whose prompts were given new times: the turn of
         // the pin's number with the same prompt is its turn, and the pin takes its id. Not in a
@@ -3930,7 +3939,7 @@ export default class Threads extends View {
   searchPart() {
     const s = this.current();
     const q = this.filterText();
-    if (!s || !q || this.view === "pinned" || !droppedOf(s) || this.searchView(s, q)) return "";
+    if (!s || !q || this.view === "pinned" || !droppedOf(s) || this.hitSet(s, q)) return "";
     return ` in the newest ${s.turns.length.toLocaleString("en-US")} turns`;
   }
   // Whether this pane's Trajectory gets the rows of the turns it does not hold of s from the
@@ -4938,7 +4947,7 @@ export default class Threads extends View {
       this.linksVer, this.sendersVer, this.repoSig(), this.detailsOpen ? 1 : 0, this.imgVer ?? 0, this.pinVisit ?? "", this.resumeAt() ?? "",
       this.view, this.view === "pinned" ? `${this.pinVer}.${this.sessions.map(pinSeen)}` : "", dayKey(Date.now()), this.outlined() ? "outline" : "",
       // A server's search result as it is now: the rows it filters are built again when it changes.
-      this.srvSearch ? this.sessions.map((s) => this.searchMark(s, this.filterText())).join(",") : "",
+      this.srvSearch ? this.sessions.map((s) => this.searchMark(s, this.filterText())).join(",") : "", this.hitsKey(),
       // The line over a session held by its end says what it would now.
       this.sessions.map((s) => this.endLine(s) ?? "").join(","),
     ].join("|");
@@ -5541,14 +5550,16 @@ export default class Threads extends View {
     for (let si = fromSi; si < this.sessions.length; si++) {
       const s = this.sessions[si];
       const first = Boolean(from) && si === fromSi;
-      const t0 = first ? from.ti : 0;
+      // A search's matches from before the turns held come first, at places below 0 (hitview.js).
+      const hits = this.hitPlaces(s);
+      const t0 = first ? from.ti : hits.from;
       if (!first && si > 0) out.push({ kind: "divider", key: `div:${si}`, s });
       if (!first && si > 0 && s.turns.length === 0 && s.loaded) out.push({ kind: "note", key: `empty:${si}`, text: "No turns in this session yet" });
       // A line skipped before the first turn (noteSkip).
       if (!first && s.skippedHead && !outline && !q) out.push({ kind: "note", key: `skip:${si}:head`, text: skipNote(s.skippedHead) });
       // Too large for the window: only its newest turns are kept (budget.js trim).
       // Or it is held by its end, and the older turns come as they are reached (endLine).
-      const tail = this.endLine(s);
+      const tail = this.listLine(s, q);
       if (tail && !first) out.push({ kind: "note", key: `tail:${si}`, text: tail });
       // Rows kept from the last build (keptFrom) hold the note as it was: it says the counts
       // now, in its place (buildStep sizes it again).
@@ -5558,7 +5569,7 @@ export default class Threads extends View {
       }
       // The live newest turn (isLive), found once for the session: none while the session is
       // still read, as a later chunk may hold the turn's end (a later session has no opening).
-      const liveTi = s.turns.length && this.isLive(s, si, s.turns.length - 1) ? s.turns.length - 1 : -1;
+      const liveTi = s.turns.length && this.isLive(s, si, s.turns.length - 1) ? s.turns.length - 1 : null;
       const shown = (turn, ti) => isShown(turn, { agentTurns: agents, live: ti === liveTi, turns: s.turns });
       // Day dividers when the session spans more than one day; counts are of shown turns, a band
       // begun before this slice (from.before) with the ones it has. A build's slices share the
@@ -5568,7 +5579,7 @@ export default class Threads extends View {
       const days = known?.of ?? new Map();
       if (!known) {
         for (let ti = t0; ti < s.turns.length; ti++) {
-          const t = s.turns[ti];
+          const t = hits.at(ti);
           const d = t.day === undefined ? (t.day = dayKey(t.ts)) : t.day;
           if (!d || !shown(t, ti)) continue;
           const r = days.get(d) ?? { ts: t.ts, count: 0 };
@@ -5599,7 +5610,8 @@ export default class Threads extends View {
         // slice to 45 ms, past Herdr's 50 ms for a draw.
         const at = until ? { row: out.length, rail: rail.length, marks: marks.length, band, day, dayRow, unmatched } : null;
         if (at && ti > t0 && now() > until) return stop(ti, at);
-        const turn = s.turns[ti];
+        const turn = hits.at(ti);
+        unmatched += hits.pre(ti);
         const key = `${si}:${turn.n}`;
         const railAt = rail.length;
         // Agent turns while they are hidden: skipped, and counted in the header instead.
@@ -10198,9 +10210,7 @@ export default class Threads extends View {
         }
         // Past the oldest match held: the next one back, in a turn that loads back (reachFor).
         if (d < 0 && (mk.length ? i === 0 : this.olderMatches() > 0)) {
-          const s = this.current();
-          const view = this.searchView(s, this.filterText());
-          if (this.reachFor(s, olderHit(view?.set, droppedOf(s), this.prefs.agentTurns ? null : view?.hidden), cx)) return true;
+          if (this.stepBack(cx)) return true;
         }
         if (!mk.length) return false;
         const j = i < 0 ? mk.length - 1 : i + d;
@@ -12278,6 +12288,7 @@ export default class Threads extends View {
         f.set.add(k);
         if (isShown(t, { agentTurns, live: this.isLive(s, f.si, f.ti), turns: s.turns })) { f.hit++; f.newest ??= k; } else f.hidden++;
       }
+      this.countHits(f, s);
     }
     f.done = true;
     // Not while a server's first result is out: that count is of its pages so far, and would
@@ -12363,18 +12374,6 @@ export default class Threads extends View {
     this.olderCheck(cx);
     return true;
   }
-  // A search's matches in turns before the ones held of the pane's session, by its server's
-  // result (endwin.js olderHits): 0 with none, or with no result. While agent messages are
-  // hidden, without the ones the server says are hidden, and those alone with hidden.
-  olderMatches(hidden = false) {
-    const s = this.current();
-    const q = this.filterText();
-    const cut = s && q && this.view !== "pinned" ? droppedOf(s) : 0;
-    const view = cut ? this.searchView(s, q) : null;
-    const less = this.prefs.agentTurns ? null : view?.hidden;
-    return hidden ? olderHits(less, cut) : olderHits(view?.set, cut, less);
-  }
-
   // Sets the filter field's text. "#12" selects turn 12 and scrolls to it; a hidden agent
   // turn turns agent messages on first. typed: by the reader, so a server is asked after a
   // pause (searchPause) and a short session is searched here meanwhile (searchView); any other
@@ -12684,7 +12683,7 @@ export default class Threads extends View {
     if (this.openHold && !(this.probeLeft > 0)) this.openHold = false;
     // A turn the rows do not hold yet, while they are built, is waited for as long as that takes:
     // a long session's took 13 s on a busy computer, and a jump taken before found no row to go to.
-    const rowDue = Boolean(this.rowJob && this.scrollTo && !this.toBottom && this.scrollRow(this.scrollTo).i < 0);
+    const rowDue = Boolean(this.rowJob && this.scrollTo && !this.toBottom && (this.scrollRow(this.scrollTo).i < 0 || this.hitsStay()));
     if ((this.toBottom || this.scrollTo) && (unsettled || partsDue) && (bottomHeld || rowDue || (jumpWaits(this) ?? Date.now() - this.scrollWait < SCROLL_WAIT_MS))) {
       // A return's wait for the probe (until, below) starts once the rows are reshaped.
       if (this.scrollTo?.until) this.scrollTo.until = Math.max(this.scrollTo.until, Date.now() + 400);
@@ -15916,7 +15915,8 @@ export default class Threads extends View {
       this.filtering = false;
       this.h?.focus();
     }
-    this.tsel = this.sel && this.findTurn(this.sel) ? this.sel : null;
+    this.tsel = this.sel && this.findTurn(this.sel) ? this.ledgerKey(this.sel) : null;
+    if (apartKey(this.sel)) this.goBackTo(this.sel);
     this.tscrolled = false;
     this.tbuilt = false;
     this.tread = false;
@@ -15938,6 +15938,7 @@ export default class Threads extends View {
     const k = this.turnOfRow(this.tsel);
     const from = this.trajFrom;
     if (from?.follow && this.follow && (!this.tsel || k === from.turn)) { this.jumpLatest(true); return; }
+    if (this.leftOld(k)) return;
     if (k && this.findTurn(k)) { this.openWait = null; this.sel = k; this.follow = false; this.toBottom = false; this.scrollTo = { key: k, how: "center" }; }
   }
   // The newest turn the Chat shows, by the turns: right after a search closes, the rows can still be
@@ -16001,10 +16002,11 @@ export default class Threads extends View {
         // As this pane would send it (below), so it does not send it back.
         this.selSent = this.sentAs(key, e.id, Boolean(e.auto));
         if (this.trajPane) {
-          if (this.turnOfRow(this.tsel) !== key) {
-            this.tsel = key;
-            this.tselAuto = e.auto ? key : null;
-            this.tscrollTo = key;
+          const to = this.ledgerKey(key);
+          if (this.turnOfRow(this.tsel) !== to) {
+            this.tsel = to;
+            this.tselAuto = e.auto ? to : null;
+            this.tscrollTo = to;
             // A pick in the Chat moves the list away from its newest, until a layout shows its end.
             if (!e.auto) this.tfollow = false;
             return true;
@@ -16988,5 +16990,5 @@ export default class Threads extends View {
 // Some of the pane's methods are written in files of their own (docs/develop.md), each in a class that
 // only holds them. Each is copied onto the pane's class here with its own descriptor, as if written
 // above. No name may be written twice (test/parts.test.js).
-for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, SchemaViewMethods, JsonViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods, ReadTurnMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
+for (const part of [CardMethods, TrajViewMethods, HoldMethods, DockMethods, TabViewMethods, AgentViewMethods, SchemaViewMethods, JsonViewMethods, ReplyLinkMethods, RailMethods, MeasuredMethods, ShapeCutMethods, HitViewMethods, ReadTurnMethods]) for (const k of Object.getOwnPropertyNames(part.prototype)) if (k !== "constructor") Object.defineProperty(Threads.prototype, k, Object.getOwnPropertyDescriptor(part.prototype, k));
 agentHooks(Threads.prototype, { capsOn, rpcOn, serverAddr, serverOn, ageOf: async (on, ...a) => { const b = ["age", ...a], r = await (on ? shOn(await atOf(on), "locate.sh", b, null, 1, true) : runSh(null, "locate.sh", b)); return r.code ? null : etimeMs(r.stdout); } });

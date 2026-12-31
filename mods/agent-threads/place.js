@@ -66,15 +66,16 @@ export function anchorOf(p) {
     const y = Math.round(pre[i] - (p.listOff ?? 0));
     // An item that comes along with the one before it (main.js landTop) is not landed on by itself.
     const led = (rows[i - 1]?.kind === "wtop" || rows[i - 1]?.kind === "afold") && rows[i - 1].turnKey === rows[i].key;
-    if (led || y <= 0 || !/(^|:)\d+:\d+(?=:|$)/.test(rows[i].key)) continue;
+    if (led || y <= 0 || !/(^|:)\d+:-?\d+(?=:|$)/.test(rows[i].key)) continue;
     if (y >= TALL_TOP) return y < (p.listH || Infinity) ? { key: rows[i].key, y } : under;
     under = { key: rows[i].key, y: TOP_BAND };
   }
   return under;
 }
 // A key's session in pane p and its turn's number in the whole session, as the pane that kept it counted.
+// A turn held apart, before the ones the pane holds, has 0 or less in its key (core/held.js).
 function turnOf(p, k, key) {
-  const m = typeof key === "string" ? /(?:^|:)(\d+):(\d+)(?=:|$)/.exec(key) : null;
+  const m = typeof key === "string" ? /(?:^|:)(\d+):(-?\d+)(?=:|$)/.exec(key) : null;
   const was = m && k.sessions?.[Number(m[1])];
   const s = was?.id == null ? null : p.sessions.find((x) => x.id === was.id);
   return s ? { s, n: Number(m[2]) + (was.dropped ?? 0) } : null;
