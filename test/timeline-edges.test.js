@@ -1846,8 +1846,9 @@ const counting = (heads) => heads.map((h) => {
 });
 const counted = (n, from = 0) => counting(doneTurns(n).slice(from));
 // The looks at steps in one draw with a clock that ends its build soon: a few passes over
-// TL_BUILD_BARS rows. All 12,000 rows of 3,000 turns placed in one draw take many times that.
-const MOST = 12 * TL.TL_BUILD_BARS;
+// TL_BUILD_BARS rows (4,100 at most). All 12,000 rows of 3,000 turns placed in one draw take about
+// twice this limit.
+const MOST = 6 * TL.TL_BUILD_BARS;
 function draw3000(s, heads, c, cw = CW) {
   looks.n = 0;
   const d = drawn(s, heads, c, cw);
