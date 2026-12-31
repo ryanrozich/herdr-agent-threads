@@ -7,6 +7,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { ICON } from "./shared.js";
 import { labelColor, scrollPos } from "./ui.js";
 import { tabOf } from "./pagepane.js";
+import { ownTurn } from "./ownpane.js";
 import { readAll } from "./pages.js";
 import { jsonPieces, jsonRows, jsonLines, lineAt, linesIn, rowsIn, OPENS } from "./jsonrows.js";
 
@@ -89,15 +90,18 @@ export class JsonViewMethods {
       e.busy = true;
       cx.spawn(async (cx) => {
         let had = 0;
+        const gone = () => this.forgotten || this.djson !== j || j[tab] !== e;
+        // Gone on with in this pane's timer: the rows are made in a task that must be its own.
         const page = async (key) => {
-          const r = await this.pageRead(w, tab === "input" ? "in" : "out", key, JSON_MAX);
+          const r = await ownTurn(cx, () => !gone(), () => this.pageRead(w, tab === "input" ? "in" : "out", key, JSON_MAX));
+          if (!r) return null;
           had = (key == null ? 0 : had) + r.text.length;
           // An output's size is not known before: no more is read of one that is longer.
           if (had > JSON_MAX || (had === JSON_MAX && r.next != null)) throw new Error("too long");
           return r;
         };
         const r = await readAll(page, () => !this.forgotten).catch(() => null);
-        if (this.forgotten || this.djson !== j || j[tab] !== e) return;
+        if (gone()) return;
         Object.assign(e, { busy: false, due: false });
         // One that is longer after all is drawn in pages, as any long text.
         if (r?.whole) this.jsonMade(cx, j, tab, r.text, newHandle);
