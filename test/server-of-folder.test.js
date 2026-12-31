@@ -18,8 +18,8 @@ let m = null;
 const servers = () => [...(m?.terms?.entries() ?? [])];
 const ended = async () => { for (const [, c] of servers()) c.kill("SIGTERM"); return until(() => servers().length === 0); };
 afterEach(async () => { for (const v of shown) v.close(); shown = []; await ended(); m = null; });
-async function until(f) {
-  for (const end = Date.now() + 25000; Date.now() < end; await sleep(10)) if (f()) return true;
+async function until(f, ms = 25000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(10)) if (f()) return true;
   return false;
 }
 
@@ -61,11 +61,15 @@ async function gone(v) {
   const { m: was } = known();
   const before = { ...was };
   v.close();
-  H.hcRunHook = async () => ({ code: 1, stdout: "", stderr: "refused\n" });
+  H.rpcHook = () => new Promise(() => {});
+  let refused = 0;
+  H.hcRunHook = async () => { refused++; return { code: 1, stdout: "", stderr: "refused\n" }; };
   expect(await ended()).toBe(true);
-  await sleep(500);
+  // The request it had under way finds the server gone, some two seconds later, and asks for a new one.
+  await until(() => refused, 6000);
   expect(await until(() => ![...windowState().asks.by.keys()].some((k) => k.startsWith("start ")))).toBe(true);
   H.hcRunHook = null;
+  H.rpcHook = null;
   windowState().serverOffs?.clear();
   Object.assign(was, before);
 }
