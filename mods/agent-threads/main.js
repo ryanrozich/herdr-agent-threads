@@ -8749,8 +8749,9 @@ export default class Threads extends View {
   // frames (a long session, a slow machine) those are the rows before them, or none yet, and the
   // build's end selects the newest (latestAfterBuild).
   selectNewest() {
-    // An Inspector shows no Chat: its newest turn is named with no row of a Chat built for it.
-    const t = this.trajPane ? this.current()?.turns.at(-1) : null;
+    // An Inspector on its list shows no Chat (on an agent it does): its newest turn is named with no
+    // row of a Chat built for it.
+    const t = this.trajPane && this.traj ? this.current()?.turns.at(-1) : null;
     if (t) { this.sel = `${this.sessions.length - 1}:${t.n}`; return; }
     const keys = this.turnKeys(this.allRows());
     if (keys.length) this.sel = keys[keys.length - 1];
