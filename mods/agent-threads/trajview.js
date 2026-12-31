@@ -497,6 +497,9 @@ export class TrajViewMethods {
       const at = this.ledgerAt(list, key);
       return at >= 0 ? at : this.ledgerAt(list, this.turnOfRow(key));
     };
+    // The newest turn's heading in the middle of a short list left its last rows under the edge: a
+    // turn that fits whole is shown to its last row. The height is the last layout's.
+    const whole = (at, list) => (list[at]?.kind === "trh" && (list.length - at) * LEDGER_ROW <= (this.tlistH ?? 0) && !list.slice(at + 1).some((r) => r?.kind === "trh") ? list.length - 1 : at);
     const cut = this.tcut;
     const moves = this.tmoves;
     // The transcript these rows are of: after a pick, the one before's stay drawn while the new
@@ -517,7 +520,7 @@ export class TrajViewMethods {
     // can come before that (a draw Herdr stopped), or before the row is built. Dropped, it left the
     // list where the next page found it. mid: at the view's middle, as it was asked for.
     if (goTo && (j >= 0 || (this.ledgerShown?.partial && !this.tback?.again))) this.tback = { end: false, key: goTo, mid: true };
-    const spot = (at) => (this.tback.mid ? at : toTop(at));
+    const spot = (at) => (this.tback.mid ? whole(at, shown) : toTop(at));
     const again = this.tback?.again != null;
     const back = j >= 0 || (!this.ledgerShown?.partial && !(again && (!shown.length || this.ledgerJob || this.againOn()))) ? this.tback : null;
     if (back && j < 0) {
@@ -546,7 +549,7 @@ export class TrajViewMethods {
     // it the list showed the oldest rows built while the ones before them were on their way.
     if (anchor && first && !goTo && !back && !again && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
       const at = place(this.tmoved ? anchor.key : sel, shown);
-      if (at >= 0) this.tAsk(this.tmoved ? Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)) : at, "center");
+      if (at >= 0) this.tAsk(this.tmoved ? Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)) : whole(at, shown), "center");
     }
     if (!this.ledgerShown?.partial) this.tanchor = null;
     if (goTo) {
@@ -554,13 +557,14 @@ export class TrajViewMethods {
       // before the list is laid out at a new width).
       if (j >= 0) {
         this.tasking = true;
-        this.tAsk(j, "center");
+        this.tAsk(whole(j, shown), "center");
         this.after(cx, 16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
           // another turn. Nor over the reader's move since.
           if (cut !== this.tcut || moves !== this.tmoves) return;
-          const at = place(goTo, this.ledgerShown?.shown ?? []);
-          if (at >= 0) this.tAsk(at, "center");
+          const now = this.ledgerShown?.shown ?? [];
+          const at = place(goTo, now);
+          if (at >= 0) this.tAsk(whole(at, now), "center");
           cx.notify();
         });
       }
