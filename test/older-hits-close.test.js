@@ -4,7 +4,7 @@
 // between them. Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
 import { draw, fakeMachine, H, openAt, probeFrame, setup, simList } from "./render-harness.js";
-import { claudeOn, cleanup, endServer, idle, paneOn, session, sleep, waitFor } from "./endwin-harness.js";
+import { claudeOn, cleanup, endServer, idle, paneOn, session, sleep } from "./endwin-harness.js";
 import { droppedOf } from "../mods/agent-threads/budget.js";
 import { apartOf } from "../mods/agent-threads/core/held.js";
 import { winOf } from "../mods/agent-threads/endwin.js";
