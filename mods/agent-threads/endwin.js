@@ -599,7 +599,7 @@ async function pullPin(p, s, pin, cx) {
 function pinsKept(s, p) {
   if (!apartOf(s.turns)) return null;
   const panes = panesOn(s, p);
-  return pinnedApart(s, panes.flatMap((x) => pinsOf(x, s)), panes.flatMap((x) => hitsKept(s, x.hitView?.(s))));
+  return pinnedApart(s, panes.flatMap((x) => pinsOf(x, s)), panes.flatMap((x) => [...hitsKept(s, x.hitView?.(s)), ...(x.hitsDrawn?.(s) ?? [])]));
 }
 
 // ---- a search's matches before the turns held (olderhits.js) ----

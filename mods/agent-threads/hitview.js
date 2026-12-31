@@ -28,6 +28,17 @@ export class HitViewMethods {
   }
   // The older matches the list shows of s, oldest first.
   hitsNow(s = this.current()) { const v = s && this.query ? this.hitView(s) : null; return v ? hitsHeld(s, v) : []; }
+  // The older matches in the rows on screen. Rows are built over several draws, anew when a page comes, and the
+  // old ones show until then: with these turns gone they had holes, for seconds after a search was closed.
+  hitsDrawn(s) {
+    const out = new Set();
+    for (const r of this.baseRows ?? []) {
+      if (r.s && r.s !== s) continue;
+      if (r.turn?.n > 0) break;
+      if (r.turn) out.add(r.turn);
+    }
+    return [...out];
+  }
   // For the key of the list's rows: a build goes on over its slices with the same ones.
   hitsKey() { const hits = this.hitsNow(); return `${hits.length}.${hits[0]?.n ?? ""}`; }
   showsHit(s, t) { return isShown(t, { agentTurns: this.prefs.agentTurns, turns: s.turns }); }

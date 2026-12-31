@@ -2455,13 +2455,16 @@ export default class Threads extends View {
   // goes to that turn (placeTurn). was: the search's text before.
   searchLeft(was) {
     const q = this.filterText();
-    // A jump still to come is where the reader is going: it lands in the new rows.
-    if (!was || was === q || !was.includes(q) || this.scrollTo) return;
+    if (!was || was === q || !was.includes(q)) return;
+    // A jump still to come is where the reader is going: it lands in the new rows. Not one to an
+    // older match, which they do not have.
+    const to = this.scrollTo?.key;
+    if (this.scrollTo && (q || !apartKey(to))) return;
     const from = this.searchFrom;
-    const key = this.placeTurn() ?? (q ? from?.at : from?.key);
+    const key = to ?? this.placeTurn() ?? (q ? from?.at : from?.key);
     if (!key) return;
     // An older match, with none of the turns around it held (hitview.js).
-    if (!q && apartKey(key)) { this.goBackTo(key); return; }
+    if (!q && apartKey(key)) { this.scrollTo = null; this.goBackTo(key); return; }
     // A reader who followed the session and was moved nowhere by the search follows on. A follow
     // that began in the search's list is of its last match.
     if (this.follow || this.toBottom) {
