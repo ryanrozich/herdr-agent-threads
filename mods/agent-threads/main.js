@@ -142,7 +142,7 @@ import { RailMethods } from "./rail.js";
 import { ReplyLinkMethods } from "./replylinks.js";
 import { hash } from "./core/ids.js";
 import { PIN_LIMIT, turnIds, turnId, parsePins, pinsText, mergePins, seenOf, newPin, pinState, partOf, partKeys, NOT_A_PLACE, placeAtTop, placeItem, byTime, pinName } from "./pins.js";
-import { holdPins } from "./pinlock.js";
+import { savePinsHeld } from "./pinlock.js";
 import { bubbleBold, boldLines, boldRows, boldMd, BOLD_WIDE } from "./peerbold.js";
 import { DEFAULTS, RANGES, LOOK, parseSettings, parseExtras, parseQuoteKey, parseLinks, parseSenders, checkSender, ruleFault, templateHost, MAX_RULES, LINK_TEMPLATES, LINK_TYPES, DESCRIPTION_MAX, defaultLinks, settingsText, settingsDir, settingsPath, saveSettings, pinsPath, savePinsText, writable, NOT_SAVED, adoptPrevious, behindLook } from "./settings.js";
 import { leaveBack, takeBack, viewerTakes } from "./viewer-back.js";
@@ -2380,8 +2380,7 @@ export default class Threads extends View {
   // failed keeps running this code: it draws a note (render) and its timers do nothing.
   forget() {
     if (this.forgotten) return;
-    // A save that waits for the lock on pins.json goes on without it (holdPins).
-    this.pinWake?.();
+    this.pinWake?.(); // pinlock.js
     // The sessions first: they are what the memory is, whatever the calls below do. One another
     // pane still holds stays whole for it (leaveWindow lets go of this pane's hold; the last
     // holder empties it).
@@ -2823,11 +2822,7 @@ export default class Threads extends View {
     };
     let begun;
     const task = new Promise((r) => { begun = r; });
-    const chain = (this.pinChain ?? Promise.resolve()).then(async (left) => {
-      // A pane that closed saves at once: Herdr itself may be closing.
-      const free = this.forgotten ? null : await holdPins(this, task, (mode, token) => exec("sh", [SCRIPT("pinlock.sh"), mode, home, token]));
-      try { return await save(left); } finally { free?.(); }
-    });
+    const chain = (this.pinChain ?? Promise.resolve()).then((left) => savePinsHeld(this, task, (mode, token) => exec("sh", [SCRIPT("pinlock.sh"), mode, home, token]), () => save(left)));
     this.pinChain = chain;
     this.pinSaving = (this.pinSaving ?? 0) + 1;
     cx.spawn(async (cx) => {

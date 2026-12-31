@@ -1,5 +1,5 @@
 #!/bin/sh
-# agent-threads: a pane's hold on pins.json while it saves (main.js holdPins), against a session
+# agent-threads: a pane's hold on pins.json while it saves (pinlock.js holdPins), against a session
 # server that saves it at the same moment. The lock is a folder beside the file, pins.lock, with
 # one empty file in it named by its holder (server/pins.js takeLock takes the same one).
 # Usage: pinlock.sh take <Herdr's folder> <token>     waits half a second at most
