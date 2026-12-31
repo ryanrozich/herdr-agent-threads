@@ -316,9 +316,6 @@ test("herdr-still.sh with a fake Herdr: a still after its --do commands, and a f
   // Four whole runs of the script, over 30 s on a busy machine. The limit only ends a hung run.
 }, 120000);
 
-// The mod check goes by the command's own name: a report under another name fails, a command
-// with an argument is checked by the part before the colon, and a command that names this mod
-// with a leading space or in capitals still takes the check.
 test("herdr-still.sh takes the next display when another run took its number first, and never uses that one's", () => {
   const f = fakeRig();
   writeFileSync(join(f.d, "race"), "");
@@ -331,6 +328,9 @@ test("herdr-still.sh takes the next display when another run took its number fir
   expect([...used]).toEqual([`:${taken + 1}`]);
 });
 
+// The mod check goes by the command's own name: a report under another name fails, a command
+// with an argument is checked by the part before the colon, and a command that names this mod
+// with a leading space or in capitals still takes the check.
 test("herdr-still.sh checks a mod command by its own name, whatever its spacing or case", () => {
   const f = fakeRig();
   // One the pane reports under another name: exit 1, no still.
