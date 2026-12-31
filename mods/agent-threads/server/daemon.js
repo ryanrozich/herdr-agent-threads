@@ -22,6 +22,7 @@ import { connect, createServer as listen } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createServer, KEEP_BYTES } from "./index.js";
 import { CAP_BYTES, MIN_BYTES, cacheDir } from "./searchindex.js";
+import { appHomeOf } from "./pins.js";
 import { listenWs } from "./ws.js";
 
 export const IDLE_MS = 600000;
@@ -249,23 +250,28 @@ async function main() {
   const mb = (name, fallback) => (Number(process.env[name]) > 0 ? Number(process.env[name]) * 1048576 : fallback);
   const searchIndex = { dir: cacheDir(), minBytes: mb("THREADS_SEARCH_INDEX_MIN_MB", MIN_BYTES), capBytes: process.env.THREADS_SEARCH_INDEX === "0" ? 0 : mb("THREADS_SEARCH_INDEX_MAX_MB", CAP_BYTES) };
   // THREADS_SERVER_KEEP_MB: the memory the sessions it holds may take together (index.js).
-  const server = createServer({ hash: HASH, searchIndex, keepBytes: mb("THREADS_SERVER_KEEP_MB", KEEP_BYTES) });
+  const server = createServer({ hash: HASH, searchIndex, appHome: appHomeOf(), keepBytes: mb("THREADS_SERVER_KEEP_MB", KEEP_BYTES) });
   let inflight = 0;
   let idle = null;
   let quitting = false;
   let follow = null;
+  let link = null;
   const quit = (code = 0) => {
     if (quitting) return;
     quitting = true;
     try { follow?.kill(); } catch {}
-    server.close();
+    const ending = server.close({ mute: true });
+    link?.close();
     // Only while the lock is still this daemon's.
     if (lockOwner() === process.pid) dropOwn();
-    process.exit(code);
+    // The scripts it runs end first; a client gets no reply meanwhile, as from a daemon that is gone.
+    if (ending) ending.finally(() => process.exit(code));
+    else process.exit(code);
   };
   const arm = () => {
     if (idle) clearTimeout(idle);
     idle = null;
+    if (quitting) return;
     // Armed while an index is built too (no request ends when it does), and checked again then.
     if (inflight === 0) idle = setTimeout(() => { if (inflight === 0 && !server.waiting()) quit(0); else arm(); }, idleMs);
   };
@@ -332,6 +338,7 @@ async function main() {
   };
   listenWs(server, { track }).then((w) => {
     if (quitting) { w.close(); return; }
+    link = w;
     wsInfo = { host: w.host, port: w.port, token: w.token, pid: process.pid, gen: server.gen };
     try { writeWs(); } catch (e) { process.stderr.write(`agent-threads: the WebSocket's file: ${e.message}\n`); }
   }, (e) => process.stderr.write(`agent-threads: no WebSocket: ${e.message}\n`));
