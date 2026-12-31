@@ -820,7 +820,8 @@ function applyOne(s, e) {
       // A subagent written to again runs again, and each run ends with a notification: a call that
       // started one keeps its own run's end. c: the call whose run ended, null where Claude Code names
       // none (then it is the first run still going). An event with no c at all is the newest call's.
-      const own = e.c ? s.agents?.get(e.c) : e.c === null ? runOf(s, e.a) : null;
+      // A trim may have let the call go: agentIds still has a run that was going (budget.js dropAgents).
+      const own = e.c ? s.agents?.get(e.c) ?? (a.id === e.c ? a : null) : e.c === null ? runOf(s, e.a) : null;
       const r = own?.of === e.a ? own : e.c === undefined || !a.id || (e.c === null && a.by === undefined) ? a : null;
       if (r) {
         r.st = String(e.st);

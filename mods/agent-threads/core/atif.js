@@ -576,6 +576,7 @@ const LINE_MAX = Number(process.env.THREADS_LINE_MAX) > 0 ? Number(process.env.T
   const forkedSkill = (s, call) => {
     const a = s.agents?.get(call);
     if (a?.st !== "forked") return null;
+    if (a.of) return a.of;
     for (const [id, v] of s.agentIds ?? []) if (v === a) return id;
     return null;
   };
