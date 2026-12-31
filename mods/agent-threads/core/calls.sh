@@ -69,6 +69,9 @@ if [ "$harness" = opencode ]; then
 fi
 case $file in /*) ;; *) file=./$file ;; esac
 [ -f "$file" ] || { echo "no transcript" >&2; exit 3; }
+# A file that cannot be read is a read that failed, not one that found none of the calls: the
+# pipe below ends well either way.
+[ -r "$file" ] || { echo "cannot read the transcript" >&2; exit 5; }
 ids=$(printf '%s ' "$@")
 # lines (lines.sh) gives jq each line as a JSON string, so no character is split. jqp runs the
 # same programs under Node on a machine without jq (server/nojq.js).

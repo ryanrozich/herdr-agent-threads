@@ -14,6 +14,7 @@ import { createServer } from "../mods/agent-threads/server/index.js";
 import { failure } from "../mods/agent-threads/server/protocol.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { winOf } from "../mods/agent-threads/endwin.js";
+import { SH } from "./dash.js";
 
 export const ID = "00000000-0000-4000-8000-000000000009";
 // The session a /clear starts in the same folder.
@@ -61,7 +62,7 @@ const SHIM = `#!/bin/sh
 if [ "$3" = "0" ]; then
   while [ -e "$SPAWN_HOLD" ]; do sleep 0.05; done
 fi
-exec /bin/sh "$@"
+exec ${SH} "$@"
 `;
 export function heldRead(span = SPAN) {
   const dir = mkdtempSync(join(tmpdir(), "threads-endwin-held-"));
@@ -110,6 +111,8 @@ export function endServer(on, st = {}) {
       if (st.rev != null && r.ok.capabilities?.turns) r.ok.capabilities.turns.rev = st.rev;
       if (st.noLedger) { delete r.ok.capabilities?.ledger; r.ok.ops = (r.ok.ops ?? []).filter((o) => o !== "ledger"); }
     }
+    // A server from before revision 5 of turns does not say what the turns before a page add up to.
+    if (st.rev < 5 && r.ok?.rest) delete r.ok.rest.sums;
     return r;
   };
   return st;

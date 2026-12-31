@@ -2,8 +2,8 @@
 
 import { MOD } from "./name.js";
 import { harnessOf, runsScript } from "./harness.js";
-import { placeOf } from "./core/held.js";
-import { fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, hasReply } from "./core/turns.js";
+import { fmtCount, fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, agentReplied } from "./core/turns.js";
+export { agentReplied };
 import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, matchRanges, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
 
 // The words of a row, kept in core/ for the session server, under the names they had here.
@@ -170,10 +170,33 @@ function paneKeys(quoteKey, { outline, ledger, call, tabs, inPane, bottom, timel
     ]],
   ];
 }
+// The key sheet's groups in one column, estimated in px: each group's 16 px name, a 6 px gap and
+// 25 px a key row, 12 px between groups, and 19 px for each further line a description takes in
+// textW px (12 px text, about 6.2 px a character). With no textW no description wraps.
+const KEYS_PX = { HEAD: 22, ROW: 25, LINE: 19, GAP: 12, CHAR: 6.2 };
+export function keyColumnH(groups, textW = Infinity) {
+  const per = Math.floor(textW / KEYS_PX.CHAR);
+  const group = ([, items]) => items.reduce((h, [, what]) => h + KEYS_PX.ROW + (wrappedLines(what, per) - 1) * KEYS_PX.LINE, KEYS_PX.HEAD);
+  return groups.reduce((h, g) => h + group(g), 0) + Math.max(0, groups.length - 1) * KEYS_PX.GAP;
+}
+// The groups in two columns, read down the left one and then the right: whole groups in their
+// order, cut where the taller column is shortest (the later cut of two equal ones, so the left
+// column is the taller). Worked out from the rows, so a new group or row moves the cut by
+// itself. Fewer than two groups stay in one column.
+export function keyColumns(groups, textW = Infinity) {
+  let best = [groups];
+  let least = Infinity;
+  for (let i = 1; i < groups.length; i++) {
+    const cut = [groups.slice(0, i), groups.slice(i)];
+    const h = Math.max(...cut.map((c) => keyColumnH(c, textW)));
+    if (h <= least) { best = cut; least = h; }
+  }
+  return best;
+}
 
 // The footer's hints on one row: an estimate of each hint's width (the key cap at 10.5 px,
 // a 4 px gap, the label at 11.5 px), and the hints that fit in width px. The last hint
-// ("? keys") always stays; the one before it gives way first.
+// ("? keybindings") always stays; the one before it gives way first.
 export function hintWidth([k, label]) {
   return Math.max(18, 12 + Math.ceil(String(k).length * 6.6)) + 4 + Math.ceil(String(label).length * 6.4);
 }
@@ -191,8 +214,13 @@ export function fitHints(hints, width, gap = 10, pad = 26) {
 // first: the cache hit, the hidden count, the tokens; then "tool calls" shortens to "tools",
 // then the tool count goes, then the ring and percent, then the turns. The context count
 // always stays, and without one the turns do.
+// Every figure is of the whole session: one that is not known is left out (turns null). loading:
+// the ones left out are on their way, and one placeholder stands where they come, the first to give
+// way.
+export const STATUS_LOADING = "Loading totals…";
 const STATUS = { char: 6.3, icon: 17, gap: 18, pad: 24 };
-const n = (x) => x.toLocaleString();
+// Herdr's own toLocaleString puts no commas in a number.
+const n = fmtCount;
 const many = (x, w) => `${n(x)} ${w}${x === 1 ? "" : "s"}`;
 export function statusWidth(groups) {
   return groups.reduce((sum, g) => sum + STATUS.icon + Math.ceil(g.text.length * STATUS.char), 0) + STATUS.gap * Math.max(0, groups.length - 1) + STATUS.pad;
@@ -206,11 +234,12 @@ export function ringStep(pct) {
 }
 export function statusGroups(s, width) {
   const context = s.context != null;
-  const on = { turns: true, hidden: s.hidden > 0, tools: s.tools > 0, tokens: s.tokens != null, cache: s.cachePct != null, ring: context && s.contextPct != null };
+  const on = { loading: s.loading === true, turns: s.turns != null, hidden: s.hidden > 0, tools: s.tools > 0, tokens: s.tokens != null, cache: s.cachePct != null, ring: context && s.contextPct != null };
   let short = false;
   const build = () => [
     { key: "turns", icon: "messages", text: on.turns ? [many(s.turns, "turn"), on.hidden ? `${n(s.hidden)} hidden` : null, on.tools ? many(s.tools, short ? "tool" : "tool call") : null].filter(Boolean).join(" · ") : "" },
     { key: "tokens", icon: "database", text: [on.tokens ? `${fmtTokens(s.tokens)} tokens` : null, on.tokens && on.cache ? `${fmtPct(s.cachePct)} cache hit` : null].filter(Boolean).join(" · ") },
+    { key: "loading", icon: "database", text: on.loading ? STATUS_LOADING : "" },
     // The tokens in the context window, for every agent that records them. Where the count
     // states the window (Codex), the percent too, behind a ring filled to that share: shown up
     // to 999%, since only a crafted transcript states a window so small that it goes past.
@@ -218,7 +247,7 @@ export function statusGroups(s, width) {
   ].filter((g) => g.text);
   // The owner (TRD-17): the count in the context window always shows. So the other stats go
   // first, then the ring and percent, then the turns (only when a count is left to show).
-  const steps = [() => { on.cache = false; }, () => { on.hidden = false; }, () => { on.tokens = false; }, () => { short = true; }, () => { on.tools = false; }, () => { on.ring = false; }, () => { on.turns = !context; }];
+  const steps = [() => { on.loading = false; }, () => { on.cache = false; }, () => { on.hidden = false; }, () => { on.tokens = false; }, () => { short = true; }, () => { on.tools = false; }, () => { on.ring = false; }, () => { on.turns = on.turns && !context; }];
   let out = build();
   for (const step of steps) {
     if (statusWidth(out) <= width) break;
@@ -326,8 +355,12 @@ export const MD_MAX = 3500;
 // UTF-8 bytes in a string, by UTF-16 unit: four for a surrogate pair, three for a lone
 // surrogate, as TextEncoder counts. A for...of walk over the string cost 36 ms for a 34 KB
 // reply in Herdr's QuickJS.
+// A character takes 2 us in Herdr's engine, a pattern a tenth of that: text of plain ASCII, most
+// of it, is known by one search.
+const WIDE = /[^\x00-\x7f]/;
 function utf8Len(s) {
   let n = s.length;
+  if (!WIDE.test(s)) return n;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c < 0x80) continue;
@@ -346,19 +379,34 @@ const FENCE = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})/;
 // Whether a line closes the fence `open` (a FENCE match): the same character, at least as many,
 // nothing after but space, and at most 3 columns further in than the opening line.
 const endsFence = (line, open) => closesFence(dropIndent(line, indentOf(open[1])), open[2]);
-// Pieces joined by sep into runs of at most max UTF-8 bytes (a longer piece alone). Each run's
-// length is kept as it grows: measuring the whole run again for every piece made a reply with
-// long tables cost more than Herdr's time for a draw.
+// Whether text takes more than max UTF-8 bytes. A character takes one to three (a pair of two
+// takes four), so its length alone mostly says it.
+const tooLong = (s, max) => s.length > max || (s.length * 3 > max && utf8Len(s) > max);
+// Pieces joined by sep (ASCII) into runs of at most max UTF-8 bytes (a longer piece alone). Each
+// run's length is kept as it grows: measuring the whole run again for every piece made a reply
+// with long tables cost more than Herdr's time for a draw. Bytes are counted only where the
+// length in characters does not say whether a piece still fits.
 function packed(pieces, sep, max) {
   const out = [];
-  const sepLen = utf8Len(sep);
   let chunk = [];
-  let len = 0;
+  let chars = 0;
+  let bytes = 0; // of the first `known` pieces of the chunk
+  let known = 0;
   for (const p of pieces) {
-    const pLen = utf8Len(p);
-    if (!chunk.length) { chunk = [p]; len = pLen; }
-    else if (len + sepLen + pLen > max) { out.push(chunk.join(sep)); chunk = [p]; len = pLen; }
-    else { chunk.push(p); len += sepLen + pLen; }
+    if (chunk.length) {
+      const n = chars + sep.length + p.length;
+      let fits = n <= max;
+      if (fits && n * 3 > max) {
+        for (; known < chunk.length; known++) bytes += (known ? sep.length : 0) + utf8Len(chunk[known]);
+        fits = bytes + sep.length + utf8Len(p) <= max;
+      }
+      if (fits) { chunk.push(p); chars = n; continue; }
+      out.push(chunk.join(sep));
+    }
+    chunk = [p];
+    chars = p.length;
+    bytes = 0;
+    known = 0;
   }
   if (chunk.length) out.push(chunk.join(sep));
   return out;
@@ -411,7 +459,7 @@ export function tableNeed(md, charW) {
 
 export function mdChunks(md, max = MD_MAX) {
   const text = String(md ?? "");
-  if (utf8Len(text) <= max) return [text];
+  if (!tooLong(text, max)) return [text];
   const blocks = [];
   let cur = [];
   let fence = null;
@@ -422,7 +470,7 @@ export function mdChunks(md, max = MD_MAX) {
     cur.push(line);
   }
   if (cur.length) blocks.push(cur.join("\n"));
-  const pieces = blocks.flatMap((b) => (utf8Len(b) <= max ? [b] : splitBlock(b, max) ?? packed(wordsIn(b.split("\n"), max), "\n", max)));
+  const pieces = blocks.flatMap((b) => (!tooLong(b, max) ? [b] : splitBlock(b, max) ?? packed(wordsIn(b.split("\n"), max), "\n", max)));
   return packed(pieces, "\n\n", max);
 }
 
@@ -470,7 +518,41 @@ function splitBlock(b, max) {
   return [...rest(pre), ...own, ...(tail.length ? splitBlock(tail.join("\n"), max) ?? rest(tail) : [])];
 }
 // Lines, with any line longer than the room split at words.
-function wordsIn(ls, room) { return ls.flatMap((l) => (utf8Len(l) <= room ? [l] : packed(l.match(/\S+\s*/g) ?? [l], "", room))); }
+function wordsIn(ls, room) { return ls.flatMap((l) => (tooLong(l, room) ? cutWords(l, room) : [l])); }
+// A line in pieces of at most room UTF-8 bytes that start at a word (a longer word alone, with the
+// space after it), as many words in each as fit. Found from the place where the room ends, back to
+// the word there: taken word by word, the 6,000 characters of one paragraph were 25 ms in Herdr.
+const SPACE = /\s/;
+const WORD = /\S+\s*/y;
+function cutWords(l, room) {
+  let at = l.search(/\S/);
+  if (at < 0) return [l];
+  const out = [];
+  while (at < l.length) {
+    let end = fitEnd(l, at, room);
+    if (end < l.length) {
+      while (end > at && !(SPACE.test(l[end - 1]) && !SPACE.test(l[end]))) end--;
+      if (end === at) { WORD.lastIndex = at; end += WORD.exec(l)[0].length; }
+    }
+    out.push(l.slice(at, end));
+    at = end;
+  }
+  return out;
+}
+// The furthest end of the text from `at` that takes at most room UTF-8 bytes.
+function fitEnd(l, at, room) {
+  const end = Math.min(l.length, at + room);
+  if (!WIDE.test(l.slice(at, end))) return end;
+  let n = 0;
+  for (let i = at; i < end; i++) {
+    const c = l.charCodeAt(i);
+    const pair = c >= 0xd800 && c < 0xdc00 && l.charCodeAt(i + 1) >= 0xdc00 && l.charCodeAt(i + 1) < 0xe000;
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+    if (n > room) return i;
+    if (pair) i++;
+  }
+  return end;
+}
 
 // Herdr's Markdown reads $…$ as inline math and shows the text between as written, so a
 // **bold** span between two prices keeps its asterisks. Dollar signs outside code are
@@ -837,14 +919,14 @@ export function charUnits(ch) {
 // its width is its length. The test runs natively; the per-character loop is only for the
 // rest. (Herdr runs mods in an interpreter that interrupts a slow render.)
 const NARROW = /^[\u0000-\u10ff]*$/;
-const units = (s) => {
+export const units = (s) => {
   if (NARROW.test(s)) return s.length;
   let n = 0;
   for (const ch of s) n += charUnits(ch);
   return n;
 };
 // The longest head of s that fits in `room` units.
-const headFit = (s, room) => {
+export const headFit = (s, room) => {
   if (NARROW.test(s)) return s.slice(0, Math.max(0, room));
   let head = "";
   let hu = 0;
@@ -857,7 +939,7 @@ const headFit = (s, room) => {
 // a word, or the whole head (a break at any character) when it has neither, or when the
 // last one would leave the line less than half full. "." would split off a file's extension
 // or a number's decimals, and "_" a snake_case name, so neither is a break.
-function tokenBreak(head) {
+export function tokenBreak(head) {
   const i = Math.max(head.lastIndexOf("/"), head.lastIndexOf("-"));
   return i + 1 >= Math.ceil(head.length / 2) ? head.slice(0, i + 1) : head;
 }
@@ -1166,9 +1248,10 @@ export function commandLayout(name, args, width, limit, agent = false, size = TE
 // the prompt quotes something, says how each prompt line is drawn: "q" a muted quote line
 // with a bar, "qonly" a quote that is the whole prompt (foreground, with the bar), "c" the
 // person's own words. q: the quote lines shown.
-export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, agent = false, replyLimit = null, quotes = true, size = TEXT_SIZE, chars = MEASURE }) {
+// wide: how much wider than the reading face the prompt's letters may be (BOLD_WIDE).
+export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, agent = false, replyLimit = null, quotes = true, wide = 1, size = TEXT_SIZE, chars = MEASURE }) {
   const rt = readType(size);
-  const tw = rowTextWidth(width, agent, size, chars);
+  const tw = rowTextWidth(width, agent, size, chars) / wide;
   let pr;
   let chip = null;
   if (cmd) {
@@ -1188,7 +1271,7 @@ export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, a
   const rMore = Boolean(rl.cut) && (replyLimit ?? replyLines) > 1;
   // The bubble is as wide as its widest line (a command's chip and arguments side by side),
   // and wide enough for "Show more". A pasted row counts at the mono width (PASTE_MONO).
-  const ch = agent ? rt.agent : rt.prompt;
+  const ch = (agent ? rt.agent : rt.prompt) * wide;
   const widest = chip ? chip.chipW + 6 + Math.max(0, ...pr.lines.map((l) => units(l))) * ch
     : Math.max(0, ...pr.lines.map((l, i) => {
       if (pr.kinds?.[i] === "p") return units(l) * MONO_EM * PASTE_MONO;
@@ -1208,7 +1291,7 @@ export function rowShape({ prompt, reply, cmd, width, promptLines, replyLines, a
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const QUOTE_LINE = /^ {0,3}>/;
 // A pasted block's wrapper (PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit): core/words.js.
-function closesFence(line, fence) {
+export function closesFence(line, fence) {
   const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
   return Boolean(m) && m[1][0] === fence[0] && m[1].length >= fence.length;
 }
@@ -1618,20 +1701,20 @@ export function linkPieces(text, rules, ctx = {}, budget = { chars: 20000, match
 
 // Columns of leading whitespace (a tab to the next multiple of 4), and a line with up to
 // n columns of it removed.
-function indentOf(s) {
+export function indentOf(s) {
   let n = 0;
   for (const ch of s) { if (ch === " ") n++; else if (ch === "\t") n += 4 - (n % 4); else break; }
   return n;
 }
-function dropIndent(s, n) {
+export function dropIndent(s, n) {
   let col = 0;
   let i = 0;
   while (i < s.length && col < n && (s[i] === " " || s[i] === "\t")) { col += s[i] === "\t" ? 4 - (col % 4) : 1; i++; }
   return s.slice(i);
 }
 const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)*/;
-const LIST_ITEM = /^([-*+]|\d{1,9}[.)])([ \t]+|$)/;
-const RULE_LINE = /^([-*_])([ \t]*\1){2,}[ \t]*$/;
+export const LIST_ITEM = /^([-*+]|\d{1,9}[.)])([ \t]+|$)/;
+export const RULE_LINE = /^([-*_])([ \t]*\1){2,}[ \t]*$/;
 
 // Link-rule matches in a reply's Markdown made into [text](url), only in plain text: never
 // inside fenced code (also in a blockquote or a list item), indented code, inline code
@@ -2153,22 +2236,6 @@ export function senderIcon(sender) {
 // to one line over the reply.
 export function isShown(turn, { agentTurns = false, live = false, turns = null } = {}) {
   return !turn.agent || agentTurns || live || (turns != null && agentReplied(turn, turns));
-}
-
-// An agent turn that keeps its reply on screen while agent messages are hidden, its message
-// folded to one line (the owner, 17 Nov: a reply written for the person was hidden because
-// an agent's message had started the turn). Not one with no reply text, and not one whose
-// reply an earlier turn of the person's already shows (main.js borrowedFrom: Claude answered
-// both in one reply). Reads the reply's pieces without joining them, since the counts call
-// this for every turn.
-export function agentReplied(turn, turns) {
-  if (!turn.agent || !(turn.finals?.length || turn.after?.some((x) => /\S/.test(x)))) return false;
-  // Work that started by itself answers no other turn, and can stand between (linkAnswer).
-  if (turn.self) return true;
-  for (let i = placeOf(turns, turn.n) - 1; i >= 0 && turns[i] && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) {
-    if (!turns[i].agent && !hasReply(turns[i])) return false;
-  }
-  return true;
 }
 
 // The turns shown and how many are hidden, for a list of turns (live: the live turn).
@@ -3600,6 +3667,8 @@ export function nameStep(current, mark, want, at = Date.now()) {
 // pinnedByTerminal shared("threads.pinnedByTerminal"), sideIds the Pinned and Trajectory
 // panes, side whether this copy is one of them, name the command.
 export const TO_CHAT = new Set(["pinned", "filter", "outline", "agents"]);
+// The mod's own commands that the command palette lists (mod.json).
+export const IN_PALETTE = new Set(["filter", "latest", "outline", "agents", "focus", "copy", "pin", "keys", "settings"]);
 // The Inspector's command is "inspector"; "trajectory", its name before, is the same command,
 // so a keys.json entry written for it still works. commandName gives the name the mod acts on.
 export function commandName(name) {

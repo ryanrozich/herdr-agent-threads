@@ -5,16 +5,19 @@
 // ledger op, which makes them with core/ledger.js as the pane does), and the pane goes on making
 // the rows of the turns it holds. The turns stay out of the pane; only their rows come.
 // No Herdr imports and no timers: main.js gives a pull what it needs as io, and asks here what
-// to do (feedWants, feedRows). Tested under bun (test/ledgerfeed.test.js).
+// to do (feedWants, feedList). Tested under bun (test/ledgerfeed.test.js).
 //
 // io: ask(op, fields) sends one request for the session and resolves to its ok, or throws (an
 // error reply has a code). live() is whether the pane still shows the session. sleep(ms) waits.
+// pane: the pane that asks, whose work ends when it closes (oneout.js).
 // far: the server is on another machine, so the first pages are kept small (FEED_FIRST).
 // senders: the pane's sender rules as the settings file has them, which the server marks the
 // turns by before it makes the rows (open { senders }), or null to send none.
 // fmtCount: Herdr's own toLocaleString puts no commas in a number.
 import { fmtCount } from "./core/turns.js";
+import { addTotals, dropLast, newTotals } from "./core/ledger.js";
 import { ROWS_MAX, copyBytes, droppedOf, keepRows, rowBytes } from "./budget.js";
+import { goOut, isOut, noteOf } from "./oneout.js";
 import { parseSeq } from "./server/protocol.js";
 
 // How many rows a page asks for (the server's most; a page also ends at the reply's bytes), how
@@ -22,6 +25,9 @@ import { parseSeq } from "./server/protocol.js";
 // while the server still makes the rows, the pause between two of those, and the pauses after a
 // pull that failed (the last one from then on).
 export const FEED_PAGE = 5000;
+// After so many pulls in a row that Herdr stopped the rows here go: with none, each page is kept as
+// it comes, and not all of them at once at the end of the pull.
+export const FEED_ANEW = 3;
 // The most bytes each of a pull's first pages takes from another machine, in order; the later
 // ones take what a reply holds (1 MiB). Over a slow link a full page takes seconds, and the
 // newest rows the pane lacks are in the first: a page starts at the newest turn, so one of 64 KiB
@@ -49,18 +55,27 @@ export const feedOk = (caps) => Boolean(caps) && typeof caps === "object" && (ca
 export function feedOff(caps) { if (caps && typeof caps === "object") OFF.add(caps); }
 
 // A session's rows from its server, kept here and not on the session. groups: turn number (the
-// whole session's) to { n, head, steps, bytes }, the server's own rows. made: by turn, the rows of
-// each place among a pane's sessions that listed them (make: the first has the groups' own, the
-// others copies). lo and hi: every turn from lo to hi has its rows here (0 and 0 for none). redo:
-// the lowest turn whose rows may have changed since (0 for none); they stay shown until a pull brings them again. out: a pull is under way.
-// fails and wait: the pause after one that failed. gen: the server run the rows are of. sent:
+// whole session's) to { n, head, steps, bytes, made }, the server's own rows; made: the rows of
+// each place among a pane's sessions that listed them (make: the first has the group's own, the
+// others copies), or null. lo and hi: every turn from lo to hi has its rows here (0 and 0 for none). redo:
+// the lowest turn whose rows may have changed since (0 for none); they stay shown until a pull brings them again. out: a pull is under way,
+// unless it is lost (oneout.js).
+// loose: up to this turn, rows above hi may still be here (tidy, stopped in the middle).
+// fails and wait: the pause after one that failed or came too early (the server still reads the
+// session). errs: how many failed in a row, those too early left out. gen: the server run the rows are of. sent:
 // the sender rules the server was last given. ver: counts every change, for a pane's memo.
 // bytes: the rows' estimate (budget.js rowBytes), which the window's memory budget counts. cap: the
 // lowest turn whose rows are listed, with the ones before it left out for lack of room (0 for
 // none left out), and capRoom: how many bytes there were for the rows then.
+// lists: the rows as a place lists them (feedList), until one of them changes.
 // subs: the turns with a subagent's row that has no end yet (a late notice changes it).
 const FEEDS = new WeakMap();
-const fresh = () => ({ groups: new Map(), lo: 0, hi: 0, redo: 0, late: 0, out: false, fails: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, made: new Map() });
+const clock = () => globalThis.performance?.now?.() ?? Date.now();
+// Turns by number: an object, not a Map. In Herdr's script engine a Map finds a number the slower
+// the more it holds (16 us with 1,300, 24 us with 2,000; an object takes under 1 us), so a draw
+// that looked up every turn ran past the 50 ms Herdr gives it, and so did each one after it.
+const byTurn = () => Object.create(null);
+const fresh = () => ({ groups: byTurn(), lo: 0, hi: 0, loose: 0, redo: 0, late: 0, out: false, fails: 0, errs: 0, wait: 0, gen: null, sent: null, ver: 0, bytes: 0, cap: 0, capRoom: 0, subs: new Set(), agentVer: null, lists: new Map() });
 export function feedOf(s) {
   let f = FEEDS.get(s);
   if (!f) {
@@ -71,15 +86,31 @@ export function feedOf(s) {
   return f;
 }
 function put(f, n, g) {
-  f.bytes += g.bytes - (f.groups.get(n)?.bytes ?? 0);
-  f.groups.set(n, g);
-  f.made.delete(n);
+  f.bytes += g.bytes - (f.groups[n]?.bytes ?? 0);
+  f.groups[n] = g;
+  cutLists(f, n);
 }
 function drop(f, n) {
-  f.bytes -= f.groups.get(n)?.bytes ?? 0;
-  f.groups.delete(n);
+  f.bytes -= f.groups[n]?.bytes ?? 0;
+  delete f.groups[n];
   f.subs.delete(n);
-  f.made.delete(n);
+  cutLists(f, n);
+}
+// The rows of turn n and later leave the lists made so far (feedList), which go on from there: when
+// turns come into the pane or go from it, only the rows of those turns are listed anew, so the
+// row the reader has stays listed.
+function cutLists(f, n) {
+  for (const [si, l] of f.lists) {
+    if (n >= l.n) continue;
+    if (n <= l.lo || l.busy) { f.lists.delete(si); continue; }
+    l.busy = true;
+    while (l.n > n) {
+      l.rows.length -= 1 + l.totals.heads[l.totals.heads.length - 1].steps.length;
+      dropLast(l.totals);
+      l.n--;
+    }
+    l.busy = false;
+  }
 }
 // Lets go of the oldest turns' rows until the rest are at most max bytes: the list starts at the
 // first turn left (cap).
@@ -106,7 +137,7 @@ export function feedAgain(s) {
   const f = FEEDS.get(s);
   if (!f) return;
   if (f.out) f.stop = true;
-  Object.assign(f, { gen: null, sent: null, fails: 0, wait: 0, redo: f.hi ? f.lo : 0 });
+  Object.assign(f, { gen: null, sent: null, fails: 0, errs: 0, wait: 0, redo: f.hi ? f.lo : 0 });
 }
 
 // ---- keys ----
@@ -163,12 +194,18 @@ export function goneKey(key, si, k, before) {
 function tidy(f, cut) {
   // Turns before the first one listed are held now: the list starts with them.
   if (f.cap > cut + 1) { f.cap = cut + 1; f.ver++; }
-  if (f.hi <= cut) return;
-  for (let n = cut + 1; n <= f.hi; n++) drop(f, n);
-  f.hi = cut;
-  if (f.hi < f.lo) { f.lo = 0; f.hi = 0; }
-  if (f.redo > f.hi) f.redo = 0;
-  f.ver++;
+  const to = Math.max(f.hi, f.loose);
+  if (to <= cut) return;
+  // What is here is said first: Herdr may stop the loop. The next call goes on with it.
+  f.loose = to;
+  if (f.hi > cut) {
+    f.hi = cut;
+    if (f.hi < f.lo) { f.lo = 0; f.hi = 0; }
+    if (f.redo > f.hi) f.redo = 0;
+    f.ver++;
+  }
+  for (let n = cut + 1; n <= to; n++) drop(f, n);
+  f.loose = 0;
 }
 // Turns before the ones held of s came into the pane: their rows here are let go, since a
 // change to a turn the pane holds is not told here (feedStale).
@@ -181,6 +218,14 @@ export function feedTidy(s) {
 export function feedReady(s, cut = droppedOf(s)) {
   const f = FEEDS.get(s);
   return cut <= 0 || Boolean(f && (f.cap > cut || (f.lo === (f.cap || 1) && f.hi >= cut)));
+}
+// The rows of turn n (its number in the whole session) as the server gave them, for a pane that takes
+// the turn in (ledgerkeep.js): null when they are not here, may have changed since, or can change
+// yet (a subagent's end comes late).
+export function feedGroup(s, n) {
+  const f = FEEDS.get(s);
+  const g = n <= f?.hi ? f.groups[n] : null;
+  return g?.head && !(f.redo && n >= f.redo) && !(f.late && n >= f.late) && !f.subs.has(n) && !g.steps.some((r) => r.sub) ? g : null;
 }
 // How many of the oldest turns of s are not listed, for lack of room in the window's budget.
 export function feedLeft(s, cut = droppedOf(s)) {
@@ -215,8 +260,9 @@ export function feedStamp(s) {
 export function feedWants(s, caps, upto = droppedOf(s), room = () => 0) {
   if (!s?.srv || !s.loaded || !s.cursor || s.endTail || !feedOk(caps) || upto <= 0) return false;
   const f = feedOf(s);
-  if (f.out || f.wait > Date.now()) return false;
-  return !feedReady(s, upto) || f.redo > 0 || roomAgain(f, room);
+  if (isOut(f) || f.wait > Date.now()) return false;
+  // out here is a pull that was lost: a turn that changed meanwhile is still to be asked for again.
+  return !feedReady(s, upto) || f.redo > 0 || (f.out && f.late > 0) || roomAgain(f, room);
 }
 // Turn n of the whole session changed (the server sent it again): its rows and the later turns'
 // here are asked for again. Shown as they are until then. While a pull is out the turn is noted
@@ -235,7 +281,7 @@ export function feedAgents(s) {
   const f = FEEDS.get(s);
   // Not while a pull is out: its rows may be from before the change, and the rows that wait for
   // a subagent are known only once they are in. The pull's end leaves the change to be seen.
-  if (!f || f.out || f.agentVer === (s.agentVer ?? 0)) return;
+  if (!f || isOut(f) || f.agentVer === (s.agentVer ?? 0)) return;
   f.agentVer = s.agentVer ?? 0;
   let low = 0;
   for (const n of f.subs) if (!low || n < low) low = n;
@@ -265,31 +311,41 @@ function make(f, g, si, first) {
   return { head, steps };
 }
 // The rows of the turns before the ones held of s, oldest first (each heading, then its steps),
-// for a pane that has s at place si, or null while they are not all here. A turn's rows are the
-// same objects from one call to the next until the server sends them again. part: the ones that
-// are here so far, down from the newest, in place of null.
-export function feedRows(s, si, cut = droppedOf(s), part = false) {
+// for a pane that has s at place si: { rows, totals (core/ledger.js), ready, done }. ready: they
+// are all here; else rows has the ones here so far, down from the newest. A turn's rows are the
+// same objects from one call to the next until the server sends them again. until: when to stop
+// (clock), a turn at least each call; not done, the next call goes on from there, so a
+// long session's list takes a few draws and not one longer than Herdr gives a draw. The list is
+// kept, so a running turn's next change does not make it again. Its rows are not to be changed.
+export function feedList(s, si, until = Infinity, cut = droppedOf(s)) {
   const f = FEEDS.get(s);
-  if (cut <= 0) return [];
   const ready = feedReady(s, cut);
-  if (!f || !(ready || (part && f.lo > 0 && f.hi >= cut))) return part ? [] : null;
-  const rows = [];
-  for (let n = ready ? f.cap || 1 : f.lo; n <= cut; n++) {
-    const g = f.groups.get(n);
-    if (!g) return part ? [] : null;
-    let by = f.made.get(n);
-    if (!by) { by = new Map(); f.made.set(n, by); }
+  const none = { rows: [], totals: newTotals(), ready, done: true };
+  if (cut <= 0 || !f || !(ready || (f.lo > 0 && f.hi >= cut))) return none;
+  const lo = ready ? f.cap || 1 : f.lo;
+  let l = f.lists.get(si);
+  // busy: Herdr stopped the draw in the middle of a turn, so the list may have half of it.
+  if (!l || l.lo !== lo || l.n > cut + 1 || l.busy) f.lists.set(si, l = { lo, n: lo, rows: [], totals: newTotals(), busy: false });
+  l.busy = true;
+  while (l.n <= cut) {
+    const g = f.groups[l.n];
+    if (!g) { f.lists.delete(si); return { ...none, ready: false }; }
+    const by = (g.made ??= new Map());
     let m = by.get(si);
     if (!m) { m = make(f, g, si, by.size === 0); by.set(si, m); }
-    rows.push(m.head);
-    for (const r of m.steps) rows.push(r);
+    l.rows.push(m.head);
+    for (const r of m.steps) l.rows.push(r);
+    addTotals(l.totals, m.head);
+    l.n++;
+    if (l.n <= cut && clock() > until) break;
   }
-  return rows;
+  l.busy = false;
+  return { rows: l.rows, totals: l.totals, ready, done: l.n > cut };
 }
-// Whether heading h (one feedRows gave) is still the one listed for its turn.
+// Whether heading h (one feedList gave) is still the one listed for its turn.
 export function feedHas(s, h) {
   const f = FEEDS.get(s);
-  return Boolean(h?.old && f?.made.get(h.no)?.get(h.si)?.head === h);
+  return Boolean(h?.old && f?.groups[h.no]?.made?.get(h.si)?.head === h);
 }
 // How far a pull has come, for a line that says so: { have, of } turns, or null with none wanted.
 export function feedProgress(s, cut = droppedOf(s)) {
@@ -304,21 +360,19 @@ export function feedProgress(s, cut = droppedOf(s)) {
 // number to { n, head, steps }, filled newest page first, so a turn cut by a page's end has its
 // later steps already and gets the earlier ones before them.
 function take(got, rows) {
-  const firsts = new Map();
+  const cut = [];
   for (const w of rows) {
     const n = w?.n;
     if (!Number.isInteger(n) || n < 1 || w.big || (w.kind !== "trh" && w.kind !== "tr")) return false;
-    let g = got.get(n);
-    if (!g) { g = { n, head: null, steps: [], bytes: 0 }; got.set(n, g); }
+    const g = (got[n] ??= { n, head: null, steps: [], first: null, bytes: 0, made: null });
     g.bytes += rowBytes(w);
     if (w.kind === "trh") g.head = w;
     else {
-      let first = firsts.get(n);
-      if (!first) { first = []; firsts.set(n, first); }
-      first.push(w);
+      if (!g.first) { g.first = []; cut.push(g); }
+      g.first.push(w);
     }
   }
-  for (const [n, first] of firsts) { const g = got.get(n); g.steps = first.concat(g.steps); }
+  for (const g of cut) { g.steps = g.first.concat(g.steps); g.first = null; }
   return true;
 }
 // One pull: asks the server for the rows from the newest back to the first turn that is wanted
@@ -330,12 +384,18 @@ function take(got, rows) {
 // "stop" (the pane went, or the session started over), "later" (the server has not read the
 // session, or still makes the rows: asked again after a pause), "failed" (an error: a pause) or
 // "off" (this server's rows cannot be used: the pane brings the turns as before).
-export async function feedPull(s, io, upto = droppedOf(s)) {
+export async function feedPull(s, pane, upto = droppedOf(s)) {
   const f = feedOf(s);
-  if (f.out) return "busy";
-  f.out = true;
+  if (isOut(f)) return "busy";
+  // The one before was lost.
+  if (f.out) settle(f);
+  const note = noteOf(f);
+  const { again } = note;
+  const { io, end } = goOut(f, pane, ["ask", "sleep"]);
+  // Smaller pages after pulls that were lost.
+  const size = FEED_PAGE >> note.lost;
+  if (note.again === FEED_ANEW && again < FEED_ANEW) feedReset(s);
   f.stop = false;
-  f.late = 0;
   // The subagent records as they are before the first row is asked for: a change during the
   // pull is one its rows may not have (feedAgents sees it after).
   const agents = s.agentVer ?? 0;
@@ -367,14 +427,14 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
     // the turn after the newest still here, so no turn between is left without rows.
     // Never a turn left out for lack of room.
     const lowest = () => Math.max(Math.min(floor, f.hi + 1), f.cap);
-    const got = new Map();
+    const got = byTurn();
     let next = null;
     let tries = 0;
     let top = 0;
     let page = 0;
     for (;;) {
       const max = io.far ? FEED_FIRST[page] : null;
-      const r = await io.ask("ledger", { going: false, limit: FEED_PAGE, wait_ms: FEED_WAIT_MS, ...(max ? { max } : {}), ...(next ? { next } : {}) });
+      const r = await io.ask("ledger", { going: false, limit: size, wait_ms: FEED_WAIT_MS, ...(max ? { max } : {}), ...(next ? { next } : {}) });
       if (!live()) return "stop";
       if (!r || r.lv == null || !Array.isArray(r.rows)) { feedOff(io.caps); return "off"; }
       const gen = parseSeq(r.seq)?.gen ?? null;
@@ -396,13 +456,13 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
       next = r.next ?? null;
       // The turns whose rows are whole now: every one with its heading, down from the newest.
       let low = Infinity;
-      for (const [n, g] of got) { if (n > top) top = n; if (g.head && n < low) low = n; }
+      for (const g of Object.values(got)) { if (g.n > top) top = g.n; if (g.head && g.n < low) low = g.n; }
       if (low === Infinity) { if (!next) break; continue; }
       const cut = Math.max(upto, droppedOf(s));
       // Pages that do not join what is here yet and fill the room alone: the older rows go.
       if (f.hi && low > f.hi + 1) {
         let n = 0;
-        for (const g of got.values()) n += g.bytes;
+        for (const g of Object.values(got)) n += g.bytes;
         if (n > room()) fit(f, 0);
       }
       // This page joins what is here (or nothing is here): kept now, so the list has it.
@@ -410,7 +470,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
         // From the lowest turn wanted on: the rows of the turns before it stay the ones they are.
         const from = Math.max(low, lowest());
         for (let n = from; n <= Math.min(top, cut); n++) {
-          const g = got.get(n);
+          const g = got[n];
           if (!g?.head) { feedOff(io.caps); return "off"; }
           put(f, n, g);
           if (g.steps.some(waits)) f.subs.add(n); else f.subs.delete(n);
@@ -420,10 +480,11 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
           f.lo = f.lo ? Math.min(f.lo, from) : from;
           f.hi = Math.max(f.hi, hi);
           f.ver++;
+          f.errs = 0;
           fit(f, room());
           io.tick?.();
         }
-        for (const n of [...got.keys()]) if (n >= low) got.delete(n);
+        for (const g of Object.values(got)) if (g.n >= low) delete got[g.n];
         top = low - 1;
       }
       if (!next || low <= lowest()) break;
@@ -432,6 +493,7 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
     if (!next && f.hi && f.lo !== (f.cap || 1) && floor === 1) { feedReset(s); f.stop = false; feedOff(io.caps); return "off"; }
     f.redo = 0;
     f.fails = 0;
+    f.errs = 0;
     f.wait = 0;
     f.agentVer ??= agents;
     return "ok";
@@ -441,12 +503,15 @@ export async function feedPull(s, io, upto = droppedOf(s)) {
     if (e?.code === "bad_cursor") { feedReset(s); f.stop = false; return fail("later"); }
     // The server does not take the request (an op or a field it lacks, rules it refuses).
     if (e?.code === "bad_request" || e?.code === "unknown_op" || e?.code === "bad_version" || e?.code === "unsupported") { feedOff(io.caps); return "off"; }
+    f.errs++;
     return fail("failed");
   } finally {
-    f.out = false;
-    // A turn marked changed while this pull was out (feedStale): its rows here may be the ones
-    // from before the change, so it and the turns after it are asked for again.
-    if (f.late && f.late <= f.hi) { const n = Math.max(f.late, f.lo); f.redo = f.redo ? Math.min(f.redo, n) : n; }
-    f.late = 0;
+    if (end()) settle(f);
   }
+}
+// A turn marked changed while a pull was out (feedStale): its rows here may be the ones from
+// before the change, so it and the turns after it are asked for again.
+function settle(f) {
+  if (f.late && f.late <= f.hi) { const n = Math.max(f.late, f.lo); f.redo = f.redo ? Math.min(f.redo, n) : n; }
+  f.late = 0;
 }

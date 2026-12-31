@@ -82,11 +82,12 @@ test("ledger times: the start from the turn's start, the duration, blank for a t
   expect([durText(300), durText(42000), durText(372000), durText(3840000), durText(50)]).toEqual(["0.3s", "42s", "6m 12s", "1h 04m", "<0.1s"]);
 });
 
-test("ledger times: a turn with no step times leaves its cells empty and its heading says 'no times' once", () => {
+test("ledger times: a turn with no step times leaves its cells empty; its heading gives the turn's own time, or says 'no times' once where it has none", () => {
   const t = turn(2, ["Thinking.", [["Read", "a", null, null], ["Bash", "b", null, null]]], { untimed: true });
   const { rows } = turnRows(S, t, 0);
   expect(rows[0].timed).toBe(false);
-  expect(headParts(rows[0]).total).toBe("no times");
+  expect(headParts(rows[0]).total).toBe("1m 00s");
+  expect(headParts({ ...rows[0], total: null }).total).toBe("no times");
   for (const r of rows.slice(1)) expect([r.start, r.dur, r.startQ, r.durQ]).toEqual([null, null, false, false]);
   // Calls of an agent that writes no result times are ordinary calls: the outcome is not recorded.
   expect(rows.filter((r) => r.lk === "tool").length).toBe(2);
@@ -334,6 +335,13 @@ test("ledger status line: turns and steps, failed, tokens, time worked; time giv
   expect(text(500)).toEqual(["1 turn · 4 steps", "1 failed", `${t.tokens} tokens`]);
   expect(text(400)).toEqual(["1 turn · 4 steps", "1 failed"]);
   expect(ledgerStatus({ ...t, failed: 0 }, 400).map((g) => g.key)).toEqual(["turns"]);
+  // The list has a part of the session: how many turns it has, and no figure of the part.
+  const part = (w, p) => ledgerStatus(t, w, true, null, p).map((g) => g.text);
+  expect(part(900, { turns: 3000, loading: true })).toEqual(["3,000 turns", "Loading totals…"]);
+  expect(part(900, { turns: 3000, loading: false })).toEqual(["3,000 turns"]);
+  expect(part(250, { turns: 3000, loading: true })).toEqual(["3,000 turns"]);
+  expect(part(250, { turns: null, loading: true })).toEqual(["Loading totals…"]);
+  expect(part(900, { turns: null, loading: false })).toEqual([]);
 });
 
 test("ledger: the last turn read so far of a session still being read claims no 'no result' and no last activity", () => {

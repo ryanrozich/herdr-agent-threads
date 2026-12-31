@@ -12,17 +12,18 @@
 // so a colour per kind is one change there. Each kind has an ink (TRAJ_INKS, trajInks) and a
 // lane (Input, Model or Tools: core/ledger.js ROW_LANES), which the filter buttons go by.
 
-import { fmtClock, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
-import { callTime } from "./ui.js";
+import { fmtClock, fmtCount, fmtTokens, fmtDuration, fmtTime } from "./core/turns.js";
+import { STATUS_LOADING, callTime } from "./ui.js";
 import { kindWords } from "./core/words.js";
+import { resultText, readSettles } from "./core/timing.js";
 import {
-  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
+  ROW_LANES, laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, joinTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 } from "./core/ledger.js";
 
 // The rows, totals and filters (core/ledger.js), under the names they had here.
 export {
-  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, workedAt,
+  laneOf, turnRunning, sessionHasEnds, ledgerTurn, ledgerTotals, newTotals, addTotals, joinTotals, workedAt,
   ALL_ROWS, filterOn, passes, filterRows, toggleFilter, ledgerItems, ledgerJoin, readingTurn, ledgerBuild, agentWritesEnds, stopSign, lastSeen, STOP_QUIET_MS,
 };
 
@@ -416,7 +417,7 @@ export function headParts(h, width = 600) {
   const calls = h.calls ? `${h.calls} call${h.calls === 1 ? "" : "s"}` : null;
   const failed = h.fails ? `${h.fails}${h.partial ? "+" : ""} failed` : null;
   const tok = h.tokens ? `${fmtTokens(h.tokens)} tok` : null;
-  const total = h.going ? "running" : h.interrupted ? "interrupted" : h.stale ? "no result" : h.reading ? null : !h.timed ? "no times" : durText(h.total) || null;
+  const total = h.going ? "running" : h.interrupted ? "interrupted" : h.stale ? "no result" : h.reading ? null : !h.timed && !(h.total > 0) ? "no times" : durText(h.total) || null;
   return {
     calls: width >= 340 ? calls : null,
     failed,
@@ -445,8 +446,15 @@ export function filterButtons(totals, width, held = false) {
 // draws them ({ key, icon, text }). Time worked gives way under FILTER_MIN px, tokens under
 // 420 px. A turn still running makes the time "so far", and with now (ms) given the time counts
 // to it (core/ledger.js workedAt), so it moves with the clock while no event arrives.
-export function ledgerStatus(t, width, going = false, now = null) {
-  const many = (x, w) => `${x.toLocaleString()} ${w}${x === 1 ? "" : "s"}`;
+// part: the list has a part of the session, so t is of that part and no figure of it is shown:
+// { turns: how many the session has, or null, loading: whether the rest is on its way }. The
+// words that stand for the figures give way under 260 px.
+export function ledgerStatus(t, width, going = false, now = null, part = null) {
+  const many = (x, w) => `${fmtCount(x)} ${w}${x === 1 ? "" : "s"}`;
+  if (part) {
+    return [part.turns != null ? { key: "turns", icon: "list", text: many(part.turns, "turn") } : null,
+      part.loading && (width >= 260 || part.turns == null) ? { key: "loading", icon: "database", text: STATUS_LOADING } : null].filter(Boolean);
+  }
   const out = [{ key: "turns", icon: "list", text: `${many(t.turns, "turn")} · ${many(t.steps, "step")}` }];
   if (t.failed) out.push({ key: "failed", icon: "circle-x", text: `${t.failed}${t.partial.length ? "+" : ""} failed` });
   if (t.tokens && width >= 420) out.push({ key: "tokens", icon: "database", text: `${fmtTokens(t.tokens)} tokens` });
@@ -474,7 +482,8 @@ export function rowTimes(r) {
 // What the detail says about a row: its tag and title, its fields as [label, value] and its
 // whole words (null for none). A heading's detail is its turn's numbers. A call with no result
 // in a turn that is not running says so, with the last activity the transcript recorded.
-export function detailOf(r) {
+// read: a call as the pane read it for its detail (detail.js callRead), or null.
+export function detailOf(r, read = null) {
   if (!r) return null;
   if (r.kind === "trh") {
     const p = headParts(r, 10000);
@@ -490,7 +499,11 @@ export function detailOf(r) {
     if (r.lastAt != null) F.push(["Last activity", fmtTime(r.lastAt)]);
     return { kind: null, tag: "Turn", title: `Turn ${r.no ?? r.n}`, fields: F, text: null, code: false };
   }
-  const k = rowLook(r);
+  // A call only its own read says failed: the detail is a failed call's, as the Chat's row is.
+  // One a running turn still lists as running, whose result the read has, is a call that ended.
+  const settled = readSettles(r, read);
+  const lk = read?.failed && resultText(r, read) === "failed" ? "failed" : settled && (r.lk === "running" || r.lk === "noresult") ? "tool" : r.lk;
+  const k = rowLook(lk === r.lk ? r : { ...r, lk });
   const F = [];
   if (r.lk === "you") F.push(["From", "the user"]);
   else if (r.lk === "agent") F.push(["From", r.notice ? `the harness · ${r.turn?.self ? "work that started by itself" : "a background task finished"}, nobody typed this` : `${r.sender ?? "an agent"} · ${r.rule ? "matched by rule: typed in the terminal, and a sender rule reads it as an agent's" : "another agent, not the user"}`]);
@@ -501,18 +514,17 @@ export function detailOf(r) {
   const call = laneOf(r.lk) === "tools" && r.lk !== "more";
   // A call with no result took no time the transcript knows: Took is left out, and Result says
   // "No result" once.
-  const cut = r.lk === "noresult" || r.noResult || (r.open && r.lastAt != null) || r.interrupted;
+  const cut = !settled && (r.lk === "noresult" || r.noResult || (r.open && r.lastAt != null) || r.interrupted);
   if ((call || r.lk === "reply") && !(cut && r.dur == null)) {
-    const took = r.dur != null ? durText(r.dur) : r.reading ? "" : r.lk === "running" || r.open ? "still running" : "not recorded";
+    const took = r.dur != null ? durText(r.dur) : read?.ms != null && (settled || !r.open) ? durText(read.ms) : r.reading || read?.pending ? "" : !settled && (r.lk === "running" || r.open) ? "still running" : "not recorded";
     F.push(["Took", took]);
   }
   if (call) {
-    const none = r.interrupted ? "No result: the turn was interrupted" : "No result";
-    F.push(["Result", r.failed ? "failed" : r.reading ? "" : r.lk === "running" ? "Running, no result yet" : r.lk === "noresult" || r.noResult ? none : r.durQ ? "not recorded" : "ok"]);
+    F.push(["Result", resultText(r, read)]);
     if (r.lastAt != null) F.push(["Last activity", fmtTime(r.lastAt)]);
     if (r.sub) F.push(["Subagent", [r.sub.state, r.sub.tokens ? `${fmtTokens(r.sub.tokens)} tok` : null].filter(Boolean).join(" · ") || "no state recorded"]);
   }
   if (r.lk === "more") F.push(["Result", "results not kept"]);
   const title = r.tool ? r.tool : k.label;
-  return { kind: r.lk, tag: k.tag, title, fields: F, text: String(r.text ?? "").trim() || null, code: Boolean(k.code && r.tool) };
+  return { kind: lk, tag: k.tag, title, fields: F, text: String(r.text ?? "").trim() || null, code: Boolean(k.code && r.tool) };
 }

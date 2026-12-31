@@ -8,6 +8,7 @@ import { test, expect, afterEach } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { frame, setup, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
+import { words } from "./thinking-words.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
 import { capabilities } from "../mods/agent-threads/server/protocol.js";
@@ -37,7 +38,6 @@ async function waitFor(f, n = 400) {
   return false;
 }
 const idx = (c, id) => c.findIndex((e) => e[0] === "id" && e[1] === id);
-const words = (c) => c.filter((e) => e[0] === "child" && typeof e[1] === "string").map((e) => e[1]);
 const body = (c) => words(c.slice(idx(c, "th-traj-detail-body")));
 
 // A pane on machine m1, on a session there whose one turn thinks, writes a text and starts a

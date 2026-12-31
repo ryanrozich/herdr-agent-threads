@@ -47,7 +47,7 @@
 // an agent message too (ruleSender).
 
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
-import { placeOf, turnBy } from "./held.js";
+import { apartOf, placeOf, turnBy } from "./held.js";
 
 const OWN_ROW = new Set(["human", "peer", "scheduled", "sdk"]);
 
@@ -159,9 +159,9 @@ function peerMsgs(t) {
 }
 // What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
 // session that started it a record, not plain text: {"type":"idle_notification","from":…,
-// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name "result" is
-// not confirmed on a real session, so with none the reply is the record's last field, when that
-// is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
+// "timestamp":…,"idleReason":…, …,"result":"<the reply>"}. Gives the reply. The name is
+// "result" in real sessions (2.1.333 to 2.1.348). Should another version rename it, the reply is
+// the record's last field, when that is text and not one of the notice's own (NOTICE). Any other text, JSON or not, and a
 // notice with no reply, is given back as it is.
 const NOTICE = new Set(["type", "from", "timestamp", "idleReason", "summary", "completedTaskId", "completedStatus", "failureReason"]);
 function handoff(text) {
@@ -258,6 +258,8 @@ export function remarkSenders(s, rules, from = 0, until = Infinity) {
   const v = s.version + 1;
   let changed = false;
   let i = from;
+  // The turns beside the run (held.js), a few pins, with the first of them.
+  if (!from) for (const t of apartOf(s.turns)?.values() ?? []) if (markTurn(t, rules)) { t.v = v; changed = true; }
   while (i < s.turns.length) {
     if (markTurn(s.turns[i], rules)) { s.turns[i].v = v; changed = true; }
     i++;
@@ -341,9 +343,10 @@ function newTurn(s, e) {
 // Steps (turn.steps): the text said since the last call becomes an interim text step, and the
 // call joins the group of calls in a row, or starts one. Herdr draws nothing for Markdown
 // over 4,096 characters, so a text step keeps STEP_TEXT; a group keeps its first STEP_CALLS
-// names and counts the rest. Past STEP_MAX steps, later text is dropped (counted) and
-// calls join the last group, so a turn of thousands of calls stays small. STEP_TEXT is under
-// ui.js MD_MAX, the size the reply's Markdown blocks are cut to. A "final" step (takeFinal) is
+// names and counts the rest (the ATIF export's reader, keepWakes, names them all). Past
+// STEP_MAX steps, later text is dropped (counted) and calls join the last group, so a turn of
+// thousands of calls stays small. STEP_TEXT is under ui.js MD_MAX, the size the reply's
+// Markdown blocks are cut to. A "final" step (takeFinal) is
 // a marked answer in its place: whole, and kept past STEP_MAX.
 //
 // Times: a text step's at is when its first text was written. A group with a call that has an
@@ -482,7 +485,7 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
   // (g.count, which goes on past the calls the group names).
   if ((!text || held > withheld) && reason) (g.rc ??= {})[g.count] = reason;
   if (Math.min(withheld, held)) (g.hc ??= {})[g.count] = Math.min(withheld, held);
-  if (g.calls.length < STEP_CALLS) {
+  if (s.keepWakes || g.calls.length < STEP_CALLS) {
     g.calls.push(String(name ?? "tool"));
     // The call's id in the transcript, for calls.sh to find its input and output on demand.
     // A group gets ids only once a call has one, so agents that record none carry no list.
@@ -934,6 +937,32 @@ export function hasReply(turn) {
   return Boolean(turn.finals?.length || turn.after?.length);
 }
 
+// An agent turn that keeps its reply on screen while agent messages are hidden, its message
+// folded to one line (the owner, 17 Nov: a reply written for the person was hidden because
+// an agent's message had started the turn). Not one with no reply text, and not one whose
+// reply an earlier turn of the person's already shows (main.js borrowedFrom: Claude answered
+// both in one reply). Reads the reply's pieces without joining them, since the counts call
+// this for every turn.
+export const agentReplied = (turn, turns) => Boolean(turn.agent) && saidOwn(turn, turns, (t) => t.agent);
+// agentReplied without the look at the turn's own sender. agent: whether a turn is one.
+function saidOwn(turn, turns, agent) {
+  if (!(turn.finals?.length || turn.after?.some((x) => /\S/.test(x)))) return false;
+  // Work that started by itself answers no other turn, and can stand between (linkAnswer).
+  if (turn.self) return true;
+  for (let i = placeOf(turns, turn.n) - 1; i >= 0 && turns[i] && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) {
+    if (!hasReply(turns[i]) && !agent(turns[i])) return false;
+  }
+  return true;
+}
+// Whether a turn is an agent message with no reply of its own under these sender rules
+// (core/senders.js parseSenders), whatever rules the session is marked by: what a pane with
+// them does not show while agent messages are hidden (ui.js isShown). The rules are run only
+// on a turn whose reply does not already settle it.
+export function hiddenBy(rules, turn, turns) {
+  const agent = (t) => (typedTurn(t) ? ruleSender(rules, t.prompt) != null : Boolean(t.agent));
+  return !saidOwn(turn, turns, agent) && agent(turn);
+}
+
 // What every background update after the reply said, in order, one paragraph each: the
 // text under LATEST UPDATE. The last of turn.updates is always latest, so it is the earlier
 // ones, then latest.
@@ -1000,11 +1029,19 @@ export function turnSums(turns, from = 0, to = turns.length, base = null) {
   }
   return a;
 }
+const ADDED = ["tools", "input", "output", "cacheRead", "cacheWrite"];
 // The sums of older turns and of the turns after them, as one: the context and its window are the
 // newer turns' where they have a count.
 export function addSums(old, a) {
   const out = { ...(a.any ? a : { ...a, context: old.context, window: old.window }), any: old.any || a.any };
-  for (const k of ["tools", "input", "output", "cacheRead", "cacheWrite"]) out[k] = old[k] + a[k];
+  for (const k of ADDED) out[k] = old[k] + a[k];
+  return out;
+}
+// The other way: old without the turns a is of, which were its newest. The context stays old's: it
+// shows only while no newer turn has a count, and the turns taken off are newer.
+export function lessSums(old, a) {
+  const out = { ...old };
+  for (const k of ADDED) out[k] = old[k] - a[k];
   return out;
 }
 export function sumsStats(a) {
@@ -1050,7 +1087,8 @@ export function fmtTokens(n) {
   if (n < 1000) return String(n);
   if (n < 100000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   if (n < 1000000) return `${Math.round(n / 1000)}k`;
-  return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n < 999950000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+  return `${(n / 1000000000).toFixed(1).replace(/\.0$/, "")}B`;
 }
 
 export function fmtDuration(ms) {
@@ -1149,7 +1187,7 @@ export function matchPlace(turns, turn, q) {
   if (matches(turn, q)) return "turn";
   const needle = q.toLowerCase();
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
+  if (n != null && reply(turnBy(turns, n) ?? { after: [] }).toLowerCase().includes(needle)) return "answer";
   // Work that started by itself answers no other row, and can stand between (linkAnswer).
   if (turn.self) return null;
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--)
@@ -1164,7 +1202,7 @@ export function searchTexts(turns, turn) {
   const out = [turn.prompt, reply(turn)];
   if (turn.sender?.name) out.push(turn.sender.name);
   const n = turn.answeredIn ?? turn.answeredBy;
-  if (n) out.push(reply(turnBy(turns, n) ?? { after: [] }));
+  if (n != null) out.push(reply(turnBy(turns, n) ?? { after: [] }));
   if (turn.self) return out;
   for (let i = placeOf(turns, turn.n) - 1; i >= 0 && (turns[i].self || turns[i].answeredIn === turn.n || turns[i].answeredBy === turn.n); i--) out.push(turns[i].prompt);
   return out;

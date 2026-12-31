@@ -7,6 +7,7 @@ import { v_flex, h_flex, v_virtual_list } from "gpui-base";
 import { home } from "herdr";
 import { fmtTokens, fmtTime } from "./core/turns.js";
 import { turnBy } from "./core/held.js";
+import { NO_TIMES } from "./core/timing.js";
 import { detailUnder } from "./ledger.js";
 import { alpha, toolKind } from "./ui.js";
 import { LEDGER_ROW, LEDGER_HEAD, LEDGER_FILTERS, LEDGER_KINDS, barFrac, coarse, rowTimes, trajCompact, compactRow, COMPACT_PAD, HEAD_ICON_MIN, SUB_ALPHA, filterButtons, slantPoints, BAR_W, BAR_H, BAR_SLANT, rowsLeft } from "./ledger.js";
@@ -149,7 +150,9 @@ export class TrajViewMethods {
     // Once a session is read, the ledger gives the rows it had (the transcript's before a pick, the
     // session's before a clear, the turns read so far) until the whole one's are built, over draws
     // of their own: the strip waits for those too. A session that grows keeps its turns' array.
-    this.tlWait = this.ledgerHeld(L) || L.whole !== (this.current()?.turns ?? null);
+    // And for the turns before the ones held of any of them, while they come (ledgerCut); where they
+    // do not come it is of the turns listed.
+    this.tlWait = this.ledgerHeld(L) || L.whole !== (this.current()?.turns ?? null) || this.ledgerCut(L)?.loading === true;
     if (this.tlWait) {
       // A build left from before is of the turns before the read, and would ask for a draw in
       // every frame of it (trajFrame) while nothing takes its steps. It is begun again after.
@@ -175,6 +178,8 @@ export class TrajViewMethods {
     this.tlJob = D.J;
     if (D.wait) {
       this.tlWait = true;
+      // A strip of another session is let go of, or the next draw would begin its build again.
+      this.tlModel = null;
       return waiting("Laying out the timeline…");
     }
     const M = D.M;
@@ -223,6 +228,14 @@ export class TrajViewMethods {
         kids.push(div().id("th-tl-sel").absolute().left(b.x0 - 2).w(b.x1 - b.x0 + 4).top(TL_LANES.indexOf(lane) * TL_LANE + (b.track ? 8 : 2) - 2)
           .h((b.track ? 6 : 12) + 4).rounded(2).border_1().border_color(t.foreground));
       }
+    }
+    // No bar at all, though there are calls: they have no times (OpenCode, Cursor and Antigravity).
+    // One dim line says so, in the Model lane, over the hatching. Not before the first call: a turn
+    // with only its prompt has no bar yet, whatever the agent.
+    const bare = !T.spans.size && !M.grow.length && M.heads.some((h) => h.cnt?.tools);
+    if (bare) {
+      kids.push(h_flex().id("th-tl-none").absolute().top(TL_LANE).left(0).h(TL_LANE).bg(t.background)
+        .child(h_flex().h_full().px(5).items_center().bg(alpha(t.foreground, 0.025)).text_size(12).text_color(t.dim).child(NO_TIMES)));
     }
     const band = seen
       ? div().id("th-tl-band").absolute().top(TL_PT).left(Math.max(0, tb.x)).w(Math.max(2, Math.min(cw, tb.x + tb.w) - Math.max(0, tb.x)))
@@ -463,7 +476,7 @@ export class TrajViewMethods {
     const rcols = mark.form === "word" ? { ...cols, markW: mark.w } : cols;
     const at = home();
     // The first draw shows the selected row (the newest heading when none is selected).
-    if (!this.tscrolled && shown.length) { this.tscrolled = true; this.tscrollTo ??= sel; }
+    if (!this.tscrolled && shown.length) { this.tscrollTo ??= sel; this.tscrolled = true; }
     // The list grew since: the newest turns alone until the first build ends, the turns read so
     // far until the read does. At the end of each, once, the selected row is shown again, unless
     // the reader moved the list or the selection meanwhile.
@@ -472,9 +485,9 @@ export class TrajViewMethods {
     const first = !this.tbuilt;
     const readDone = built && !this.unread() && !this.ledgerJob;
     if (built && (!this.tbuilt || (readDone && !this.tread))) {
+      if (!this.tmoved) this.tscrollTo ??= sel;
       this.tbuilt = true;
       if (readDone) this.tread = true;
-      if (!this.tmoved) this.tscrollTo ??= sel;
     }
     // A new turn came in after the newest one this list had (that one is still in the session, so
     // not a pick or a restart), with the reader at the list's newest: the list shows it, selected.
@@ -496,18 +509,28 @@ export class TrajViewMethods {
     // else is. Kept until that list is laid out, so a draw Herdr stops asks again. A row asked for
     // and shown before then is where the reader is. "center" is the one ask that lands a row at the
     // same place from above it and from below: the row half a view under the reader's brings theirs
-    // to the top (less than a row past it).
-    const back = j >= 0 || !this.ledgerShown?.partial ? this.tback : null;
+    // to the top (less than a row past it); the first row is asked for itself, so its top is not cut.
+    // After a restart (trajPlace) not before its session is read and the rows of all it brought are
+    // built; a row that did not come back leaves the reader at the end.
+    const toTop = (at) => (at ? Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)) : 0);
+    // A row asked for is the reader's place too, until a layout has shown it: a page of older turns
+    // can come before that (a draw Herdr stopped), or before the row is built. Dropped, it left the
+    // list where the next page found it. mid: at the view's middle, as it was asked for.
+    if (goTo && (j >= 0 || (this.ledgerShown?.partial && !this.tback?.again))) this.tback = { end: false, key: goTo, mid: true };
+    const spot = (at) => (this.tback.mid ? at : toTop(at));
+    const again = this.tback?.again != null;
+    const back = j >= 0 || (!this.ledgerShown?.partial && !(again && (!shown.length || this.ledgerJob || this.againOn()))) ? this.tback : null;
     if (back && j < 0) {
-      const at = back.end ? shown.length - 1 : place(back.key, shown);
-      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+      let at = back.end ? shown.length - 1 : place(back.key, shown);
+      if (at < 0 && again) at = shown.length - 1;
+      if (at >= 0) this.tAsk(spot(at), "center");
     }
     // Until then it is asked for too, each time rows come in over the ones built, once its row is
     // among them: the rows of the older turns can be long on their way from another machine.
     const wait = back ? null : this.tback;
     if (wait && !goTo && this.tbackN !== shown.length) {
       const at = wait.end ? shown.length - 1 : place(wait.key, shown);
-      if (at >= 0) this.tAsk(Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)), "center");
+      if (at >= 0) this.tAsk(spot(at), "center");
     }
     this.tbackN = wait ? shown.length : null;
     // The first build puts older turns in over the rows built so far, and Herdr keeps the list's
@@ -521,16 +544,16 @@ export class TrajViewMethods {
     const anchor = this.tanchor;
     // A reader who moved nothing keeps the selected row, the newest turn as the list opens: without
     // it the list showed the oldest rows built while the ones before them were on their way.
-    if (anchor && first && !goTo && !back && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
+    if (anchor && first && !goTo && !back && !again && anchor.cut === cut && anchor.src === src && anchor.moves === this.tmoves && anchor.n !== shown.length) {
       const at = place(this.tmoved ? anchor.key : sel, shown);
       if (at >= 0) this.tAsk(this.tmoved ? Math.min(shown.length - 1, at + Math.ceil((this.tlistH ?? 0) / LEDGER_ROW / 2 - 0.5)) : at, "center");
     }
     if (!this.ledgerShown?.partial) this.tanchor = null;
     if (goTo) {
-      this.tscrollTo = null;
       // Now, and again once the list has its size (a timer asked for in a draw may not run
       // before the list is laid out at a new width).
       if (j >= 0) {
+        this.tasking = true;
         this.tAsk(j, "center");
         this.after(cx, 16, (cx) => {
           // By key: rows can have come in over it since. Not after a trim: the key then names
@@ -541,6 +564,9 @@ export class TrajViewMethods {
           cx.notify();
         });
       }
+      // Let go of last: a draw Herdr stops before this asks again.
+      this.tscrollTo = null;
+      this.tasking = false;
     }
     // Whether this frame draws a detail under the list (trajFrame), for the room they share (noteRoom).
     const under = !right && this.detailOpen() && Boolean(shown[i]);
@@ -578,9 +604,14 @@ export class TrajViewMethods {
         if (takes) this.tlBase = base;
         cx.notify();
       })
-      .on_scroll_wheel(() => {
+      .on_scroll_wheel((e) => {
         // Not covered(): the opening draws nothing over the Trajectory (timelineView).
         if (this.settingsOpen || this.keysOpen) return;
+        // Down from the list's end, which a kept place goes back to (keepTop, trajPlace), is no move: a wheel
+        // runs on for a while after the reader let go of it.
+        if (this.tback?.end && Number(e?.delta?.y) < 0) return;
+        // A row asked for in a draw Herdr stopped: the reader moved since, so it is not asked again.
+        if (this.tasking) { this.tasking = false; this.tscrollTo = null; }
         this.trajMoved();
       })
       .child(v_virtual_list("th-traj-list", shown.length, LEDGER_ROW, (j) => shown[j]?.key ?? `gone:${j}`,
@@ -599,8 +630,9 @@ export class TrajViewMethods {
             // Kept through a layout with the end off (tatEnd), for a list made shorter.
             if (this.tend) this.tatEnd = true;
             // The end of a whole list in view: the reader is at the newest (followTraj), until they
-            // move. Not of a list still built from the newest turn on: its end is always near.
-            if (this.tend && built) this.tfollow = true;
+            // move. Not of a list still built from the newest turn on: its end is always near. Nor of
+            // a session read again (trajPlace), whose first rows are few.
+            if (this.tend && built && this.tback?.again == null) this.tfollow = true;
             if (back === this.tback) this.tback = null;
           }
           const out = [];

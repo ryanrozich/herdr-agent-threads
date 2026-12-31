@@ -699,11 +699,11 @@ test("stick to the bottom: a list that fits, the Pinned view and the outline do 
   }
 });
 
-test("? opens a sheet of every key, grouped; Esc, ? or the close button shuts it, and the footer's ? keys opens it", async () => {
+test("? opens a sheet of every key, grouped; Esc, ? or the close button shuts it, and the footer's ? keybindings opens it", async () => {
   const { keySheet } = await import("../mods/agent-threads/ui.js");
   const { v, cx } = await quotePane();
   v.width = 545;
-  expect(v.footerHints().at(-1)).toEqual(["?", "keys"]);
+  expect(v.footerHints().at(-1)).toEqual(["?", "keybindings"]);
   v.key(keyEv("?", { modifiers: { shift: true, control: false, alt: false, platform: false, function: false } }), cx);
   expect(v.keysOpen).toBe(true);
   const c = frame(v, cx);
@@ -724,7 +724,7 @@ test("? opens a sheet of every key, grouped; Esc, ? or the close button shuts it
   expect(v.keysOpen).toBe(true);
   v.key(keyEv("?", { modifiers: { shift: true, control: false, alt: false, platform: false, function: false } }), cx);
   expect(v.keysOpen).toBe(false);
-  // The footer's "? keys" (with the key hints on) and the sheet's close button.
+  // The footer's "? keybindings" (with the key hints on) and the sheet's close button.
   v.prefs = { ...v.prefs, keyHints: true };
   const f = frame(v, cx);
   handlerAfterId(f, "th-keys-hint", "on_click")({}, cx);
@@ -1168,13 +1168,13 @@ test("the outline marks pins, keeps working narrow, has its own footer, gives wa
   expect(v.outline).toBe(true); // pinning keeps the outline
   // The footer: move, open, back to the list, filter and pin.
   v.width = 545;
-  expect(v.footerHints().map(([k, l]) => `${k} ${l}`)).toEqual(["↑↓ move", "↵ open", "Esc list", "/ filter", "p unpin", "? keys"]);
+  expect(v.footerHints().map(([k, l]) => `${k} ${l}`)).toEqual(["↑↓ move", "↵ open", "Esc list", "/ filter", "p unpin", "? keybindings"]);
   // Under 300 px the time gives way, and every row still draws.
   v.width = 240;
   draw(v, cx);
   detail = state.shared["threads.debug"].t4.detail;
   expect(detail.filter((d) => d.startsWith("line#")).every((d) => d.includes("(no time)"))).toBe(true);
-  expect(v.footerHints().at(-1)).toEqual(["?", "keys"]);
+  expect(v.footerHints().at(-1)).toEqual(["?", "keybindings"]);
   v.width = 380;
   // 1 returns to the pin in the list, at its place: the outline gives way.
   v.sel = keys[0];
