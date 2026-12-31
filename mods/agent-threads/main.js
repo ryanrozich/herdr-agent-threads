@@ -3237,6 +3237,10 @@ export default class Threads extends View {
     // Another session while the loading state is up: none of the first one's last write or
     // newest prompt, before its first chunk is read.
     if (this.opening && !this.opening.done && this.opening.list === this.sessions) this.openSwitch(s);
+    // Turns another pane read since this one's last draw are followed now: this read would count
+    // them as seen, and a pane that reads follows no one. The stops of this pane's reads stay
+    // counted (watchRead), as what it follows here can be from a read of its own that stopped.
+    if (this.shareSeen?.s === s) { const n = this.readStalls; this.followShared(cx); this.readStalls = n; }
     // Another pane of the window is reading this session (budget.js claimRead): this one makes
     // no extractor call and follows its turns (followShared). Asked before a half-applied
     // chunk is taken for an interrupted read: it is the reader's, in flight.

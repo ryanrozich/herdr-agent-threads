@@ -562,6 +562,71 @@ test("a follower that is not following notes a turn that came with the chunk tha
   expect(other.v.unseen).toBe("pending");
 }, 20000);
 
+// Both panes are told of a new turn. The one that reads it first asks the other to draw (tellSharers),
+// and the other's own read can start before that draw.
+for (const view of ["pinned", "trajectory"]) {
+  test(`a Chat whose own read starts just after a ${view} pane read the new turn follows to it`, async () => {
+    const file = fixture("--only", "1");
+    fakeReader({ [file]: 60 });
+    const chat = openPane(file);
+    await settle(chat.v);
+    const side = openPane(file, { view });
+    await settle(side.v);
+    chat.v.render(chat.cx);
+    expect([chat.v.follow, chat.v.sel]).toEqual([true, "0:60"]);
+    fakeReader({ [file]: 61 });
+    side.v.read(side.cx);
+    await settle(side.v);
+    expect(chat.v.current().turns.length).toBe(61);
+    chat.v.read(chat.cx);
+    await settle(chat.v);
+    chat.v.render(chat.cx);
+    expect([chat.v.follow, chat.v.sel]).toEqual([true, "0:61"]);
+  }, 20000);
+}
+
+test("a Chat scrolled up whose own read starts just after another pane read the new turn notes it, and stays", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const chat = openPane(file);
+  await settle(chat.v);
+  const side = openPane(file, { view: "pinned" });
+  await settle(side.v);
+  chat.v.render(chat.cx);
+  chat.v.follow = false;
+  chat.v.sel = "0:30";
+  expect(chat.v.unseen).toBeFalsy();
+  fakeReader({ [file]: 61 });
+  side.v.read(side.cx);
+  await settle(side.v);
+  chat.v.read(chat.cx);
+  await settle(chat.v);
+  expect([chat.v.sel, chat.v.unseen]).toEqual(["0:30", "pending"]);
+}, 20000);
+
+test("a read that stops twice after a part of it came in is an error, also with another pane on the session", async () => {
+  const file = fixture("--only", "1");
+  fakeReader({ [file]: 60 });
+  const chat = openPane(file);
+  await settle(chat.v);
+  const side = openPane(file, { view: "pinned" });
+  await settle(side.v);
+  chat.v.render(chat.cx);
+  const s = chat.v.current();
+  // No call comes back from here, and each read had moved the session before it stopped.
+  H.extractHook = () => new Promise(() => {});
+  chat.v.read(chat.cx);
+  const seen = [];
+  for (let i = 0; i < 2; i++) {
+    s.version++;
+    chat.v.render(chat.cx);
+    Object.assign(chat.v, { lastTick: Date.now(), readBeat: Date.now() - 3600000 });
+    chat.v.watchRead(chat.cx);
+    seen.push(s.error ?? null);
+  }
+  expect(seen).toEqual([null, "The read stopped before it finished."]);
+}, 20000);
+
 test("a refused or stood-back pane's header says the session is too large, not that it is reading", async () => {
   const file = fixture("--only", "1");
   fakeReader({ [file]: 60 });
