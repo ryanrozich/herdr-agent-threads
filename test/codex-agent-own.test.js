@@ -71,6 +71,14 @@ for (const [name, path] of MACHINES) {
   });
 }
 
+test("the first line is read to its end, however long the words Codex starts an agent with", () => {
+  const file = put({ base_instructions: { text: "Work with care. ".repeat(80000) }, agent_nickname: "Ada", subagent_history_start_ordinal: 10 });
+  const got = read(file);
+  expect([said(got), got.find((e) => e.k === "an").t]).toEqual([OWN, "Ada"]);
+  // The two in the other order.
+  expect(read(put({ subagent_history_start_ordinal: 10, agent_nickname: "Ada" })).find((e) => e.k === "an").t).toBe("Ada");
+});
+
 test("its turns are its own, counted from its first", () => {
   const s = refBuild(put({ subagent_history_start_ordinal: 10 }), "codex");
   expect(s.turns.map((t) => [t.n, t.prompt, t.sender.kind])).toEqual([[1, "Find the tax rules", "peer"]]);
