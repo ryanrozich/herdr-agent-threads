@@ -116,7 +116,7 @@ read)
     win=$((win / 2))
   done
   # None of the 40 is finished: all that are left, or half of them and so on while that is over
-  # the limit. The 40 read above stand when no more than them fit.
+  # the limit. The halving stops at 40, whose read above then stands, also where a few more fit.
   left=${file#*'"size":'}
   left=$((${left%%,*} - off))
   [ "$left" -gt "$max" ] && left=$max
