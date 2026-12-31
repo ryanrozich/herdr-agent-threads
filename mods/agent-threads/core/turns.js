@@ -149,9 +149,9 @@ function hcSplit(t) {
 }
 
 // The messages in a peer prompt, as [name, attributes, text], the way
-// /<(agent-message|teammate-message)\b([^>]*)>([\s\S]*?)(?:<\/\1>|$)/g matches them: each
+// /<(agent-message|teammate-message|cross-session-message)\b([^>]*)>([\s\S]*?)(?:<\/\1>|$)/g matches them: each
 // opening tag, then its text up to the first closing tag of the same name or the end.
-const PEER_TAGS = ["agent-message", "teammate-message"];
+const PEER_TAGS = ["agent-message", "teammate-message", "cross-session-message"];
 function peerMsgs(t) {
   const out = [];
   let pos = 0;
@@ -172,6 +172,24 @@ function peerMsgs(t) {
     pos = end < 0 ? t.length : end + name.length + 3;
   }
   return out;
+}
+// Claude Code's notice for the model, on a message that may repeat an artifact other people wrote:
+// this tag, a line break and one sentence. It stands before an agent's reply, with an empty line
+// between, or after the message another session sent. unnoticed gives the message without it. The
+// same tag anywhere else, or with other words after it, is the agent's own text and stays.
+const RELAY = "<artifact-content-authored-by-others/>\n";
+const relayLine = (l) => l.includes("Artifact content written by people other than you");
+function unnoticed(text) {
+  let t = text;
+  if (t.startsWith(RELAY)) {
+    const end = t.indexOf("\n\n", RELAY.length);
+    const line = end < 0 ? "\n" : t.slice(RELAY.length, end);
+    if (!line.includes("\n") && relayLine(line)) t = t.slice(end).trim();
+  }
+  const at = t.lastIndexOf(`\n${RELAY}`);
+  const line = at < 0 ? "\n" : t.slice(at + 1 + RELAY.length);
+  if (!line.includes("\n") && relayLine(line)) t = t.slice(0, at).trim();
+  return t || text;
 }
 // What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
 // session that started it a record, not plain text: {"type":"idle_notification","from":…,
@@ -196,7 +214,8 @@ const stripHc = (b) => (b.includes("<hc") || b.includes("</hc") ? b.replace(/<\/
 // sender.kind: you, hc, peer, scheduled, sdk, or the origin kind of a row that opened a
 // session (task-notification, auto-continuation). Names are kept as given.
 // A peer message's name is its teammate_id, else the origin's name (originName, e.g.
-// "general-purpose" for a subagent's hand-back, whose from= is only an id), else its from.
+// "general-purpose" for a subagent's hand-back, whose from= is only an id), else its from-name,
+// else its from.
 export function senderOf(origin, text, originName = null) {
   const t = text ?? "";
   const o = origin ?? "human";
@@ -211,14 +230,15 @@ export function senderOf(origin, text, originName = null) {
   if (o === "peer") {
     // <agent-message from="helper-a">…</agent-message>, or the shape Claude Code writes
     // today, <teammate-message teammate_id="helper-a" color=… summary=…>…</teammate-message>,
-    // sometimes several in one prompt. The body is the messages' text, a hand-off's reply in
+    // or <cross-session-message from="…" from-name="stock-check" …>…</cross-session-message> from
+    // another session, sometimes several in one prompt. The body is the messages' text, a hand-off's reply in
     // place of its record (handoff).
     const msgs = peerMsgs(t);
     if (!msgs.length) return { sender: { kind: "peer", ...(originName ? { name: originName } : {}) }, body: t };
-    const names = [...new Set(msgs.map((m) => attr(` ${m[1]}`, "teammate_id") ?? (originName || attr(` ${m[1]}`, "from"))).filter(Boolean))];
+    const names = [...new Set(msgs.map((m) => attr(` ${m[1]}`, "teammate_id") ?? (originName || (attr(` ${m[1]}`, "from-name") ?? attr(` ${m[1]}`, "from")))).filter(Boolean))];
     const name = names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0];
-    const body = msgs.map((m) => handoff(m[2].trim())).filter(Boolean).join("\n\n");
-    return { sender: { kind: "peer", ...(name ? { name } : {}) }, body: body || t.replace(/<\/?(agent|teammate)-message\b[^>]*>/g, "").trim() };
+    const body = msgs.map((m) => unnoticed(handoff(m[2].trim()))).filter(Boolean).join("\n\n");
+    return { sender: { kind: "peer", ...(name ? { name } : {}) }, body: body || t.replace(/<\/?(agent|teammate|cross-session)-message\b[^>]*>/g, "").trim() };
   }
   return { sender: { kind: o }, body: t };
 }
