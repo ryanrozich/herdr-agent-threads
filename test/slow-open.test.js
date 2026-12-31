@@ -65,7 +65,7 @@ test("a new window reads a session there three calls after it opens: the machine
   ends.push(() => p.close());
   report("a new window", L, p);
   // hc get goes out with the hello, and nothing waits for it alone.
-  expect(L.calls.map((c) => c.name).filter((n) => n !== "rpc follow").slice(0, 4)).toEqual(["hc get", "hello", "locate.sh session", "rpc turns end"]);
+  expect(L.calls.map((c) => c.name).filter((n) => n !== "rpc follow").slice(0, 4)).toEqual(["hc get", "hello", "rpc locate", "rpc turns end"]);
   expect(L.calls.filter((c) => c.name === "rpc hello")).toEqual([]);
   expect(p.v.current().srv).toBe(true);
 }, 60000);

@@ -1,0 +1,92 @@
+// Which rows need their text first in a long session, and how long the rest is waited for. A closed
+// turn's row is a blank of one line until its text is laid out (main.js blankShape), a few rows a
+// draw. On a slow computer a draw has time for one, and Herdr stops many draws.
+
+// A session read shows its list once every row has its text, so that nothing moves above the view.
+// That can take minutes in a long one. Past this time from the first draw with every row built, the
+// rows in view are enough: the others get their text while the list shows, as older turns that come
+// in do. Short, as the loading state says 100% by then: 10 s more got 70 of 2,500 rows their text.
+export const OPEN_ALL_MS = 1000;
+// A scroll to a turn waits for the text of the rows it lands on for so long: longer than the pause
+// after a stopped draw (CUT_MS), in which no row gets any.
+export const JUMP_TEXT_MS = 6000;
+// The rows out of view get no text while a scroll waits, nor for so long after it is taken: its
+// asks for the row come 16 and 48 ms on, and rows growing above it in between moved it.
+export const LAND_MS = 250;
+
+// Whether p's list may show though some rows still wait. rows: the list's items.
+export function openEnough(p, rows) {
+  const o = p.opening;
+  o.builtAt ??= Date.now();
+  if (Date.now() - o.builtAt < OPEN_ALL_MS || !p.viewRange) return false;
+  const waits = new Set((p.staleRows ?? []).map((i) => p.baseRows[i]?.key));
+  return !rows.slice(...p.viewRange).some((r) => waits.has(r.key));
+}
+
+// Whether the rows wait for their first text alone, or have just got it (textInView). While rows are
+// built, or change to another width, scrolls wait as before. Worked out once for each list of them.
+export function filling(p) {
+  const list = p.staleRows;
+  if (p.rowJob || !list?.length) return false;
+  if (p.fillList !== list) {
+    p.fillList = list;
+    p.fillOk = true;
+    for (let k = 0; k < list.length && p.fillOk; k++) {
+      const r = p.baseRows[list[k]];
+      p.fillOk = Boolean(r?.shape && (r.shape.blank || r.shape === p.keptShape(r.turn)));
+    }
+  }
+  return p.fillOk;
+}
+
+// The rows with no text yet that the scroll p.scrollTo would show, its own first: up and down from
+// it as far as the pane is high, to the first such row each way. Landed on them, its turn went out
+// of view as the ones over it grew to their height. Not a row that only a new build can show (pasted
+// images), nor for a scroll that keeps the place at the top (trimmedCurrent, rowCut).
+export function jumpBlanks(p) {
+  const st = p.scrollTo;
+  if (!st || st.keep || st.own || p.toBottom || p.view === "pinned") return [];
+  const rows = p.rowsMemo ?? [];
+  let i = -1;
+  for (const k of [st.key, ...(st.or ?? []), st.head]) if (k != null && i < 0) i = p.rowIndex(k);
+  if (i < 0) return [];
+  const blank = (r) => Boolean(r.shape?.blank && r.turn && !p.keptShape(r.turn)?.thumbs);
+  if (blank(rows[i])) return [rows[i]];
+  const out = [];
+  for (const d of [-1, 1]) {
+    for (let k = i + d, h = 0; k >= 0 && k < rows.length && h < p.listH; k += d) {
+      if (blank(rows[k])) { out.push(rows[k]); break; }
+      h += p.slotsMemo?.[k] ?? 0;
+    }
+  }
+  return out;
+}
+// Whether p's scroll waits for them (true) or is taken now (false). Null when that is not for this
+// to say: no scroll, or rows that wait for more than their first text. By a clock of its own
+// (textSince), from the first scroll that waits until none does: the digits of a number typed are
+// a scroll each, and so is each press of a key held.
+export function jumpWaits(p) {
+  const st = p.scrollTo;
+  if (!st || st.keep || p.view === "pinned" || !filling(p)) return null;
+  // A list made anew where it was (rowCut): nothing else holds the place until it is taken.
+  if (st.own) return false;
+  if (p.toBottom) return null;
+  if (!jumpBlanks(p).length) {
+    // Their heights are only estimated in the draw that gives them their text, and a landing at the
+    // top worked out from those missed its row by a screen: so it waits for the next draw, which has
+    // their measures. Not a step's, which is centred by the list itself: with a key held they come fast.
+    const next = Boolean(st.waited) && st.how !== "center";
+    st.waited = false;
+    p.textSince = null;
+    return next;
+  }
+  st.waited = true;
+  return Date.now() - (p.textSince ??= Date.now()) < JUMP_TEXT_MS;
+}
+// Whether the rows out of view wait with their text for a scroll: until it is taken and has landed.
+export function fillWaits(p) {
+  if (!p.scrollTo) p.textSince = null;
+  if ((p.landN ?? 0) !== p.fillN) { p.fillN = p.landN ?? 0; p.fillAt = Date.now(); }
+  const on = p.scrollTo ? !p.toBottom : Date.now() - p.fillAt < LAND_MS;
+  return on && !p.follow && p.view !== "pinned" && filling(p);
+}

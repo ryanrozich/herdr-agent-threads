@@ -172,7 +172,8 @@ function launch(l, c, emit) {
   if (isObj(r) && typeof get(r, "agentId") === "string" && typeof get(r, "status") === "string" && r.status !== "teammate_spawned") {
     const ids = each(c).filter((b) => isObj(b) && b.type === "tool_result").map((b) => get(b, "tool_use_id"));
     const id = alt(() => (ids.length ? ids[0] : null), () => null);
-    if (typeof id === "string") emit({ k: "r", id, a: slice(r.agentId, 0, 80), m: alt(() => get(r, "resolvedModel"), () => null), st: slice(r.status, 0, 40) });
+    if (typeof id === "string") emit({ k: "r", id, a: slice(r.agentId, 0, 80), m: alt(() => get(r, "resolvedModel"), () => null), st: slice(r.status, 0, 40),
+      ...(typeof r.totalDurationMs === "number" ? { ms: r.totalDurationMs } : {}), ...(typeof r.totalTokens === "number" ? { tok: r.totalTokens } : {}) });
   }
 }
 function brief(x) {
@@ -240,7 +241,8 @@ function numOrNull(s) { return alt(() => opt(() => tonumber(s)), () => null); }
 function notice(t, emit) {
   const a = tag(t, "task-id");
   const st = tag(t, "status");
-  if (a !== "" && st !== "") emit({ k: "n", a: slice(a, 0, 80), st: slice(st, 0, 40), ms: numOrNull(tag(t, "duration_ms")), tok: numOrNull(tag(t, "subagent_tokens")) });
+  const c = tag(t.split("<result>")[0], "tool-use-id");
+  if (a !== "" && st !== "") emit({ k: "n", a: slice(a, 0, 80), st: slice(st, 0, 40), ms: numOrNull(tag(t, "duration_ms")), tok: numOrNull(tag(t, "subagent_tokens")), c: c === "" ? null : c });
 }
 const CMD_START = re("^\\s*<command-(name|message|args)>");
 function userEvent(l, emit, env) {
@@ -255,7 +257,9 @@ function userEvent(l, emit, env) {
   }
   if (get(l, "isCompactSummary") === true) return;
   if (get(l, "isMeta") === true && (env.THREADS_SKILL ?? "") !== "" && eq(get(l, "uuid"), env.THREADS_SKILL)) { emit({ k: "p", o: "human", ts: ts(), t: cap(textOf(c)) }); return; }
-  if (get(l, "isMeta") === true && alt(() => opt(() => get(l, "origin", "kind")), () => null) !== "peer") {
+  const sent = get(l, "isMeta") === true ? alt(() => opt(() => get(l, "origin", "kind")), () => null) : null;
+  if (sent === "coordinator" && (env.THREADS_SIDECHAIN ?? "") === "1") { emit({ k: "p", o: "peer", ts: ts(), t: cap(textOf(c)) }); return; }
+  if (get(l, "isMeta") === true && sent !== "peer") {
     if (typeof get(l, "parentUuid") === "string") emit({ k: "b", pu: l.parentUuid, ...(get(l, "turnOrigin") === "scheduled" ? { o: "scheduled" } : {}) });
     if (get(l, "turnOrigin") === "scheduled") emit({ k: "w", o: "scheduled", ts: ts() });
     return;
@@ -341,7 +345,7 @@ function extract(l, emit, named, env) {
   if (ty === "_x") shortResults(l, emit);
   else if (ty === "user") userEvent(l, emit, env);
   else if (ty === "assistant") assistantEvent(l, emit, named);
-  else if (ty === "system" && get(l, "subtype") === "turn_duration") emit({ k: "d", ms: get(l, "durationMs"), ts: get(l, "timestamp") });
+  else if (ty === "system" && get(l, "subtype") === "turn_duration") emit({ k: "d", ms: get(l, "durationMs"), ts: get(l, "timestamp"), c: 1 });
   else if (ty === "system" && l.subtype === "stop_hook_summary") emit({ k: "s", ts: get(l, "timestamp") });
   else if (ty === "attachment") { const at = opt(() => get(l, "attachment", "type")); if (at !== NONE && at === "queued_command") queuedEvent(l, emit); }
   else if (ty === "system" && l.subtype === "compact_boundary") emit({ k: "c", ts: get(l, "timestamp") });
@@ -423,12 +427,24 @@ function eventMsg(l, p, emit) {
   const ts = get(l, "timestamp");
   const ty = get(p, "type");
   if (ty === "item_completed" && get(p, "item", "type") === "UserMessage") codexPrompt(l, p, emit);
+  else if (ty === "item_completed" && get(p, "item", "type") === "AgentMessage" && typeof get(p, "item", "delivery") === "string") {
+    const t = blocksText(get(p, "item", "content"));
+    if (len(t) > 0) emit({ k: "t", t: cap(t), ts, ...(get(p, "item", "phase") === "final_answer" ? { a: 1 } : {}) });
+  }
   else if (ty === "token_count" && isObj(get(p, "info")) && isObj(get(p, "info", "last_token_usage"))) {
     const w = get(p, "info", "model_context_window");
-    emit({ k: "m", id: `t${interp(alt(() => get(p, "info", "total_token_usage", "total_tokens"), () => ts))}`, ts, u: usage(p.info.last_token_usage),
+    const u = usage(p.info.last_token_usage);
+    const total = get(p, "info", "last_token_usage", "total_tokens");
+    const size = typeof total === "number" ? total : 0;
+    emit({ k: "m", id: `t${interp(alt(() => get(p, "info", "total_token_usage", "total_tokens"), () => ts))}`, ts, ...(size > 0 && !u.i && !u.o && !u.cr && !u.cc ? { c: size } : { u }),
       ...(typeof w === "number" && w > 0 ? { w } : {}) });
   } else if (ty === "task_started" && alt(() => opt(() => get(p, "turn_attribution", "turn_trigger")), () => null) === "goal") emit({ k: "w", o: "goal", ts });
-  else if (ty === "task_complete") emit({ k: "d", ms: alt(() => get(p, "duration_ms"), () => 0), ts });
+  else if (ty === "task_complete") {
+    const e = get(p, "error");
+    const t = isObj(e) ? get(e, "message") : e;
+    if (typeof t === "string" && len(t) > 0) emit({ k: "e", t: cap(t), d: 1 });
+    emit({ k: "d", ms: alt(() => get(p, "duration_ms"), () => 0), ts });
+  }
   else if (ty === "turn_aborted") emit({ k: "i", ts });
   else if (ty === "error") emit({ k: "e", t: cap(tostr(alt(() => get(p, "message"), () => ""))) });
   else if (ty === "thread_name_updated" && typeof get(p, "thread_name") === "string") emit({ k: "title", t: p.thread_name });
@@ -1041,7 +1057,7 @@ const X_HALF = /(?<!\\)((?:\\\\)*)\\u(?:[dD][89abAB][0-9A-Fa-f]{2}|[0-9A-Fa-f]{0
 const CODEX_OUT = /"type":"(?:function_call_output|custom_tool_call_output)"/;
 const PI_ID = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/;
 const PI_RESULT = /^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/;
-const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:,"nestedCalls":\{"calls":|\}\}[\r\n]*$)/;
+const PI_ERR = /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*$)/;
 const CODEX_ID = /"call_id":"([0-9A-Za-z_.:|-]{1,200})"/;
 const CODEX_TS = /^\{"timestamp":"([^"\\]{1,40})"/;
 const CODEX_ORD = /^\{"timestamp":"[^"\\]{0,40}","ordinal":(\d+)/;
@@ -1070,12 +1086,13 @@ const BYTES = {
   },
   // extract.sh, Pi: a toolResult line becomes a short "_x" line (its time, its call's id, isError,
   // how long the call ran, and the first 600 characters of its text as written), where the
-  // message's role and its end stand as Pi writes them. Another line stays whole.
+  // message's role and its end stand as Pi writes them (extract.sh says when its isError is
+  // surely the message's own). Another line stays whole.
   "pre-pi": () => (l) => {
     if (!PI_RESULT.test(l)) return l;
-    let end = null;
-    for (let i = l.length; !end && (i = l.lastIndexOf('"isError":', i - 1)) > 0;) end = PI_ERR.exec(l.slice(i, i + 200));
-    if (!end) return l;
+    const i = l.lastIndexOf('"isError":');
+    const end = i < 0 ? null : PI_ERR.exec(l.slice(i, i + 200));
+    if (!end || (end[3] && l.indexOf('"isError":') !== i)) return l;
     const id = PI_ID.exec(l);
     if (!id) return "";
     const ts = X_TS.exec(l);
@@ -1153,5 +1170,5 @@ function main() {
   if (out.length) process.stdout.write(`${out.join("\n")}\n`);
 }
 
-module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written };
+module.exports = { runLines, OTHER, PER_LINE, BYTES, JqError, written, piTyped, codexBrief };
 if (require.main === module) main();

@@ -126,7 +126,7 @@ export function resultText(r, read = null) {
   const settled = readSettles(r, read);
   if (r.lk === "running" && !settled) return "Running, no result yet";
   if ((r.lk === "noresult" || r.noResult) && !settled) return r.interrupted ? "No result: the turn was interrupted" : "No result";
-  if (!r.durQ && (r.dur != null || r.start != null || r.startQ)) return "ok";
+  if ((!r.durQ || r.sub?.bg) && (r.dur != null || r.start != null || r.startQ)) return "ok";
   return read?.failed ? "failed" : read?.good ? "ok" : read?.pending ? "" : "not recorded";
 }
 
@@ -146,10 +146,10 @@ export function callTiming(h, r, read = null, pi = false) {
     // A subagent's time is its own figure for its run, which may not be the time from the
     // call's line to its result's, so no end is worked out from it.
     if (at != null && r.dur != null && !r.sub) rows.push({ label: "Ended", value: clockText(at + r.dur) });
-    if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open ? "still running" : "not recorded" });
+    if (!(cut && r.dur == null)) rows.push({ label: "Took", value: r.dur != null ? tookText(r.dur) : r.reading ? "" : r.lk === "running" || r.open || r.sub?.state === "running" ? "still running" : "not recorded" });
     const wait = waited(steps, r);
     if (wait != null) rows.push({ label: "Waited", value: wait });
-  } else if (read?.ms != null && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });
+  } else if (read?.ms != null && !r.sub?.bg && (!r.open || readSettles(r, read))) rows.push({ label: "Took", value: tookText(read.ms) });
   const result = resultText(r, read);
   rows.push({ label: "Result", value: result, ...(result === "failed" ? { bad: true } : {}) });
   if (r.lastAt != null) rows.push({ label: "Last activity", value: clockText(r.lastAt) });

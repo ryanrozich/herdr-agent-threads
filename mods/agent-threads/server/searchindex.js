@@ -126,7 +126,7 @@ const same = (a, b) => a != null && b != null && a.length === b.length && a.ever
 
 // The index file's name for a session: a hash of what addresses it, and the index version.
 export function nameOf(e) {
-  const key = createHash("sha256").update([e.harness, e.file, e.db ?? "", e.oid ?? ""].join("\u0000")).digest("hex").slice(0, 32);
+  const key = createHash("sha256").update([e.harness, e.file, e.db ?? "", e.oid ?? "", ...(e.side ? ["agent"] : [])].join("\u0000")).digest("hex").slice(0, 32);
   return `${key}.v${INDEX_V}.sqlite`;
 }
 

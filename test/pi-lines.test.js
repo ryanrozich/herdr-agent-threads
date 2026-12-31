@@ -41,12 +41,17 @@ test("an answer is there whatever its call's arguments hold", () => {
   expect([s.turns[0].tools, calls(s).map((r) => [r.lk, r.out])]).toEqual([1, [["tool", "yes"]]]);
 });
 
+const WHOLE = { isError: false, durationMs: 7, timestamp: 5, nestedCalls: { calls: [] } };
 // Results whose details, nested calls or text hold an isError or a time of their own.
 const INNER = [
   { details: { results: [{ messages: [nested(2, true)] }] } },
   { details: { results: [{ messages: [nested(2, true, { nestedCalls: { calls: [], complete: true } })] }] } },
   { details: {}, nestedCalls: { calls: [{ id: "c1/1", name: "x", status: "error", arguments: { isError: true, timestamp: 5, nestedCalls: 2, list: [{ isError: true, timestamp: 5 }] }, durationMs: 3 }], complete: true } },
   { content: [text('"isError":true,"timestamp":5}}')] },
+  { details: {}, nestedCalls: { calls: [{ id: "c1/1", name: "x", status: "ok", arguments: WHOLE, durationMs: 3 }], complete: true } },
+  { details: {}, nestedCalls: { calls: [{ id: "c1/1", name: "x", status: "ok", arguments: { list: [WHOLE, { isError: false, timestamp: 5 }] } }], complete: true } },
+  { details: { results: [{ messages: [nested(2, true, WHOLE)] }] }, nestedCalls: { calls: [], complete: true } },
+  { details: {}, nestedCalls: { calls: [{ id: "c1/1", name: "x", status: "error", arguments: {}, durationMs: 3 }], complete: true } },
 ];
 test("a call that worked has not failed for a call inside it that did, nor the other way", () => {
   for (const inner of INNER) for (const isError of [false, true]) {
@@ -55,8 +60,10 @@ test("a call that worked has not failed for a call inside it that did, nor the o
     const line = entry(9, "message", { message: { role: "toolResult", ...rest, isError, durationMs: 900, timestamp: ms(9), ...(nestedCalls ? { nestedCalls } : {}) } });
     const swapped = JSON.parse(JSON.stringify(line, (k, v) => (k === "isError" && typeof v === "boolean" ? !v : v)));
     for (const [l, want] of [[line, isError], [swapped, !isError]]) {
-      // Pi's own shape is made short: jq never parses the result.
-      expect(nojq.BYTES["pre-pi"]()(`${JSON.stringify(l)}\n`)).toStartWith('{"type":"_x"');
+      // Pi's own shape is made short, so jq does not parse the result, but for one with nested
+      // calls that holds another isError: which is its own is then for jq to say.
+      const sure = !nestedCalls || JSON.stringify(l).split('"isError":').length === 2;
+      expect(nojq.BYTES["pre-pi"]()(`${JSON.stringify(l)}\n`)).toStartWith(sure ? '{"type":"_x"' : '{"type":"message"');
       const { a } = read([user(1, "Go"), said(2, [call("c1", {}, "subagent")], "toolUse"), l]);
       expect(a.filter((e) => e.k === "x").map((e) => [e.id, e.f, e.ms])).toEqual([["c1", want, 900]]);
     }

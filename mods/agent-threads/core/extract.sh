@@ -84,18 +84,26 @@ fi
 # answers {"k":"fork","offset":N}, the byte where a subagent's own records start. A forked
 # subagent's file begins with copies of its caller's records, under the same uuids (the ATIF
 # export skips them the same way, core/atif.js copiedPrefix): N is the end of the last line,
-# from the top, whose uuid the caller has too, and 0 for a subagent that copied none, or with
-# no caller to compare. The Steps tab starts its read there (core/steps.js). One pass of each
+# from the top, whose uuid the caller has too, and 0 for a subagent that copied none. A last line
+# still being written is not counted. With no caller to compare N is 0 too, with "caller":false
+# unless the file only names its caller's records and holds no copy.
+# The Steps tab starts its read there (core/steps.js). One pass of each
 # file with grep and awk, with no jq: about half a second for a caller of 300 MB.
 if [ "${5:-}" = forkstart ]; then
   caller=${6:-}
   case $caller in /*) ;; *) caller=./$caller ;; esac
-  if [ ! -f "$caller" ] || [ -L "$caller" ]; then echo '{"k":"fork","offset":0}'; exit 0; fi
-  at=$(LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller" | LC_ALL=C awk '
-    NR == FNR { has[$0] = 1; next }
-    { if (!match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
-    END { print n + 0 }' - "$file") || at=0
-  case $at in "" | *[!0-9]*) at=0 ;; esac
+  if [ ! -f "$caller" ] || [ -L "$caller" ]; then
+    case $(head -n 1 "$file" | head -c 4096) in *'"type":"fork-context-ref"'*) echo '{"k":"fork","offset":0}' ;; *) echo '{"k":"fork","offset":0,"caller":false}' ;; esac
+    exit 0
+  fi
+  [ -r "$caller" ] || { echo "the caller's transcript could not be read" >&2; exit 1; }
+  # One stream: the caller's uuids, an empty line, the file and a byte 1. A line that ends in that
+  # byte has no line break yet.
+  at=$({ LC_ALL=C grep -o '"uuid":"[^"]*"' "$caller"; echo; cat "$file"; printf '\001'; } 2>/dev/null | LC_ALL=C awk '
+    !own { if ($0 == "") own = 1; else has[$0] = 1; next }
+    { if (substr($0, length($0)) == "\001" || !match($0, /"uuid":"[^"]*"/) || !(substr($0, RSTART, RLENGTH) in has)) exit; n += length($0) + 1 }
+    END { print n + 0 }') || exit 1
+  case $at in "" | *[!0-9]*) exit 1 ;; esac
   echo "{\"k\":\"fork\",\"offset\":$at}"
   exit 0
 fi
@@ -166,15 +174,16 @@ while :; do
       # writes it. A line in another order goes to jq whole, which reads it the same.
       # A toolResult line becomes a short "_x" line, as Claude Code's does below: its time, its
       # call's id, isError, how long the call ran, and the first 600 characters of its text as
-      # written, so jq never parses a result's text. isError and durationMs are the message's own
-      # when they stand where Pi ends a message: before its time, with only nestedCalls after it.
+      # written, so jq does not parse a result's text. isError and durationMs are the message's own
+      # where they stand as Pi ends a message: the line's last, before its time and the line's end.
+      # With nestedCalls after its time, whose arguments can hold the same words, or with another
+      # result in its details, only the line's one isError is sure: else the line goes whole.
       head -c "$used" "$tmp" \
         | LC_ALL=C grep -E -v '^\{"type":"message",("(id|parentId|timestamp)":(null|"[^"]*"),)*"message":\{"role":"(system|bashExecution)"' \
         | if [ -z "$threads_perl" ]; then prefilter pre-pi; else LC_ALL=C perl -ne 'if (!/^\{"type":"message",(?:"(?:id|parentId|timestamp)":(?:null|"[^"]*"),)*"message":\{"role":"toolResult"/) { print; next }
-            my ($i, $err, $ms) = (length $_);
-            while (!defined $err && 0 < ($i = rindex($_, q("isError":), $i - 1))) {
-              ($err, $ms) = ($1, $2) if substr($_, $i, 200) =~ /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:,"nestedCalls":\{"calls":|\}\}[\r\n]*\z)/ }
-            if (!defined $err) { print; next }
+            my $i = rindex($_, q("isError":));
+            my ($err, $ms, $nest) = substr($_, $i, 200) =~ /^"isError":(true|false)(?:,"durationMs":(\d{1,15}(?:\.\d{1,20})?))?,"timestamp":\d{1,20}(?:(,"nestedCalls":\{"calls":)|\}\}[\r\n]*\z)/;
+            if (!defined $err || (defined $nest && index($_, q("isError":)) != $i)) { print; next }
             my ($id) = /"toolCallId":"([0-9A-Za-z_.:|-]{1,200})"/; next unless defined $id;
             my ($ts) = /"timestamp":"(\d{4}-\d\d-\d\dT[0-9:.]{1,20}Z?)"/;
             my $o = "";
@@ -196,11 +205,21 @@ while :; do
       # ignores the same lines if one gets through. A call's output line becomes a short "_x"
       # line: its time, its call id, and whether the start or end of the output says it failed
       # (an exit code other than 0, success false, the failure lines calls.sh reads).
-      # A subagent's rollout starts with a copy of its parent's history. The ATIF export reads
-      # one from its own first line on (THREADS_FROM_ORDINAL, session_meta's
-      # subagent_history_start_ordinal), as Harbor does; the panel never sets it.
-      # A subagent's thread names it in session_meta, near the start of the first line.
-      nick=$(head -c 4096 "$file" | LC_ALL=C grep -m 1 -o '"agent_nickname":"[^"\\]*"' | head -n 1 | cut -d '"' -f 4) || nick=""
+      # A subagent's rollout can start with a copy of its parent's history. It is read from its
+      # own first line on, which session_meta, the file's first line, names
+      # (subagent_history_start_ordinal), unless the caller names one (THREADS_FROM_ORDINAL, the
+      # ATIF export). The agent's name is on that line too.
+      # A quote inside a string is escaped, so the patterns only match a key.
+      own=$(head -c 16777216 "$file" | head -n 1 | LC_ALL=C grep -o -E '"agent_nickname":"[^"\\]*"|"subagent_history_start_ordinal":[0-9]+') || own=""
+      nick=""
+      case $own in *'"agent_nickname":"'*) nick=${own#*'"agent_nickname":"'}; nick=${nick%%'"'*} ;; esac
+      if [ -z "${THREADS_FROM_ORDINAL+set}" ]; then
+        case $own in *'"subagent_history_start_ordinal":'*)
+          THREADS_FROM_ORDINAL=${own#*'"subagent_history_start_ordinal":'}
+          THREADS_FROM_ORDINAL=${THREADS_FROM_ORDINAL%%[!0-9]*}
+          export THREADS_FROM_ORDINAL ;;
+        esac
+      fi
       { [ -z "$nick" ] || jqp an -cn --arg t "$nick" '{k: "an", t: $t[0:80]}'
       head -c "$used" "$tmp" \
         | if [ -z "$threads_perl" ]; then prefilter pre-codex "$reasoning"; else LC_ALL=C perl -ne 'BEGIN { $keep = shift @ARGV; $from = $ENV{THREADS_FROM_ORDINAL}; $from = undef unless defined $from && $from =~ /^\d+$/ }
