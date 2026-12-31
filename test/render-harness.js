@@ -122,10 +122,10 @@ export let remoteFiles = {};
 const AGENT_DIRS = /^(PI_CODING_AGENT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$|CURSOR_|OPENCODE_)/;
 // With no XDG_RUNTIME_DIR a session server started there (server/daemon.js) keeps its
 // socket under the machine's own home, one server per fake machine, and that server stops after
-// 2 s with no request (THREADS_SERVER_IDLE_MS).
+// 2 s with no request (THREADS_SERVER_IDLE_MS), or after m.idleMs.
 export function machineEnv(m) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !AGENT_DIRS.test(k) && !k.startsWith("XDG_")));
-  return { ...env, HOME: m.root, THREADS_CODEX_DAEMONS: "99999998", THREADS_SERVER_IDLE_MS: "2000", ...(m.path ? { PATH: m.path } : {}) };
+  return { ...env, HOME: m.root, THREADS_CODEX_DAEMONS: "99999998", THREADS_SERVER_IDLE_MS: String(m.idleMs ?? 2000), ...(m.path ? { PATH: m.path } : {}) };
 }
 const readMod = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
 // server: whether the machine runs the mod's session server (core/rpc.sh) for real. Off (the
@@ -194,7 +194,7 @@ export function nameTaken(name) {
 }
 // This computer, for a test of its own session server (test/ws-local.test.js): a machine as
 // fakeMachine makes one, with no name, whose root stands in for this computer's home. Set, the
-// mod's calls that put its scripts in place here and talk to the server (sh -c hello, sh -c
+// mod's calls that put its scripts in place here and talk to the server (sh -c hello or same, sh -c
 // BOOT, core/rpc.sh) run with that home (machineEnv), and hc run with no --on starts the
 // server there as a terminal (hcRun). Unset (the default), those calls fail at once, so no test
 // writes in the home of the person running it. termEnv: what a terminal started here has in its
@@ -208,8 +208,8 @@ export let local = null;
 // nothing of this computer, logs nothing, and reads as it did before the server was the
 // default. localMachine() lets the pin go, so its test runs what a person's window runs.
 export let localPinned = true;
-export function localMachine({ server = true, termEnv = null, path = null } = {}) {
-  local = { name: null, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-local-"))), path, server: Boolean(server), termEnv };
+export function localMachine({ server = true, termEnv = null, path = null, idleMs = null } = {}) {
+  local = { name: null, root: realpathSync(mkdtempSync(join(tmpdir(), "threads-local-"))), path, server: Boolean(server), termEnv, idleMs };
   localPinned = false;
   return local;
 }
@@ -217,7 +217,7 @@ export function localMachine({ server = true, termEnv = null, path = null } = {}
 function localServerCall(cmd, args) {
   if (cmd !== "sh" || !Array.isArray(args)) return false;
   if (String(args[0] ?? "").endsWith("/core/rpc.sh")) return true;
-  return args[0] === "-c" && (args[2] === "remote.sh" || String(args[1] ?? "").startsWith("d=$1 h=$2;"));
+  return args[0] === "-c" && (["remote.sh", "same"].includes(args[2]) || String(args[1] ?? "").startsWith("d=$1 h=$2;"));
 }
 
 // The WebSocket a Herdr mod gets (import { WebSocket } from "websocket"), as measured on Herdr
