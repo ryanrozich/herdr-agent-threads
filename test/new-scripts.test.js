@@ -33,8 +33,8 @@ function there() {
   writeFileSync(join(m.root, ".claude/sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: id, cwd }));
   fake = fakeServers();
   const serve = fake.hook("m1");
-  const on = { hello: null, root: m.root };
-  H.rpcHook = (...a) => (on.hello && a[1]?.op === "hello" ? on.hello() : serve(...a));
+  const on = { hello: null, root: m.root, serve: (req) => serve("m1", { v: 1, id: "h", ...req }) };
+  H.rpcHook = (...a) => (on.hello && a[1]?.op === "hello" ? on.hello(a[1]) : serve(...a));
   H.state = {
     terminals: [{ address: T, status: "idle", name: "claude" }],
     panes: [{ pane: "a0", tab: "A", terminal: T, program: { key: "claude", name: "Claude Code" } }, { pane: "p0", tab: "A", terminal: null, mod: "agent-threads" }],
@@ -45,9 +45,9 @@ function there() {
 }
 // The mod evaluated again, as Herdr does after an update; with changed, one of its scripts is another text
 // (which gives no answer on a machine whose home has the file "silent").
-async function build(changed = false) {
+async function build(changed = "") {
   const script = join(app, "mods/agent-threads/core/remote.sh");
-  if (changed) H.recordFiles[script] = `${readFileSync(join(modDir, "core/remote.sh"), "utf8")}`.replace("\n", '\n[ -e "$HOME/silent" ] && exit 9\n');
+  if (changed) H.recordFiles[script] = `${readFileSync(join(modDir, "core/remote.sh"), "utf8")}`.replace("\n", `\n[ -e "$HOME/silent" ] && exit 9 # version ${changed}\n`);
   const dir = join(mkdtempSync(join(tmpdir(), "threads-new-")), "agent-threads");
   cpSync(modDir, dir, { recursive: true });
   return (await import(join(dir, "main.js"))).default;
@@ -71,15 +71,15 @@ test("after an update with other scripts a pane shows its session before its mac
   let answer;
   const held = new Promise((r) => { answer = r; });
   let asked = 0;
-  on.hello = async () => { asked++; await held; on.hello = null; return H.rpcHook("m1", { v: 1, id: "h", op: "hello" }); };
-  await open(await build(true));
+  on.hello = async (req) => { asked++; await held; return on.serve(req); };
+  await open(await build("B"));
   expect(folder()).toBe(old);
   expect(await until(() => asked > 0)).toBe(true);
   expect(folder()).toBe(old);
   answer();
   expect(await until(() => folder() !== old)).toBe(true);
   const at = H.log.length;
-  await open(await build(true));
+  await open(await build("B"));
   const ran = since(at).map((e) => /\/core-([0-9a-f]+)\//.exec(String(e[3]))?.[0]).filter(Boolean);
   expect(ran.length).toBeGreaterThan(0);
   expect(ran.every((d) => folder().endsWith(d.slice(0, -1)))).toBe(true);
@@ -99,7 +99,7 @@ test("a machine that gave no answer is asked again half a minute later, and read
   await open(await build());
   const [old, was] = [folder(), windowState().machines.get("m1")];
   writeFileSync(join(root, "silent"), "");
-  const Build = await build(true);
+  const Build = await build("B");
   await open(Build);
   expect(await until(() => was.due > 0)).toBe(true);
   rmSync(join(root, "silent"));
@@ -116,11 +116,88 @@ test("a machine that cannot take the new scripts is read with the old ones, and 
   await open(await build());
   const [old, was] = [folder(), windowState().machines.get("m1")];
   chmodSync(join(root, ".cache/agent-threads"), 0o500);
-  const Build = await build(true);
+  const Build = await build("B");
   await open(Build);
   expect(await until(() => was.due === undefined)).toBe(true);
   const at = H.log.length;
   await open(Build);
   chmodSync(join(root, ".cache/agent-threads"), 0o700);
   expect([folder(), hellos(at)]).toEqual([old, 0]);
+}, 60000);
+
+test("panes that open at once ask the machine once, and one that closes with the question leaves it to the next", async () => {
+  const on = there();
+  await open(await build());
+  const old = folder();
+  let asked = 0;
+  on.hello = (req) => { asked++; return asked === 1 ? new Promise(() => {}) : on.serve(req); };
+  const Build = await build("B");
+  const three = await Promise.all([open(Build), open(Build), open(Build)]);
+  expect(await until(() => asked > 0)).toBe(true);
+  await sleep(300);
+  expect([asked, folder()]).toEqual([1, old]);
+  for (const v of three) v.close();
+  await open(Build);
+  expect(await until(() => folder() !== old)).toBe(true);
+}, 60000);
+
+test("after two updates close together, a late answer to the first one's question does not put its scripts in use", async () => {
+  const on = there();
+  await open(await build());
+  const old = folder();
+  let answer;
+  const held = new Promise((r) => { answer = r; });
+  let first = null;
+  on.hello = async (req) => { first ??= req.hash; if (req.hash === first) await held; return on.serve(req); };
+  await open(await build("B"));
+  expect(await until(() => first)).toBe(true);
+  const Build = await build("C");
+  answer();
+  await sleep(500);
+  expect(folder()).toBe(old);
+  await open(Build);
+  expect(await until(() => folder() !== old)).toBe(true);
+  expect(folder().endsWith(first)).toBe(false);
+}, 60000);
+
+test("a machine forgotten while it is asked keeps what the next look found", async () => {
+  const on = there();
+  await open(await build());
+  const old = folder();
+  let answer;
+  const held = new Promise((r) => { answer = r; });
+  let asked = 0;
+  on.hello = async (req) => { if (++asked === 1) await held; return on.serve(req); };
+  const Build = await build("B");
+  await open(Build);
+  expect(await until(() => asked === 1)).toBe(true);
+  // As a call that could not run there does (main.js forgetMachine).
+  const was = windowState().machines.get("m1");
+  windowState().machines.delete("m1");
+  windowState().asks.by.delete("machine m1");
+  await open(Build);
+  const now = windowState().machines.get("m1");
+  expect(await until(() => now.m)).toBe(true);
+  const { m } = now;
+  answer();
+  await sleep(500);
+  expect([windowState().machines.get("m1") === now, now.m === m, was.m.dir]).toEqual([true, true, old]);
+}, 60000);
+
+test("a machine whose new server does not run is read through the old one, and asked again half a minute later", async () => {
+  const on = there();
+  await open(await build());
+  const [old, was] = [folder(), windowState().machines.get("m1")];
+  expect(was.m.server).toBe(true);
+  on.hello = (req) => (old.endsWith(req.hash) ? on.serve(req) : { code: 5, stdout: "", stderr: "no node\n" });
+  const Build = await build("B");
+  await open(Build);
+  expect(await until(() => was.due > 0)).toBe(true);
+  expect([folder(), was.m.server]).toEqual([old, true]);
+  on.hello = null;
+  windowState().noPack = true;
+  later(31000);
+  await open(Build);
+  expect(await until(() => folder() !== old)).toBe(true);
+  expect([was.m.server, windowState().noPack]).toEqual([true, undefined]);
 }, 60000);

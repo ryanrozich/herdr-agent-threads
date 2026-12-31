@@ -6,32 +6,35 @@
 import { windowState } from "./budget.js";
 
 const AGAIN_MS = 30000;
+// This evaluation of the mod: only the newest one's question counts (by), so a late answer to the one
+// before it never puts older scripts in use.
+const LOAD = {};
 
-// A new evaluation of the mod: each machine is due to be asked. What this
-// computer's scripts are is asked again right away: that answer costs no trip over a network.
+// A new evaluation of the mod: each machine is due to be asked. What this computer's scripts are is
+// asked again right away: that answer costs no trip over a network.
 export function machinesDue() {
-  const w = windowState();
-  // A window whose copy of the scripts before could not send them packed: these may.
-  delete w.noPack;
-  for (const [on, was] of w.machines ?? []) {
-    if (on && was.m) was.due = 0;
-    else w.machines.delete(on);
+  const { machines } = windowState();
+  for (const [on, was] of machines ?? []) {
+    if (on && was.m) Object.assign(was, { due: 0, by: LOAD });
+    else machines.delete(on);
   }
 }
 
 // Asks machine on beside the use of what is known of it (was), once it is due. core: reads the mod's
-// scripts, with their hash. ask: asks the machine, once for the window; null when that was lost, and it is
-// asked again AGAIN_MS later. An answer that gives no scripts to use leaves the old ones in use.
+// scripts, with their hash. ask: asks the machine, once for the window; null when that was lost. It is
+// asked again AGAIN_MS later then, and when its new server does not run and the old one does. An answer
+// that gives no scripts to use leaves the old ones in use.
 export async function askBeside(on, was, core, ask) {
-  if (!(was.due <= Date.now())) return;
+  if (was.by !== LOAD || !(was.due <= Date.now())) return;
   const hash = (await core())?.hash;
   if (!hash) return;
   const m = was.m.dir?.endsWith(`-${hash}`) ? was.m : await ask();
   const w = windowState();
-  if (w.machines?.get(on) !== was || was.due == null) return;
-  if (!m) { was.due = Date.now() + AGAIN_MS; return; }
+  if (w.machines?.get(on) !== was || was.by !== LOAD || was.due == null) return;
+  if (!m || (m.ready && was.m.server && !m.server)) { was.due = Date.now() + AGAIN_MS; return; }
   delete was.due;
   if (!m.ready || m === was.m) return;
   Object.assign(was, { m, at: Date.now() });
+  // Its long replies may come packed now, where the script before could not send them so (main.js rpcOn).
   delete w.noPack;
 }
