@@ -55,6 +55,20 @@ async function open(Build) {
   return v;
 }
 const known = () => windowState().machines.get("m1");
+// The pane is closed and the server ends, unseen: what the pane still does about it, which Herdr ends with
+// the pane, starts nothing and leaves no mark on what the window knows.
+async function gone(v) {
+  const { m: was } = known();
+  const before = { ...was };
+  v.close();
+  H.hcRunHook = async () => ({ code: 1, stdout: "", stderr: "refused\n" });
+  expect(await ended()).toBe(true);
+  await sleep(500);
+  expect(await until(() => ![...windowState().asks.by.keys()].some((k) => k.startsWith("start ")))).toBe(true);
+  H.hcRunHook = null;
+  windowState().serverOffs?.clear();
+  Object.assign(was, before);
+}
 const hashOf = (dir) => dir.split("/core-").at(-1);
 
 // Each server started since goes by the hash of the folder it runs from.
@@ -69,8 +83,7 @@ test("a server started again from the old version's folder goes by that folder's
   const one = await open(await build(false));
   const old = hashOf(known().m.dir);
   expect([servers().length, one.current().srv]).toEqual([1, true]);
-  one.close();
-  expect(await ended()).toBe(true);
+  await gone(one);
   const at = H.terminalStarts.length;
   const Build = await build(true);
   const two = await open(Build);
@@ -88,8 +101,7 @@ test("a server that gave no answer before the update is asked again, and started
   there();
   const one = await open(await build(false));
   const { m: was } = known();
-  one.close();
-  expect(await ended()).toBe(true);
+  await gone(one);
   // As a call it did not answer leaves it (rpcOn).
   Object.assign(was, { server: false, serverWhy: "no answer" });
   const Build = await build(true);
@@ -97,7 +109,33 @@ test("a server that gave no answer before the update is asked again, and started
   const at = H.terminalStarts.length;
   windowState().serverOffs?.clear();
   two.serverCheck(two.testCx);
-  expect(await until(() => was.server)).toBe(true);
-  expect(known().m).toBe(was);
+  expect(await until(() => known().m?.server)).toBe(true);
   namedByFolder(at);
+}, 90000);
+
+test("while the old version's server starts, the new version's start is one of its own", async () => {
+  there();
+  const one = await open(await build(false));
+  const old = hashOf(known().m.dir);
+  await gone(one);
+  const at = H.terminalStarts.length;
+  // The old one's start takes until the new one's has been asked for.
+  let go;
+  const held = new Promise((r) => { go = r; });
+  H.hcRunHook = async (_on, args) => { if (args.some((x) => x.includes(old))) await held; return null; };
+  const Build = await build(true);
+  const two = unsliced(new Build());
+  shown.push(two);
+  two.waitMs = 1000;
+  two.init(H.state.props, makeCx());
+  expect(await until(() => H.terminalStarts.length === at + 1)).toBe(true);
+  // A pane that asks what the machine is meanwhile, as one does once the ten minutes are over.
+  known().at = 0;
+  const three = unsliced(new Build());
+  shown.push(three);
+  three.init(H.state.props, makeCx());
+  expect(await until(() => known().m?.server && hashOf(known().m.dir) !== old)).toBe(true);
+  go();
+  namedByFolder(at);
+  expect(await until(() => servers().length === 2)).toBe(true);
 }, 90000);
