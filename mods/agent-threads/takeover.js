@@ -22,6 +22,11 @@ export function takeSession(v, cx) {
   const { pendingId: _p, ...res } = from.res;
   // One still being read comes too: that pane reads on, or this one once it has closed.
   v.adopt({ ...res, live: !res.ended }, cx);
+  // A Chat opens as after a read of its own (main.js openGate, which arms this only for a session not
+  // read yet): laid out unseen at its end until what it shows is measured, then at the place kept
+  // from the Chat before it, if there is one. Without it that place was looked for before its rows
+  // were there, and the Chat stood at the turn's start.
+  if (v.mem.kind === "chat" && v.current()?.loaded) v.opening = { list: v.sessions, at: Date.now(), painted: false, done: false, pct: null, peek: false, v: null, stats: null, newest: null, mtime: null };
   // Ended as that pane knows it: when, and whether its agent exited or its terminal closed.
   v.res = { ...v.res, ended: res.ended ?? null, endedAt: res.endedAt ?? null };
 }
