@@ -8,6 +8,7 @@
 // The most a person should wait, in ms. test/release-walk.js prints the last release's times beside them.
 export const LIMITS = {
   empty: 1000, // a Chat that takes another one's place has no turns (0.1 s; 2 s and more when it reads them again)
+  away: 1000, // a pane that has shown its session does not show it
   lost: 2000, // the lost answer is the one to the key (0.6 s)
   far: 8000, // and they are on the screen, on a slow link
   inspector: 15000, // and the Inspector beside it
@@ -48,6 +49,16 @@ const open = (m) => m?.mark === "turns" && m.n > 0 && !m.cover;
 const shown = (marks, at, view, f = () => true) => marks.find((m) => m.view === view && m.at >= at && open(m) && f(m));
 // Whether what a view said last still says so: it can show its session and lose it again.
 const stays = (marks, view) => open(marks.filter((m) => m.view === view && m.mark === "turns").at(-1));
+// How long a view that showed its session at from was without it after that, the longest time.
+export function away(marks, view, from) {
+  let most = 0, since = null;
+  for (const m of marks) {
+    if (m.view !== view || !(m.at >= from) || (m.mark !== "turns" && m.mark !== "init")) continue;
+    if (!open(m)) since ??= m.at;
+    else if (since != null) { most = Math.max(most, m.at - since); since = null; }
+  }
+  return most;
+}
 
 // What is wrong with any run, whatever it is for, as a verdict, or null. to: the copies that are judged, when the
 // run has others too (update).
@@ -68,10 +79,16 @@ function broken(marks, to = null) {
   return unclear;
 }
 
+// A judge with that asked first. Work that stopped between two copies is said only when nothing else is wrong.
+const judged = (judge) => (marks, to = null, o) => {
+  const bad = broken(marks, to);
+  if (bad?.ok === false) return bad;
+  const v = judge(marks, to ?? undefined, o);
+  return bad && v.ok !== false ? bad : v;
+};
+
 // The Inspector's key with the Inspector along the bottom, on a slow link, and the first answer lost.
-export function far(marks) {
-  const bad = broken(marks);
-  if (bad) return bad;
+export const far = judged((marks) => {
   const key = steps(marks, "do").find((m) => m.what === "agent-threads.inspector");
   const lost = step(marks, "lost")?.when ?? null;
   if (!key || !marks.some((m) => m === shown(marks, 0, "chat") && m.at < key.at)) return nothing("the Chat did not show its session before the key");
@@ -89,14 +106,16 @@ export function far(marks) {
   if (ms.chat == null || ms.chat > LIMITS.far) return no(`the Chat has its turns again after ${sec(ms.chat)}`, ms);
   if (ms.empty > LIMITS.empty) return no(`the Chat lost its turns and was empty for ${sec(ms.empty)}`, ms);
   if (ms.inspector == null || ms.inspector > LIMITS.inspector) return no(`the Inspector has its turns after ${sec(ms.inspector)}`, ms);
-  for (const view of ["chat", "inspector"]) if (!stays(marks, view)) return no(`the ${view} showed its session and lost it again`, ms);
+  for (const [view, at] of [["chat", chat], ["inspector", insp.at]]) {
+    if (!stays(marks, view)) return no(`the ${view} showed its session and lost it again`, ms);
+    const gone = away(marks, view, at);
+    if (gone > LIMITS.away) return no(`the ${view} showed its session, and then not for ${sec(gone)}`, ms);
+  }
   return yes(`Chat after ${sec(ms.chat)}, Inspector after ${sec(ms.inspector)}`, ms);
-}
+});
 
 // New turns in a session of 3,000 with the Inspector open.
-export function long(marks) {
-  const bad = broken(marks);
-  if (bad) return bad;
+export const long = judged((marks) => {
   const adds = steps(marks, "add");
   const before = marks.filter((m) => open(m) && m.view === "inspector" && m.at < adds[0]?.at).at(-1)?.n;
   if (!adds.length || !before) return nothing("the Inspector did not have the session before the first new turn");
@@ -111,23 +130,23 @@ export function long(marks) {
   for (const view of ["chat", "inspector"]) {
     const last = marks.filter((m) => m.mark === "turns" && m.view === view).at(-1);
     if (!open(last) || last.n !== before + adds.length) return no(`at the end the ${view} ${open(last) ? `has ${last.n} turns, not ${before + adds.length}` : "does not show its session"}`, ms);
+    const gone = away(marks, view, adds[0].at);
+    if (gone > LIMITS.away) return no(`the ${view} did not show its session for ${sec(gone)}`, ms);
   }
   if (ms.turn > LIMITS.turn) return no(`a new turn took ${sec(ms.turn)}`, ms);
   if (ms.picture > LIMITS.picture) return no(`the window stood still for ${sec(ms.picture)}`, ms);
   return yes(`a new turn after ${sec(ms.turn)} at the most, a picture after ${sec(ms.picture)}`, ms);
-}
+});
 
 // Updates to and from the last release with three panes open. to: which copies are judged ("new" or "old").
 // grow: the lines added on the way are the parts of one turn, not a turn each.
-export function update(marks, to = "new", { grow = false } = {}) {
-  const bad = broken(marks, to);
-  if (bad) return bad;
+const updates = judged((marks, to, { grow = false } = {}) => {
   const swaps = steps(marks, "swap"), adds = steps(marks, "add");
   const views = ["chat", "inspector", "pinned"].filter((v) => (shown(marks, 0, v)?.at ?? Infinity) < swaps[0]?.at);
   if (views.length < 3) return nothing(`only ${views.join(" and ") || "no pane"} showed the session before the first update`);
   const had = marks.filter((m) => m.mark === "turns" && m.n > 0 && m.at < Math.min(swaps[0].at, adds[0]?.at ?? Infinity)).at(-1).n;
   const ms = { update: 0, all: 0, turn: 0 };
-  let judged = 0;
+  let count = 0;
   for (const [i, swap] of swaps.entries()) {
     if (!swap.what.startsWith(to)) continue;
     const until = swaps[i + 1]?.at ?? Infinity;
@@ -140,6 +159,8 @@ export function update(marks, to = "new", { grow = false } = {}) {
       const drawn = init && shown(own, init.at, view, (m) => m.n >= had);
       if (!drawn) return no(`after the update to ${swap.what} the ${view} never showed its session`, ms);
       if (!stays(own, view)) return no(`after the update to ${swap.what} the ${view} showed its session and lost it again`, ms);
+      const gone = away(own, view, drawn.at);
+      if (gone > LIMITS.away) return no(`after the update to ${swap.what} the ${view} showed its session, and then not for ${sec(gone)}`, ms);
       ms.update = Math.max(ms.update, drawn.at - init.at);
       ms.all = Math.max(ms.all, drawn.at - swap.at);
       // What was written since is there too: the turn, or the running turn's call.
@@ -151,9 +172,9 @@ export function update(marks, to = "new", { grow = false } = {}) {
         ms.turn = Math.max(ms.turn, there.at - Math.max(add.at, drawn.at));
       }
     }
-    judged++;
+    count++;
   }
-  if (!judged) return nothing(`no update to a ${to} copy`);
+  if (!count) return nothing(`no update to a ${to} copy`);
   // Nothing twice and nothing left out, at the end of the last one.
   const n = had + (grow ? 1 : adds.length);
   if (adds.length && swaps.at(-1).what.startsWith(to)) for (const view of views) {
@@ -161,16 +182,15 @@ export function update(marks, to = "new", { grow = false } = {}) {
     if (last?.n !== n || !last.done) return no(`at the end the ${view} has ${last?.n} turns${last?.done ? "" : ", the last one running"}, not ${n}`, ms);
   }
   const times = `${sec(ms.update)} at the most until every pane showed its session${adds.length ? `, new work after ${sec(ms.turn)}` : ""}`;
-  const say = `${judged} updates, ${times}`;
+  const say = `${count} updates, ${times}`;
   if (ms.all > LIMITS.all) return no(`${say}, and ${sec(ms.all)} from the update on`, ms);
   if (ms.update > LIMITS.update || ms.turn > LIMITS.turn) return no(say, ms);
-  return { ...yes(`no fault seen in ${judged} updates: ${times}`, ms), seen: judged };
-}
+  return { ...yes(`no fault seen in ${count} updates: ${times}`, ms), seen: count };
+});
+export const update = (marks, to = "new", o = {}) => updates(marks, to, o);
 
 // A link pressed and text copied, with a pointer and keys. want: { link, text } for each place by its name.
-export function links(marks, want) {
-  const bad = broken(marks);
-  if (bad) return bad;
+export const links = (marks, want) => judged(() => {
   const said = [];
   for (const m of steps(marks, "press")) {
     if (!m.opened.length) return no(`a press on the link in ${m.what} opened nothing`);
@@ -184,4 +204,4 @@ export function links(marks, want) {
   const places = Object.keys(want);
   const missed = places.flatMap((p) => [`link in ${p}`, `text in ${p}`]).filter((s) => !said.includes(s));
   return missed.length ? nothing(`not tried: ${missed.join(", ")}`) : yes(`link and text in ${places.join(", ")}`);
-}
+})(marks);

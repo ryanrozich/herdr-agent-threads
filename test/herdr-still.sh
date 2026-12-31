@@ -142,14 +142,24 @@ SCENE=${HERDR_STILL_SCENE:-}
 # shellcheck source=test/walk/scene.sh
 [ -z "$SCENE" ] || { . "$SCENE"; scene_home; }
 
-while [ -e "$X11/X$n" ] && [ $n -lt 140 ]; do n=$((n + 1)); done
-Xvfb ":$n" -screen 0 "$((W + 80))x$((H + 80))x24" -nolisten tcp > "$R/xvfb.log" 2>&1 3>&- &
-XPID=$!
-i=0
-while [ ! -e "$X11/X$n" ]; do
-  i=$((i + 1))
-  [ $i -le 20 ] || fail "the virtual display :$n did not start: $(tail -3 "$R/xvfb.log")"
-  sleep 0.5
+# Another run can take the number between the look and the start. The display is ours when its lock names
+# our own process: a scene presses and types there. Taken by another, the next free number is tried.
+display() {
+  while [ -e "$X11/X$n" ] && [ $n -lt 140 ]; do n=$((n + 1)); done
+  Xvfb ":$n" -screen 0 "$((W + 80))x$((H + 80))x24" -nolisten tcp > "$R/xvfb.log" 2>&1 3>&- &
+  XPID=$!
+  i=0
+  until [ -e "$X11/X$n" ] && [ "$(cat "${X11%/*}/.X$n-lock" 2> /dev/null | tr -d ' ')" = "$XPID" ]; do
+    i=$((i + 1))
+    kill -0 "$XPID" 2> /dev/null || { XPID=""; return 1; }
+    [ $i -le 20 ] || fail "the virtual display :$n did not start: $(tail -3 "$R/xvfb.log")"
+    sleep 0.5
+  done
+}
+tries=0
+until display; do
+  tries=$((tries + 1))
+  [ $tries -lt 5 ] || fail "the virtual display :$n did not start: $(tail -3 "$R/xvfb.log")"
 done
 
 # In the run's folder: the core it starts names only the rig in its command line, but keeps the

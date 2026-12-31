@@ -224,7 +224,12 @@ case "$1 $2" in
 esac
 exit 0`);
   stub(bin, "uname", 'echo "${STUB_OS:-Linux}"');
-  stub(bin, "Xvfb", `touch "$HERDR_STILL_X11/X\${1#:}"; exec sleep 30`);
+  // As the real one does: a lock with its own number beside the socket, and no start on a display that is taken.
+  // With the file "race" another run takes the number between the look and the start.
+  stub(bin, "Xvfb", `n=\${1#:}; l="$HERDR_STILL_X11/../.X$n-lock"
+[ -e "$HERDR_STILL_X11/../race" ] && { rm "$HERDR_STILL_X11/../race"; echo 1 > "$l"; touch "$HERDR_STILL_X11/X$n"; echo $n > "$HERDR_STILL_X11/../taken"; }
+[ -e "$l" ] && { echo "Server is already active for display $n" >&2; exit 1; }
+printf '%10d\\n' $$ > "$l"; touch "$HERDR_STILL_X11/X$n"; exec sleep 30`);
   return { d, rig, bin };
 }
 function still(args, f, env = {}) {
@@ -314,6 +319,18 @@ test("herdr-still.sh with a fake Herdr: a still after its --do commands, and a f
 // The mod check goes by the command's own name: a report under another name fails, a command
 // with an argument is checked by the part before the colon, and a command that names this mod
 // with a leading space or in capitals still takes the check.
+test("herdr-still.sh takes the next display when another run took its number first, and never uses that one's", () => {
+  const f = fakeRig();
+  writeFileSync(join(f.d, "race"), "");
+  const out = join(f.d, "a.png");
+  const r = still([fx, out], f);
+  expect([r.status, existsSync(out)]).toEqual([0, true]);
+  const taken = Number(readFileSync(join(f.d, "taken"), "utf8"));
+  // Its version is asked before there is a display, and opens nothing.
+  const used = new Set(readFileSync(join(f.d, "env.log"), "utf8").trim().split("\n").filter((l) => !l.endsWith(" --version")).map((l) => l.split(" ")[0]));
+  expect([...used]).toEqual([`:${taken + 1}`]);
+});
+
 test("herdr-still.sh checks a mod command by its own name, whatever its spacing or case", () => {
   const f = fakeRig();
   // One the pane reports under another name: exit 1, no still.

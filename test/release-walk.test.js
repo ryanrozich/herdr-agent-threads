@@ -109,6 +109,29 @@ test("update: what is written on the way is in every pane, once", () => {
   expect(run(() => [[301, 0, false], [301, 0, false], [301, 0, true]], { grow: true }).ok).toBe(false);
 });
 
+test("a pane that showed its session and then goes empty for a time is not right, though it comes back", () => {
+  const put = (marks, ...more) => [...marks, ...more].sort((a, b) => a.at - b.at);
+  const gone = (say, from, ms) => [say(from, "turns", { n: null }), say(from + ms, "turns", { n: 300, cover: false })];
+  for (const [say, view] of [[chat, "chat"], [insp, "inspector"]]) {
+    expect(far(put(farRun(900), ...gone(say, 33000, LIMITS.away))).ok).toBe(true);
+    expect(far(put(farRun(900), ...gone(say, 33000, 20000))).say).toBe(`the ${view} showed its session, and then not for 20.0 s`);
+  }
+  const back = (ms) => put(updateRun({ new1: 10, old2: 10 }), ...gone(chat, 22000, ms));
+  expect(update(back(LIMITS.away)).ok).toBe(true);
+  expect(update(back(15000)).say).toBe("after the update to new1 the chat showed its session, and then not for 15.0 s");
+  // The other copy's time is not this one's.
+  expect(update(back(15000), "old").ok).toBe(true);
+  const l = (ms) => long(put(longRun(700), { ...chat(60000, "turns"), n: null }, chat(60000 + ms, "turns", { n: 3001 })));
+  expect([l(LIMITS.away).ok, l(9000).say]).toEqual([true, "the chat did not show its session for 9.0 s"]);
+});
+
+test("work that stopped between two copies hides no fault that is clear", () => {
+  const stop = { stopped: "interrupted", after: { mod: "new1", at: 21000 } };
+  const run = updateRun({ new1: 10, old2: 10 });
+  expect(update([...run, stop]).ok).toBe(null);
+  expect(update([...run.filter((m) => !(m.mod === "new1" && m.view === "chat" && m.mark === "turns")), stop])).toMatchObject({ ok: false, say: "after the update to new1 the chat never showed its session" });
+});
+
 test("a number is read as the pane writes it", () => {
   expect(lines({ at: 2, mark: "turns", n: "3,001" }, { at: 1, mark: "turns", n: null }, { at: 3, mark: "turns", n: "…" }).map((m) => m.n)).toEqual([null, 3001, Number.NaN]);
 });
