@@ -151,10 +151,12 @@ function hcSplit(t) {
 // The messages in a peer prompt, as [name, attributes, text], the way
 // /<(agent-message|teammate-message)\b([^>]*)>([\s\S]*?)(?:<\/\1>|$)/g matches them: each
 // opening tag, then its text up to the first closing tag of the same name or the end. Another
-// session's tag counts only where Claude Code writes it, at the start of a line, and so does its
-// closing tag when there is one there: a message may name either in its text.
+// session's tag counts only where Claude Code writes it: at the start of a line, the first message
+// right under its heading (HEADED). So does its closing tag when there is one there. A message may
+// name either in its text, and one with no tags of its own (Codex) may show a whole example.
 const SESSION_TAG = "cross-session-message";
 const PEER_TAGS = ["agent-message", "teammate-message", SESSION_TAG];
+const HEADED = /^(?:(?:Another Claude session|A peer session)[^\n]*\n)?\s*$/;
 function tagAt(t, name, pos) {
   if (name !== SESSION_TAG) return t.indexOf(`<${name}`, pos);
   if (pos === 0 && t.startsWith(`<${name}`)) return 0;
@@ -178,6 +180,7 @@ function peerMsgs(t) {
     const at = next[k];
     const after = at + 1 + name.length;
     if (after < t.length && WORD.test(t[after])) { pos = at + 1; continue; }
+    if (name === SESSION_TAG && !out.length && !HEADED.test(t.slice(0, at))) { next[k] = -1; continue; }
     const gt = t.indexOf(">", after);
     if (gt < 0) break;
     const line = name === SESSION_TAG && ownLine ? t.indexOf(`\n</${name}>`, gt) : -1;
@@ -190,24 +193,31 @@ function peerMsgs(t) {
 }
 // Claude Code's notices for the model on a message that may repeat what other people wrote: a tag,
 // a line break and one sentence, given here by how it begins. BEFORE stand before an agent's
-// reply, one or both, with or without an empty line after; AFTER stands after the message another
-// session sent. unnoticed gives the message without them. The same words anywhere else are the
-// agent's own and stay, and so does a notice with nothing beside it.
+// reply, with or without an empty line after; AFTER stand after the message another session sent.
+// One or both may be there, in any order. unnoticed gives the message without them. The same words
+// anywhere else are the agent's own and stay, and so does a notice with nothing beside it.
 const RELAY = "<artifact-content-authored-by-others/>\n";
-const BEFORE = [[RELAY, "This agent read Artifact content written by people other than you"], ["<remote-control-device-report/>\n", "This agent read text marked as coming from a Remote Control session"]];
-const AFTER = "The session that sent this message has handled Artifact content written by people other than you";
+const DEVICE = "<remote-control-device-report/>\n";
+const BEFORE = [[RELAY, "This agent read Artifact content written by people other than you"], [DEVICE, "This agent read text marked as coming from a Remote Control session"]];
+const AFTER = [[RELAY, "The session that sent this message has handled Artifact content written by people other than you"], [DEVICE, "The session that sent this message has handled text marked as coming from a Remote Control session"]];
 function unnoticed(text, session) {
   let t = text;
-  for (const [tag, says] of BEFORE) {
-    if (!t.startsWith(tag) || !t.slice(tag.length, tag.length + 200).trimStart().startsWith(says)) continue;
-    const end = t.indexOf("\n", tag.length);
-    t = end < 0 ? "" : t.slice(end).trim();
+  const left = [...(session ? AFTER : BEFORE)];
+  // Where the notice stands: its start after a message, its end before one; -1 when it is not there.
+  const place = ([tag, says]) => {
+    if (session) {
+      const at = t.lastIndexOf(`\n${tag}${says}`);
+      return at < 0 || t.includes("\n", at + 1 + tag.length) ? -1 : at;
+    }
+    return t.startsWith(tag) && t.slice(tag.length, tag.length + 200).trimStart().startsWith(says) ? t.indexOf("\n", tag.length) : -1;
+  };
+  for (;;) {
+    const k = left.findIndex((n) => place(n) >= 0);
+    if (k < 0) return t || text;
+    const at = place(left[k]);
+    t = (session ? t.slice(0, at) : t.slice(at)).trim();
+    left.splice(k, 1);
   }
-  if (session) {
-    const at = t.lastIndexOf(`\n${RELAY}${AFTER}`);
-    if (at >= 0 && !t.includes("\n", at + 1 + RELAY.length)) t = t.slice(0, at).trim();
-  }
-  return t || text;
 }
 // What a teammate's hand-off carries. When a teammate ends its turn, Claude Code sends the
 // session that started it a record, not plain text: {"type":"idle_notification","from":…,
