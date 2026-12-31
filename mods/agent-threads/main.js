@@ -3445,7 +3445,7 @@ export default class Threads extends View {
             rd.size = c.size;
             // More of the file is to come after this chunk: no figure is of the whole session until
             // the read is at its end (endwin.js totalsOf). OpenCode's sizes count turns, and a call
-            // reads OC_WINDOW of them at most. Not for a call that found no whole line.
+            // reads OC_WINDOW of them, or all that wait. Not for a call that found no whole line.
             if (rd === s && c.used > 0 && rd.offset + (harnessOfFile(s.file) === "opencode" ? OC_WINDOW : chunk) < c.size) s.behind = true;
             // From here until the offset moves, rd holds part of this chunk.
             rd.partial = true;
