@@ -1665,8 +1665,11 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     for (const send of live) send("SIGKILL");
   }
 
-  // Whether a follow waits or an index is being built (the daemon does not idle out meanwhile).
-  const waiting = () => index.busy() || [...sessions.values()].some((e) => e.follows.size > 0);
+  // building: whether a search index is being built. waiting: that, or a follow or a subscription holds
+  // a session. The daemon stays while an index is built, and while a client that follows a session is
+  // there (daemon.js idled).
+  const building = () => index.busy();
+  const waiting = () => building() || [...sessions.values()].some((e) => e.follows.size > 0);
 
   // How many sessions it holds now, and how many of them hold a tail.
   const count = () => sessions.size;
@@ -1682,5 +1685,5 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
   // What a session's search index is doing (tests and the bench), or null for one not held.
   const searchIndexOf = (file) => { const e = [...sessions.values()].find((x) => x.file === file); return e ? index.stateOf(e) : null; };
 
-  return { handle, connection, close, waiting, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
+  return { handle, connection, close, waiting, building, count, held, kept, exportsKept, tails, subscribe, gen: GEN, sleep, searchIndexOf };
 }
