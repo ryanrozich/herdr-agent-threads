@@ -45,6 +45,22 @@ test("the golden file is what make-golden.js writes", async () => {
   expect(format(await run())).toBe(readFileSync(GOLDEN, "utf8"));
 }, RUN_MS);
 
+// In one long line, any two changes to what hello answers would clash.
+test("a hello in the golden file has one op and one capability to a line, and reads back as the line the server sent", async () => {
+  const text = readFileSync(GOLDEN, "utf8");
+  const lines = text.split("\n");
+  const hellos = parse(text).filter((g) => parsed(g.reply)?.ok?.ops);
+  expect(hellos.length).toBe(4);
+  for (const op of OPS) expect([op, lines.filter((l) => l.replace(/^.*"ops":\[/, "  ,") === `  ,"${op}"`).length]).toEqual([op, hellos.length]);
+  for (const name of Object.keys(parsed(hellos[0].reply).ok.capabilities)) expect([name, lines.filter((l) => l.replace(/^.*"capabilities":\{/, "  ,").startsWith(`  ,"${name}":{`)).length]).toEqual([name, hellos.length]);
+  for (const g of hellos) expect(g.reply).toBe(JSON.stringify(parsed(g.reply)));
+  // Text that looks like the reply's own marks is not taken for them.
+  const reply = '{"id":1,"v":1,"ok":{"a":"x,\\"]},{[","ops":["one","t,w]o"],"capabilities":{"one":{"rev":1,"max":[2,3]}},"pushes":[]}}';
+  const pair = { note: "n", request: "{}", reply, pushes: ['{"v":1,"push":"x"}'], ws: false };
+  expect(format([pair]).split("\n").filter((l) => l.startsWith("  ")).length).toBe(7);
+  expect(parse(format([pair]))).toEqual([pair]);
+});
+
 test("the golden file has a reply for every op and an error of every code a request can cause", () => {
   const golden = readGolden().filter((g) => !g.conn);
   // One connection that never says hello, and one that does.

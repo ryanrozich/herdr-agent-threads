@@ -10,6 +10,9 @@
 // "= " on a connection of its own. Four values differ by machine and are written as names:
 // $FILE (the transcript's path, in requests and replies), $NODE and $PID (hello's node and pid),
 // and $NOW (the server's clock in the reply of agents).
+// hello's reply goes on over lines that start with two spaces, one for each op and capability,
+// so two changes to it clash only where they change the same place. Without the line breaks
+// and those spaces it is the line the server sent, and that is what the test compares.
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -274,7 +277,23 @@ export async function run(steps = null) {
   return out;
 }
 
-const block = (p) => (p.conn ? `= ${p.note}\n` : `# ${p.note}\n> ${p.request}\n${p.reply == null ? "" : `< ${p.reply}\n`}${p.pushes.map((x) => `! ${x}\n`).join("")}`);
+// hello's reply in pieces: a new one before each member of the reply and of its lists and maps,
+// and before the end of each of these. Joined, they are the reply again.
+function pieces(reply) {
+  let ops = null;
+  try { ops = JSON.parse(reply).ok?.ops; } catch {}
+  if (!ops) return [reply];
+  const out = [""];
+  let depth = 0;
+  for (const [t] of reply.matchAll(/"(?:[^"\\]|\\.)*"|[^"]/g)) {
+    if ((t === "," && (depth === 2 || depth === 3)) || ((t === "]" || t === "}") && depth === 3)) out.push("");
+    if (t === "{" || t === "[") depth++;
+    if (t === "}" || t === "]") depth--;
+    out[out.length - 1] += t;
+  }
+  return out;
+}
+const block = (p) => (p.conn ? `= ${p.note}\n` : `# ${p.note}\n> ${p.request}\n${p.reply == null ? "" : `< ${pieces(p.reply).join("\n  ")}\n`}${p.pushes.map((x) => `! ${x}\n`).join("")}`);
 export const format = (pairs) => pairs.map(block).join("\n");
 export function parse(text) {
   const out = [];
@@ -286,6 +305,7 @@ export function parse(text) {
     else if (line.startsWith("= ")) { ws = true; out.push({ note: line.slice(2), conn: true }); }
     else if (line.startsWith("> ")) out.push({ note, request: line.slice(2), reply: null, pushes: [], ws });
     else if (line.startsWith("< ") && last && !last.conn) last.reply = line.slice(2);
+    else if (line.startsWith("  ") && last?.reply != null) last.reply += line.slice(2);
     else if (line.startsWith("! ") && last && !last.conn) last.pushes.push(line.slice(2));
   }
   return out;
