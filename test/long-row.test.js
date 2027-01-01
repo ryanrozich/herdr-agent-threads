@@ -4,7 +4,7 @@
 import { afterEach, test, expect } from "bun:test";
 
 import { H, fixture, pane, setup, makeCx, theme } from "./render-harness.js";
-import { mdChunks } from "../mods/agent-threads/ui.js";
+import { mdChunks, ROW, rowHeight } from "../mods/agent-threads/ui.js";
 
 setup();
 // After the harness, which stands in for Herdr's own modules.
@@ -18,12 +18,13 @@ const TEXT = Array.from({ length: 350 }, (_, i) => para(i)).join("\n\n");
 const H_ROW = 77400;
 
 // The pane with one long reply among its rows, drawn with the row's top y px under the list's top.
-async function longPane(high = H_ROW, md = TEXT) {
+async function longPane(high = H_ROW, md = TEXT, ask = null) {
   const { v } = await pane(fixture("--extra", "2"));
   const rows = v.rows().slice();
   const i = rows.findIndex((r) => r.kind === "turn" && r.shape?.md);
   expect(i).toBeGreaterThanOrEqual(0);
   const r = rows[i] = { ...rows[i], shape: { ...rows[i].shape, md } };
+  if (ask) { r.turn = { ...r.turn, prompt: ask.text }; r.shape.p = ask.lines; }
   const slots = rows.map((_, k) => (k === i ? high : 40));
   v.listH = 800;
   v.noteTopDay = () => {}; // asks for a draw of its own here, as the place is set by hand
@@ -42,6 +43,7 @@ async function longPane(high = H_ROW, md = TEXT) {
       words,
       longest: words.reduce((a, w) => (w.length > a.length ? w : a), ""),
       end: v.plainAt.foot,
+      heights: own.filter((e) => e[0] === "h").map((e) => e[1]),
     };
   };
   const stop = (lite) => { v.drawingRow = { key: r.key, lite }; };
@@ -282,4 +284,47 @@ test("a reply with a wide table stays whole in its plain form until each of its 
   c.stop(false);
   got = c.draw(-H_ROW / 4);
   expect([got.views, got.words.filter((w) => w.length > 300).length]).toEqual([0, 1]);
+});
+
+test("a long message over a long reply does not push the plain text out of the view", async () => {
+  const lines = 400;
+  const ask = { lines, text: Array.from({ length: lines }, (_, i) => `Ask ${i}. ${"please look at the cart page ".repeat(2)}`).join("\n") };
+  const c = await longPane(H_ROW, TEXT, ask);
+  // What stands over the reply: the height of a closed row with no reply, less what comes under one.
+  const over = rowHeight(lines, 0, 0, c.v.rt().line, Boolean(c.r.turn.agent)) - ROW.GAP - ROW.ACTS - ROW.PAD_B;
+  expect(over).toBeGreaterThan(8000);
+  c.stop(false);
+  c.draw(-over);
+  expect(c.v.plainAt.over).toBe(over);
+  for (let y = -over; y > -H_ROW + 1600; y -= 1700) {
+    const got = c.draw(y);
+    expect(got.end).toBe(false);
+    // The text starts just over the view, and is the reply's at that place (pad may be the row's own PAD_T).
+    const top = y + over + got.pad;
+    expect([y, top <= ROW.PAD_T, top > -800]).toEqual([y, true, true]);
+    const part = Number(/Part (\d+)/.exec(got.longest)[1]);
+    // Near the end it starts earlier, so that it fills the view.
+    const place = (-y - over) / (H_ROW - over);
+    if (place < 0.93) expect(Math.abs(part / 350 - place)).toBeLessThan(0.02);
+  }
+  // Stopped in its plain form too: the message stands at its place, and the reply under it.
+  c.stop(true);
+  for (let y = -40; y > -over; y -= 1300) {
+    const got = c.draw(y);
+    const words = got.words.filter((w) => w.length > 300);
+    expect(words.length).toBe(2);
+    expect(got.heights).toContain(over);
+    const first = Number(/Ask (\d+)/.exec(words[0])[1]);
+    const seen = (-y / over) * lines;
+    expect([y, first <= seen, first > seen - 45 || seen > 0.5 * lines]).toEqual([y, true, true]);
+    expect(words[1].startsWith(para(0))).toBe(true);
+  }
+  // At the row's foot only the reply's end.
+  const foot = c.draw(-H_ROW + 700);
+  expect([foot.end, foot.words.filter((w) => w.length > 300).length]).toEqual([true, 1]);
+  // A message folded to one line is another row: only the work line stands over the reply.
+  c.r.fold = "folded";
+  const folded = c.draw(-40);
+  expect(c.v.plainAt.over).toBe(ROW.GAP + ROW.LINE + ROW.GAP);
+  expect(folded.words.some((w) => w.includes("Ask "))).toBe(false);
 });

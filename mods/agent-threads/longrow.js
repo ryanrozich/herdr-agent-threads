@@ -8,7 +8,7 @@
 import { div } from "gpui-kit";
 import { theme } from "herdr";
 import { now } from "./shared.js";
-import { endsFence, escapeDollars, FENCE, mdChunks, PIPE_ROW, splitTables, TABLE_RULE } from "./ui.js";
+import { endsFence, escapeDollars, FENCE, mdChunks, PIPE_ROW, ROW, splitTables, TABLE_RULE } from "./ui.js";
 
 const STEP = 10000; // characters split in one go; up to half as many more stay whole
 const LINE = 32; // what a line costs beside its characters, in characters: short code lines cost by the line
@@ -83,27 +83,47 @@ export function plainPlace(p, x, i, slots, h) {
   const H = p.listH || 800;
   const y = p.slotPre(slots)[i] - p.offNow();
   const long = textOf(x).length > LONG;
-  p.plainAt = { y, h, H, long, drawn: false, foot: !long || (y < 0 && y + h < 2 * H) };
+  p.plainAt = { y, h, H, long, over: long ? overReply(p, x) : 0, drawn: false, foot: !long || (y < 0 && y + h < 2 * H) };
   return p.plainAt;
 }
 
-// A Markdown text as plain text. Of a long row only a part from just over the view on, placed by
-// its share of the row's height. As much as one draw takes, not by the row's share of characters:
-// a code block of short lines makes the row high, and the prose beside it then ended over the view.
-export function plainMd(p, md) {
-  const text = String(md ?? "");
-  const el = div().w_full().text_color(theme().foreground);
-  const a = p.plainAt;
-  if (!a?.long || text.length <= LONG) return el.child(text);
-  a.drawn = true;
-  if (a.foot) return el.child(text.slice(-PLAIN_MAX));
-  const share = Math.min(1, Math.max(0, -a.y - a.H / 4) / a.h);
+// What stands over the reply in its row (rowItem): the message with the strip under it, and the
+// work line. The reply's place is told from there, or a long message pushed it out of the view.
+function overReply(p, x) {
+  if (!x.shape) return 0;
+  const strip = p.stripTop(x); // null: no message in this row
+  return (strip == null ? ROW.GAP : strip + ROW.META + ROW.GAP) + ROW.LINE + ROW.GAP;
+}
+
+// The part of a long text from just over the view on, placed by its share of the text's height h,
+// whose top is y under the list's top. As much as one draw takes, not by the share of characters
+// that fits: a code block of short lines makes the text high, and the prose beside it then ended
+// over the view.
+function partInView(el, text, y, h, H) {
+  if (text.length <= PLAIN_MAX) return el.child(text);
+  const share = Math.min(1, Math.max(0, -y - H / 4) / h);
   const to = Math.floor(share * text.length);
   const nl = text.lastIndexOf("\n", to) + 1;
   const from = to - nl > LINE_BACK ? to : nl;
-  return el.pt(Math.round((from / text.length) * a.h)).child(text.slice(Math.min(from, text.length - PLAIN_MAX), from + PLAIN_MAX));
+  return el.pt(Math.round((from / text.length) * h)).child(text.slice(Math.min(from, text.length - PLAIN_MAX), from + PLAIN_MAX));
+}
+const plain = () => div().w_full().text_color(theme().foreground);
+
+// A Markdown text as plain text, of a long row only the part in view.
+export function plainMd(p, md) {
+  const text = String(md ?? "");
+  const a = p.plainAt;
+  if (!a?.long || text.length <= LONG) return plain().child(text);
+  a.drawn = true;
+  return a.foot ? plain().child(text.slice(-PLAIN_MAX)) : partInView(plain(), text, a.y + a.over, a.h - a.over, a.H);
 }
 
 // A row stopped in its plain form too: nothing, but for a long one its text alone, since a blank
-// one leaves the reader with an empty list.
-export const barest = (p, x) => (p.plainAt.long ? p.readBlock(div()).child(plainMd(p, textOf(x))) : div());
+// one leaves the reader with an empty list. Its message as well, in the height it has.
+export function barest(p, x) {
+  const a = p.plainAt;
+  if (!a.long) return div();
+  const ask = x.fold === "folded" ? "" : String(x.turn?.prompt ?? "");
+  return p.readBlock(div()).when(a.over > 0 && !a.foot, (el) => el.child(partInView(plain().h(a.over).overflow_hidden(), ask, a.y, a.over, a.H)))
+    .child(plainMd(p, textOf(x)));
+}
