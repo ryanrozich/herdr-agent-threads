@@ -81,7 +81,7 @@ test("a Pi call with an id of 1,001 characters keeps no id", () => {
 
 test("a Pi call whose id has a quote, a backslash, a space or a control character keeps no id, and the detail's script refuses it", () => {
   for (const id of ['call"a', "call\\a", "call a", "call\ta", "call\na", "call\u0001a", "call\u007fa"]) {
-    const session = [user(1, "Go"), said(2, [call("good", "ls"), call(id, "pwd")], "toolUse"), result(3, "good"), result(4, id, "no", { isError: true }), said(5, ["Done."])];
+    const session = [user(1, "Go"), said(2, [call("good", "ls"), call(id, "date")], "toolUse"), result(3, "good"), result(4, id, "no", { isError: true }), said(5, ["Done."])];
     const f = file(session);
     expect(group(read(f, sameEvents(f))).ids).toEqual(["good", null]);
     for (const nojq of ["0", "1"]) expect(detail(f, id, nojq)).toEqual({ code: 2, err: "bad call id", parts: [] });
@@ -90,8 +90,8 @@ test("a Pi call whose id has a quote, a backslash, a space or a control characte
 
 test('an OpenCode group keeps no id with "+", "/" or "=", so its other calls are still read', () => {
   const o = store();
-  o.reply(o.prompt(0, "Fix the rounding"), 100, 3000, [{ input: { command: "ls" }, output: "src" }, { input: { command: "pwd" }, output: "/home/dev/shop" }]);
-  o.db.run("update part set data = json_set(data, '$.callID', 'call+a/b=') where json_extract(data, '$.state.input.command') = 'pwd'");
+  o.reply(o.prompt(0, "Fix the rounding"), 100, 3000, [{ input: { command: "ls" }, output: "src" }, { input: { command: "date" }, output: "Friday" }]);
+  o.db.run("update part set data = json_set(data, '$.callID', 'call+a/b=') where json_extract(data, '$.state.input.command') = 'date'");
   const ids = group(readStore(o)).ids;
   expect(ids).toEqual([expect.stringMatching(/^call_\d+$/), null]);
   const r = spawnSync("sh", [calls, o.file, "opencode", ...ids.filter(Boolean)], { encoding: "utf8" });
