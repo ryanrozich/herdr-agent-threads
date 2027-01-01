@@ -6,8 +6,8 @@
 // the same connection has in flight, and closing the connection ends all of them.
 //
 // Each session is built as the mod's own reader builds it (main.js Threads.read), from the
-// same extractors, and nothing of the budget: the server only reads transcripts and writes
-// nothing. A Claude Code transcript is read in this process (extract.js), the rest, and what
+// same extractors, and nothing of the budget: the server only reads transcripts, and
+// the one file of a person's it writes is the mod's pins.json (pins.js). A Claude Code transcript is read in this process (extract.js), the rest, and what
 // that leaves, by the scripts run as child processes.
 import { spawn } from "node:child_process";
 import { readFile, statSync } from "node:fs";
@@ -30,7 +30,7 @@ import { createExports } from "./export.js";
 import { agentEvent, createAgents, cutOf } from "./agents.js";
 import { createCodexAgents } from "./agents-codex.js";
 import { opencodeAgents } from "./agents-opencode.js";
-import { pinsKey, pinsOf, pinsRead } from "./pins.js";
+import { pinsKey, pinsOf, pinsRead, savePins } from "./pins.js";
 import { readThinking, seekArgs, thinkArgs, thinkChunks, thinkingWire, PROMPT_HEAD } from "../core/thinking.js";
 import { forkOffset, newSteps, readSteps, stepsWire, subFile } from "../core/steps.js";
 import { claudePaths, findSession, foundWire, labelOf } from "../core/locate.js";
@@ -1264,6 +1264,16 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
     const line = JSON.stringify(reply(req.id, { pins: got.pins, version: got.version }, req.v));
     return Buffer.byteLength(line) + 1 <= CAP ? line : JSON.stringify(failure(req.id, "read_failed", "the session's pins are over the reply limit", req.v));
   }
+  // One at a time, by the lock on the file (pins.js), so of two saves at one version the second
+  // finds the first's.
+  async function pinsSave(req, signal) {
+    let got = null;
+    try { got = await savePins(appHome, pinsKey(req), req.version, req.pins, now(), { signal }); } catch (err) { got = { error: `pins.json cannot be saved (${err.code ?? "no code"})` }; }
+    if (got.none) return JSON.stringify(failure(req.id, "bad_request", "this machine has no Herdr folder to keep pins in", req.v));
+    if (got.error) return JSON.stringify(failure(req.id, "read_failed", got.error, req.v));
+    if (got.stale) return JSON.stringify(failure(req.id, "conflict", `the pins changed: they are at version ${got.stale}`, req.v, { version: got.stale }));
+    return JSON.stringify(reply(req.id, { pins: got.pins, version: got.version }, req.v));
+  }
 
   // Which session an agent process is in (core/locate.js), by the lookup a pane runs for its own
   // terminal. Its scripts end with the request, and none starts after it.
@@ -1781,7 +1791,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       }
       const id = idOf(req);
       const v = versionOf(req);
-      const bad = check(req);
+      // A fault in the check is an answer too: a throw here would end the process.
+      let bad = null;
+      try { bad = check(req); } catch (err) { bad = { code: "bad_request", message: `the request cannot be checked: ${String(err?.message ?? err).slice(0, READ_ERR_CHARS)}` }; }
       if (bad) {
         const { code, message, ...more } = bad;
         return JSON.stringify(failure(id, code, message, v, more));
@@ -1825,6 +1837,7 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
           case "steps": return steps(req, signal);
           case "export": return exports.answer(req, signal);
           case "pins": return pins(req);
+          case "pins.save": return pinsSave(req, signal);
           case "locate": return locate(req, signal);
           case "agents": return agents(req, signal);
         }

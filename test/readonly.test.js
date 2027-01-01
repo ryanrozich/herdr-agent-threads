@@ -48,6 +48,16 @@ const IMAGE_CACHE_WRITES = [
   /^echo "\$old" \| while IFS= read -r f; do rm -f "\$f"; done$/,
 ];
 
+// The only file-changing lines pinlock.sh may have: the lock folder beside pins.json on this
+// computer, with the one empty file that names its holder.
+const PIN_LOCK_WRITES = [
+  'rm "$lock/$token" 2> /dev/null && rmdir "$lock" 2> /dev/null',
+  'if touch "$lock/$token" 2> /dev/null; then',
+  'is_old && rm -f "$lock" 2> /dev/null',
+  '[ -n "$name" ] && rm -f "$lock/$name" 2> /dev/null',
+  'rmdir "$lock" 2> /dev/null',
+];
+
 // The mod's one write on another machine (remote.js BOOT): the reader's scripts, into
 // <home>/.cache/agent-threads/core-<hash>/ there and nowhere else. This exact line, in remote.js.
 const REMOTE_BOOT = `export const BOOT = 'd=$1 h=$2; shift 2; case $h in "" | *[!0-9a-f]*) exit 2 ;; esac; case $d in /*/.cache/agent-threads/core-"$h" | /.cache/agent-threads/core-"$h") ;; *) exit 2 ;; esac; case $d in *..* | *[[:cntrl:]]*) exit 2 ;; esac; umask 077; mkdir -p "$d/core" "$d/server" || exit 3; while [ $# -ge 2 ]; do case $1 in locate.sh | image.sh | core/*.sh | core/*.jq | core/*.pl | core/*.sql | core/*.js | server/*.js) ;; *) exit 2 ;; esac; case $1 in *..* | core/*/* | server/*/*) exit 2 ;; esac; printf %s "$2" > "$d/$1.$$" && mv -f "$d/$1.$$" "$d/$1" || exit 3; shift 2; done; printf %s "$h" > "$d/.hash.$$" && mv -f "$d/.hash.$$" "$d/.hash"';`;
@@ -193,7 +203,8 @@ function violations(modDir, installSh, recipe = join(root, "RECIPE.md")) {
       // core/rpc.sh writes one request's two files in the session server's follow box (a 0700
       // folder under ~/.cache/agent-threads/run), and removes them: these exact lines only.
       const followBox = name === "rpc.sh" && RPC_SH_WRITES.includes(line.trim());
-      if (name.endsWith(".sh") && !imageCache && !followBox) {
+      const pinLock = name === "pinlock.sh" && PIN_LOCK_WRITES.includes(line.trim());
+      if (name.endsWith(".sh") && !imageCache && !followBox && !pinLock) {
         for (const m of line.matchAll(/(?<![0-9&<])>>?\s*("?[^\s;|&)]+"?)/g)) {
           const target = m[1].replace(/"/g, "");
           // install.sh's keys step writes the person's keys.json ($theirs), and nothing in the mod does.

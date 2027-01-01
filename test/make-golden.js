@@ -10,7 +10,8 @@
 // "= " on a connection of its own. Four values differ by machine and are written as names:
 // $FILE (the transcript's path, in requests and replies), $NODE and $PID (hello's node and pid),
 // and $NOW (the server's clock in the reply of agents).
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hash } from "../mods/agent-threads/core/ids.js";
@@ -20,8 +21,8 @@ import { listenWs } from "../mods/agent-threads/server/ws.js";
 const here = dirname(fileURLToPath(import.meta.url));
 export const GOLDEN = join(here, "fixtures/protocol/v1.golden");
 export const TRANSCRIPT = join(here, "fixtures/protocol/session.jsonl");
-// Herdr's folder as the server is given it, with a pins file of the mod's.
-export const APP_HOME = join(here, "fixtures/protocol/herdr");
+// Herdr's folder with a pins file of the mod's. A run gives the server a copy, since it saves pins.
+const APP_HOME = join(here, "fixtures/protocol/herdr");
 // The server's run id and the mod's hash, fixed so cursors and next tokens are the same each run.
 export const GEN = "golden";
 export const HASH = "golden";
@@ -118,6 +119,9 @@ export const STEPS = [
   ["pins of the session of the same name on another machine", req("pins-2", "pins", { ...addr, on: "mini" })],
   ["pins of a session that has none: an empty list, which has a version too", req("pins-3", "pins", { ...addr, harness: "codex" })],
   ["pins with an on that names nothing: bad_request", req("pins-4", "pins", { ...addr, on: "" })],
+  ["pins.save: the first pin taken off, at the version just read", (r) => req("pins-5", "pins.save", { ...addr, version: r["pins-1"].ok.version, pins: r["pins-1"].ok.pins.slice(1) })],
+  ["pins.save by a client that still has the version before: conflict, with the version there is", (r) => req("pins-6", "pins.save", { ...addr, version: r["pins-1"].ok.version, pins: [] })],
+  ["pins.save with no version: bad_request", req("pins-7", "pins.save", { ...addr, pins: [] })],
   ["locate: the session file a Pi command line names, not there yet: pending, with its id and folder", req("locate-1", "locate", { harness: "pi", folders: ["/home/dev/shop"], argv: ["pi", "--session", "/home/dev/shop/2026-11-01T09-00-00-000Z_00000000-0000-7000-8000-000000000001.jsonl"] })],
   ["locate for no process and no folder: none, with what was looked at", req("locate-2", "locate", { harness: null, pid: null, folders: [] })],
   ["locate with a folder that is no absolute path: bad_request", req("locate-3", "locate", { harness: "claude", folders: ["shop"] })],
@@ -209,8 +213,10 @@ export async function run(steps = null) {
     ...WS_STEPS.map(([a, b, n]) => (a === "=" ? { note: b, conn: true } : { note: a, request: b, ws: true, pushes: Array(n ?? 0) })),
   ];
   const replies = {};
+  const appHome = mkdtempSync(join(tmpdir(), "threads-golden-"));
+  cpSync(APP_HOME, appHome, { recursive: true });
   const out = [];
-  let server = createServer({ hash: HASH, gen: GEN, appHome: APP_HOME });
+  let server = createServer({ hash: HASH, gen: GEN, appHome });
   let ws = null;
   let client = null;
   // A message the connection's steps did not account for goes on its last step as one more
@@ -226,7 +232,7 @@ export async function run(steps = null) {
       if (st.conn) {
         if (!onWs) {
           server.close();
-          server = createServer({ hash: HASH, gen: GEN, appHome: APP_HOME });
+          server = createServer({ hash: HASH, gen: GEN, appHome });
           ws = await listenWs(server, { token: TOKEN });
           onWs = true;
         }
@@ -263,6 +269,7 @@ export async function run(steps = null) {
     client?.close();
     ws?.close();
     server.close();
+    rmSync(appHome, { recursive: true, force: true });
   }
   return out;
 }

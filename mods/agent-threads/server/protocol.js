@@ -42,14 +42,14 @@ export const VERSIONS = [1, 2];
 import { keepsThinking, PROMPT_HEAD } from "../core/thinking.js";
 import { keepsSteps, subFile, STEPS_MAX } from "../core/steps.js";
 import { CHOICES_MAX } from "../core/locate.js";
-import { PIN_LIMIT } from "../core/pinfile.js";
+import { PIN_LIMIT, PIN_TEXT } from "../core/pinfile.js";
 
 export const CAP = 1048576;
-export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "pins", "locate", "agents"];
-export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout"];
+export const OPS = ["hello", "open", "turns", "turn", "detail", "calls", "follow", "cancel", "search", "senders.check", "ledger", "image", "thinking", "steps", "export", "pins", "locate", "agents", "pins.save"];
+export const CODES = ["bad_json", "bad_request", "bad_version", "unknown_op", "bad_cursor", "read_failed", "internal", "bad_token", "cancelled", "timeout", "conflict"];
 // Whether the same request is worth sending again, by code: no, later, or restart (start the
 // pull over, from open or from turns with no next).
-export const RETRY = { bad_json: "no", bad_request: "no", bad_version: "no", unknown_op: "no", bad_cursor: "restart", read_failed: "later", internal: "later", bad_token: "no", cancelled: "no", timeout: "later" };
+export const RETRY = { bad_json: "no", bad_request: "no", bad_version: "no", unknown_op: "no", bad_cursor: "restart", read_failed: "later", internal: "later", bad_token: "no", cancelled: "no", timeout: "later", conflict: "restart" };
 export const HARNESSES = ["claude", "codex", "opencode", "pi", "cursor", "antigravity"];
 // The kinds of push a subscription sends (server/index.js subscribe).
 export const PUSH_KINDS = ["appended", "updated", "replaced", "new", "ended", "matches", "failed"];
@@ -129,6 +129,12 @@ function agentName(req) {
 // has no use for beside it; test/server-export.test.js compares the two).
 export const ATIF = "ATIF-v1.7";
 
+// The most bytes of JSON the pins of one save take.
+export const PINS_BYTES = 65536;
+// How deep a pin may be nested, itself counted: a pane's own has 2 levels. The file has a space
+// for each level at the start of each line, so a deep one would make it very large.
+export const PIN_DEPTH = 8;
+
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
 export const DROP = ["turns", "calls", "open", "seg", "pendingCmd", "pendingSelf", "xTurn", "from", "back", "clockSeen", "whole", "ran", "id", "file", "on", "senders", "reason", "partial"];
@@ -164,6 +170,31 @@ function waitMs(req, required = false) {
 function onName(req) {
   if (req.on == null) return null;
   return isStr(req.on) && req.on && utf8Length(req.on) <= MAX_ID ? null : bad(`on must be a machine's name of at most ${MAX_ID} bytes, or null`);
+}
+// A list of pins to save, as the pane has them (pins.js newPin). A field this does not know is
+// kept, so a client that sends back what it read loses nothing a later pane wrote.
+// Whether x is nested more than left levels deep. It looks no further than that, so no depth is
+// too much for it, as one is for JSON.stringify.
+const deeper = (x, left) => x != null && typeof x === "object" && (left < 1 || Object.values(x).some((y) => deeper(y, left - 1)));
+function pinsShape(pins) {
+  if (!Array.isArray(pins)) return bad("pins must be a list");
+  if (pins.length > PIN_LIMIT) return bad(`pins must be at most ${PIN_LIMIT}`);
+  const ids = new Set();
+  for (let i = 0; i < pins.length; i++) {
+    const p = pins[i];
+    if (!p || typeof p !== "object" || Array.isArray(p)) return bad(`pins[${i}] must be an object`);
+    if (deeper(p, PIN_DEPTH)) return bad(`pins[${i}] must be at most ${PIN_DEPTH} levels deep`);
+    if (!isStr(p.id) || !p.id || utf8Length(p.id) > MAX_ID) return bad(`pins[${i}].id must be a turn's id`);
+    if (ids.has(p.id)) return bad(`pins[${i}].id is in the list twice`);
+    ids.add(p.id);
+    if (p.n !== null && !(isInt(p.n) && p.n >= 1)) return bad(`pins[${i}].n must be an integer >= 1, or null`);
+    if (!isStr(p.text) || p.text.length > PIN_TEXT) return bad(`pins[${i}].text must be a string of at most ${PIN_TEXT} characters`);
+    if (!isInt(p.at) || p.at < 0) return bad(`pins[${i}].at must be a time in milliseconds`);
+    if (!p.seen || !isInt(p.seen.len) || !isInt(p.seen.fu) || p.seen.len < 0 || p.seen.fu < 0) return bad(`pins[${i}].seen must be { len, fu }, integers >= 0`);
+    const a = p.anchor;
+    if (a != null && !(Array.isArray(a) && (a.length === 1 || a.length === 2) && isStr(a[0]) && (a[1] == null || isStr(a[1])))) return bad(`pins[${i}].anchor must be [part], [part, place] or null`);
+  }
+  return utf8Length(JSON.stringify(pins)) <= PINS_BYTES ? null : bad(`pins must take at most ${PINS_BYTES} bytes`);
 }
 const isId = (x) => (isStr(x) && utf8Length(x) <= MAX_ID) || (typeof x === "number" && Number.isFinite(x));
 
@@ -240,6 +271,7 @@ export const FIELDS = {
   steps: [...ADDR, "agent"],
   export: [...ADDR, "reasoning", "next", "export", "part", "at", "max"],
   pins: [...ADDR, "on"],
+  "pins.save": [...ADDR, "on", "version", "pins"],
   locate: ["harness", "pid", "folders", "argv", "title", "current", "shown", "left", "labels"],
   agents: [...ADDR, "run", "limit", "age"],
   subscribe: [...ADDR, "cursor", "credits", "search"],
@@ -399,6 +431,9 @@ export function check(req) {
       return null;
     case "pins":
       return onName(req);
+    case "pins.save":
+      if (!isStr(req.version) || !req.version) return bad("version must be the version the pins were read at");
+      return onName(req) ?? pinsShape(req.pins);
     case "agents":
       if (!AGENTS_OF.includes(req.harness)) return bad("this agent's subagents have no transcript to read");
       if (req.harness !== "opencode" && !req.file.endsWith(".jsonl")) return bad("file must be a session's .jsonl");
@@ -493,6 +528,7 @@ export function capabilities(ws = false) {
     steps: { rev: 1, steps_max: STEPS_MAX },
     export: { rev: 1, atif: ATIF, max_min: MAX_MIN, max_max: CAP },
     pins: { rev: 1, limit: PIN_LIMIT },
+    "pins.save": { rev: 1, limit: PIN_LIMIT, max_bytes: PINS_BYTES },
     locate: { rev: 1, folders_max: FOLDERS_MAX, args_max: ARGS_MAX, text_max: TEXT_MAX, choices_max: CHOICES_MAX },
     agents: { rev: 4, harnesses: AGENTS_OF, limit_default: AGENTS_DEFAULT, limit_max: AGENTS_MAX, reads: AGENT_READS },
   };
