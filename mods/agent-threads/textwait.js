@@ -160,3 +160,30 @@ export function fillWaits(p) {
   const on = p.scrollTo ? !p.toBottom : Date.now() - p.fillAt < LAND_MS;
   return on && !p.follow && p.view !== "pinned" && filling(p);
 }
+// After a draw Herdr stopped the next ones are plain for up to 5 s, and lay no text out (main.js
+// shapeMax): the turns in view stood there without words for as long. They get theirs in the plain
+// draws too, the turn jumped to first, as far as such a draw has time. Not once one that did so was
+// stopped as well: then they wait for the end of that pause, as a text too long for a draw would stop
+// each of them. Nor a long one before the pane knows from another how long such a text takes: by
+// FIRST_RATE, in ms a character, as the first was seen to take, it has no room in a plain draw.
+// While the turn jumped to has no text yet (landText), the ones over it get none either: they would
+// push it out of view.
+const FIRST_RATE = 3e-4;
+export function wordsInPause(p, cx) {
+  const was = p.wordsAt;
+  if (was && p.renders === was.draw + 1 && (p.renderCuts ?? 0) > was.cuts) p.wordsOff = p.cutUntil;
+  if (p.wordsOff === p.cutUntil || p.follow || !filling(p)) return;
+  const to = p.landText ? rowOf(p, p.landText) : -1;
+  const over = p.rowsMemo?.[to]?.shape?.blank ? to : 0;
+  const [a, z] = p.viewRange ?? [0, 0];
+  const rows = jumpBlanks(p, p.scrollTo ?? p.landText).concat((p.rowsMemo ?? []).slice(Math.max(a, over), z));
+  const left = () => rows.filter((r) => p.baseRows[p.baseIndex.get(r.key)]?.shape?.blank).length;
+  const had = left();
+  if (!had) return;
+  p.wordsAt = { draw: p.renders, cuts: p.renderCuts ?? 0 };
+  p.light = false;
+  // A stop runs no finally: each render sets light anew, and nothing else is kept on the pane.
+  try { p.textInView(true, FIRST_RATE, rows); } finally { p.light = true; }
+  // No draw is asked for to try again the ones it had to leave.
+  if (left() < had) p.after(cx, 16, (cx) => cx.notify());
+}
