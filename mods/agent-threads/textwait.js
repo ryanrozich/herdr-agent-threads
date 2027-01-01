@@ -164,7 +164,7 @@ export function fillWaits(p) {
 // shapeMax): the turns in view stood there without words for as long. They get theirs in the plain
 // draws too, the turn jumped to first, as far as such a draw has time. Not once one that did so was
 // stopped as well: then they wait for the end of that pause, as a text too long for a draw would stop
-// each of them. Nor a long one before the pane knows from another how long such a text takes: by
+// each of them (a long message: a long reply is counted in steps, longturn.js). Nor a long one before the pane knows from another how long such a text takes: by
 // FIRST_RATE, in ms a character, as the first was seen to take, it has no room in a plain draw.
 // While the turn jumped to has no text yet (landText), the ones over it get none either: they would
 // push it out of view.
@@ -182,8 +182,9 @@ export function wordsInPause(p, cx) {
   if (!had) return;
   p.wordsAt = { draw: p.renders, cuts: p.renderCuts ?? 0 };
   p.light = false;
+  p.longTurnDue = false;
   // A stop runs no finally: each render sets light anew, and nothing else is kept on the pane.
   try { p.textInView(true, FIRST_RATE, rows); } finally { p.light = true; }
-  // No draw is asked for to try again the ones it had to leave.
-  if (left() < had) p.after(cx, 16, (cx) => cx.notify());
+  // No draw is asked for to try again the ones it had to leave, but for a long reply that came on.
+  if (left() < had || p.longTurnDue) p.after(cx, 16, (cx) => cx.notify());
 }

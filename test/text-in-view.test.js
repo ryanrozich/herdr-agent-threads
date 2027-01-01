@@ -264,13 +264,15 @@ test("a reader who follows, and rows on their way to another width, get no text 
   }
 });
 
-// Turn 200's reply is made long. rate: what an earlier long text took, in ms a character.
-test("a long text in view waits for the end of the pause when it is the first one, or too long for a draw", async () => {
-  for (const [length, rate, waits] of [[200000, null, true], [20000, null, false], [200000, 4e-5, false], [200000, 1e-4, true]]) {
+// Turn 200's message, or its reply, is made long. rate: what an earlier long text took, in ms a character.
+test("a long message in view waits for the end of the pause when it is the first one, or too long for a draw; a long reply does not", async () => {
+  for (const [length, rate, waits, reply] of [[200000, null, true], [20000, null, false], [200000, 4e-5, false], [200000, 1e-4, true], [200000, null, false, true], [200000, 1e-4, false, true]]) {
     const { v, cx, s } = await blankAt(200);
     const turn = s.turns.find((x) => v.baseRows[v.baseIndex.get("0:200")].turn === x);
+    const long = "word ".repeat(length / 5);
     const { replyText } = v;
-    v.replyText = function (x) { return x === turn ? "word ".repeat(length / 5) : replyText.call(this, x); };
+    if (reply) v.replyText = function (x) { return x === turn ? long : replyText.call(this, x); };
+    else turn.prompt = long;
     v.shapeRate = rate;
     pause(v);
     for (let k = 0; k < 4; k++) { draw(v, cx); cx.flush(16); }
@@ -293,6 +295,27 @@ test("a long text in view waits for the end of the pause when it is the first on
     v.textInView(true);
     expect([length, v.baseRows[v.baseIndex.get("0:200")].shape.blank ?? false]).toEqual([length, false]);
   }
+});
+
+// Its lines are counted in steps, here a few in a draw: each draw of the pause asks for the next, and the
+// last one for none.
+test("a long reply in view is counted to its end in the pause", async () => {
+  const { v, cx, s } = await blankAt(200);
+  const turn = s.turns.find((x) => v.baseRows[v.baseIndex.get("0:200")].turn === x);
+  const long = `${"word ".repeat(30)}\n\n`.repeat(1500);
+  const { replyText } = v;
+  v.replyText = function (x) { return x === turn ? long : replyText.call(this, x); };
+  pause(v);
+  // Room for its message, by FIRST_RATE, and not for the other turns.
+  v.shapeBudget = 0.05;
+  const asked = v.after;
+  let asks = 0;
+  v.after = (c, ms, fn) => { if (ms === 16) asks++; return asked.call(v, c, ms, fn); };
+  let draws = 0;
+  do { asks = 0; draw(v, cx); dropTimers(v, cx); draws++; } while (asks && draws < 200);
+  expect([v.light, v.baseRows[v.baseIndex.get("0:200")].shape.blank ?? false]).toEqual([true, false]);
+  expect(draws).toBeGreaterThan(3);
+  expect(draws).toBeLessThan(200);
 });
 
 // A jump that landed before its text and was pushed away (landText): it is made again once that is there.
