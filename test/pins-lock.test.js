@@ -51,10 +51,12 @@ test("one holder at a time, server and pane alike, and each removes only its own
 });
 
 test("a lock its holder left is cleared once it is old, with a name in it and without, and not before", async () => {
+  // One number for both, as the young lock here is far from it.
+  expect(readFileSync(SCRIPT, "utf8")).toContain(`\nold=${LOCK_OLD_MS / 1000}\n`);
   for (const token of ["gone", null]) {
     const app = home();
     held(app, token);
-    age(app, LOCK_OLD_MS - 2000);
+    age(app, 1000);
     expect(await takeLock(app, 50)).toBe(null);
     expect(await sh("take", app, "pane1")).toBe(4);
     age(app, LOCK_OLD_MS + 2000);
@@ -192,11 +194,15 @@ test("a save held up until its lock is another's writes only once it has the loc
 test("a save that loses the lock each time waits no longer than its time for all its tries", async () => {
   const before = text({ mine: [pin(1)] });
   const app = home(before);
+  let free = null;
   const robbed = { ...pin(2), toJSON: () => {
     if (existsSync(lock(app))) {
       rmSync(lock(app), { recursive: true });
       held(app, "other");
-      setTimeout(() => rmSync(lock(app), { recursive: true, force: true }), 120);
+      // One at a time: the pins are written out more than once a try, and a timer left from the
+      // first try freed the lock of the second too early.
+      clearTimeout(free);
+      free = setTimeout(() => rmSync(lock(app), { recursive: true, force: true }), 120);
     }
     return pin(2);
   } };
@@ -259,7 +265,7 @@ test("many that wait for one old lock, servers and panes, each get it, and no sa
 
 test("a pane's script gives up while a save stands still with the lock, and gets it once that is done", async () => {
   const app = home();
-  const still = { ...pin(1), toJSON: () => { for (const end = Date.now() + 2000; Date.now() < end && !over(); ); return pin(1); } };
+  const still = { ...pin(1), toJSON: () => { for (const end = Date.now() + 4500; Date.now() < end && !over(); ) Bun.sleepSync(20); return pin(1); } };
   // The script runs beside this process, which stands still in the save: a file says it ended.
   const end = join(app, "ended");
   const over = () => existsSync(end);
