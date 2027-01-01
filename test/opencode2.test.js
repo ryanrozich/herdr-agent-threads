@@ -1,11 +1,12 @@
 // bun test: opencode.sh over a synthetic OpenCode 2.x database (session_v2 and session_message),
 // built here in the shape OpenCode 2.2.5 writes, with made-up text. A 2.x message is one row
 // typed user, assistant, idle, system or compaction, and a reply belongs to the prompt before it.
+// From 2.4 a reply's texts and calls are rows of session_part (parts, seen with 2.7.0).
 import { test, expect, setDefaultTimeout } from "bun:test";
 import { TEST_LIMIT_MS } from "./limits.js";
 import { Database } from "bun:sqlite";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newSession, apply, rewindTail, parseChunk, replaced, reply, stats } from "../mods/agent-threads/core/turns.js";
@@ -20,14 +21,15 @@ const SID = "ses_0002demo";
 const T0 = Date.UTC(2026, 0, 2, 3, 0, 0);
 
 // old: also make 1.x's tables, empty, as a database 2.x migrated keeps them.
-function open({ old = false } = {}) {
+// table: false for one of before 2.2.1, which has no session_part.
+function open({ old = false, table = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "threads-oc2-"));
   const path = join(dir, "opencode.db");
   const db = new Database(path);
   db.run(`create table session_v2 (id text primary key, project_id text, parent_id text, directory text, title text,
     time_created integer, time_updated integer, time_archived integer, time_busy integer, time_idle integer)`);
   db.run("create table session_message (id text primary key, session_id text, type text, seq integer, time_created integer, time_updated integer, data text)");
-  db.run("create table session_part (message_id text, session_id text, ordinal integer, type text, data text)");
+  if (table) db.run("create table session_part (message_id text, session_id text, ordinal integer, type text, call_id text, time_created integer, time_updated integer, data text, primary key (message_id, ordinal))");
   if (old) {
     db.run("create table session (id text primary key, parent_id text, directory text, title text, time_created integer, time_updated integer, time_archived integer)");
     db.run("create table message (id text primary key, session_id text, time_created integer, data text)");
@@ -50,6 +52,11 @@ function assistant(o, id, t, content, { finish = "stop", done = t + 1000, usage 
     agent: "build", model: { id: model, providerID: "opencode", variant }, content,
     ...(finish ? { finish } : {}), cost: 0, tokens: usage, ...(error ? { error } : {}),
   });
+}
+// A reply as 2.7.0 writes it: the message's own content is empty.
+function parts(o, id, t, content, opts) {
+  assistant(o, id, t, [], opts);
+  content.forEach((p, i) => { o.db.run("insert into session_part values (?, ?, ?, ?, ?, ?, ?, ?)", [id, SID, i, p.type, p.id ?? null, T0 + t, T0 + t, JSON.stringify(p)]); });
 }
 const text = (t) => ({ type: "text", text: t });
 const tool = (name) => ({ type: "tool", id: "call_1", name, state: { status: "completed", input: { command: "SECRET-ARGS" }, content: [text("SECRET-OUT")] } });
@@ -91,7 +98,8 @@ test("2.x: builds a finished turn from session_message", () => {
   expect(t.prompt).toBe("Why does the cart test fail?");
   expect(reply(t)).toBe("It rounds tax per line.");
   expect(t.tools).toBe(1);
-  expect(t.steps).toEqual([{ k: "text", t: "Looking at it.", cut: false, by: 0 }, { k: "group", calls: ["shell"], ids: ["call_1"], count: 1 }]);
+  // The call has no times here; its result still says that it ended.
+  expect(t.steps).toEqual([{ k: "text", t: "Looking at it.", cut: false, by: 0 }, { k: "group", calls: ["shell"], ids: ["call_1"], info: [{ in: null, at: null, rt: null, f: null, done: true }], count: 1 }]);
   expect(t.model).toBe("glm-5.3-flash-free");
   expect(t.effort).toBe("high");
   expect(t.by).toBe("build"); // the OpenCode agent that replied
@@ -291,9 +299,68 @@ test("2.x: calls.sh gives the panel a result's first 24 KB, and the ATIF export 
   expect(whole.call_huge).toBe(`${"h".repeat(4194304)}\n\n… (cut at 4,194,304 characters of 4194404)`);
 });
 
+const callsOf = (o, ...ids) => execFileSync("sh", [join(root, "mods/agent-threads/core/calls.sh"), `${o.path}#${SID}`, "opencode", ...ids], { encoding: "utf8" })
+  .split("\n").filter(Boolean).map((l) => JSON.parse(l)).map((x) => (x.k === "in" ? [x.id, x.in] : [x.id, x.out, x.err])).sort();
+const bytesOf = (o) => Number(execFileSync("sh", [script, "bytes", o.path, SID], { encoding: "utf8" }));
+const bash = (id, command, exit = 0) => ({ type: "tool", id, name: "shell", state: { status: "completed", input: { command }, content: [text(`out of ${command}`)], metadata: { exit } }, time: { created: T0 + 100, completed: T0 + 200 } });
+
+test("2.4 and later: a reply's texts, calls and thinking are read from session_part, in order, and an older reply's from its message", () => {
+  const o = open();
+  user(o, "msg_u1", "Fix the rounding", 0);
+  // More than ten parts, so that their order is by number.
+  const many = Array.from({ length: 12 }, (_, i) => bash(`call_${i}`, `step ${i}`, i === 11 ? 1 : 0));
+  parts(o, "msg_a1", 100, [thought, text("Looking."), ...many], { finish: "tool-calls" });
+  assistant(o, "msg_a2", 2000, [text("In the old place."), bash("call_old", "ls")], { finish: "tool-calls" });
+  parts(o, "msg_a3", 4000, [text("The rounding is fixed.")]);
+  idle(o, "msg_i1", 5001);
+  user(o, "msg_u2", "Thanks", 6000);
+  parts(o, "msg_a4", 6100, [text("Still going")], { finish: null, done: null });
+  const s = read(o);
+  const [t, next] = s.turns;
+  expect(t.steps.map((x) => x.t ?? x.ids)).toEqual(["Looking.", many.map((x) => x.id), "In the old place.", ["call_old"]]);
+  expect([reply(t), t.tools, t.durationMs]).toEqual(["The rounding is fixed.", 13, 5000]);
+  expect([next.done, next.after]).toEqual([false, ["Still going"]]);
+  expect(callsOf(o, "call_11", "call_old")).toEqual([["call_11", "out of step 11", true], ["call_11", "step 11"], ["call_old", "ls"], ["call_old", "out of ls", false]]);
+  const out = execFileSync("sh", [script, "read", o.path, SID, "0", "40"], { encoding: "utf8" });
+  expect(out).not.toContain("SECRET-THOUGHT");
+  expect(out).not.toContain("out of step");
+  expect(execFileSync("sh", [script, "read", o.path, SID, "0", "40", "", "reasoning"], { encoding: "utf8" })).toContain("SECRET-THOUGHT");
+  // The length of all of it, by which a session gets a search index or not.
+  const was = bytesOf(o);
+  o.db.run("insert into session_part values ('msg_a4', ?, 1, 'text', null, 0, 0, ?)", [SID, JSON.stringify(text("More."))]);
+  expect(bytesOf(o) - was).toBe(JSON.stringify(text("More.")).length);
+});
+
+test("2.x before 2.2.1: a database with no session_part is read, and its calls, and nothing is written to it", () => {
+  const o = open({ table: false });
+  user(o, "msg_u1", "Fix the rounding", 0);
+  assistant(o, "msg_a1", 100, [text("Looking."), bash("call_1", "ls")], { finish: "tool-calls" });
+  assistant(o, "msg_a2", 2000, [text("Fixed.")]);
+  const s = read(o);
+  expect([reply(s.turns[0]), s.turns[0].tools]).toEqual(["Fixed.", 1]);
+  expect(callsOf(o, "call_1")).toEqual([["call_1", "ls"], ["call_1", "out of ls", false]]);
+  expect(bytesOf(o)).toBeGreaterThan(0);
+  expect(o.db.query("select name from sqlite_master where name = 'session_part'").all()).toEqual([]);
+});
+
+test("2.4 and later: when the look for session_part fails, the read and the calls fail too, and no turn is read as empty", () => {
+  const o = open();
+  user(o, "msg_u1", "Fix the rounding", 0);
+  parts(o, "msg_a1", 100, [text("Looking."), bash("call_1", "ls")]);
+  // A sqlite3 that fails this one look, as on a locked database.
+  const bin = mkdtempSync(join(tmpdir(), "threads-oc2-bin-"));
+  const real = execFileSync("sh", ["-c", "command -v sqlite3"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "sqlite3"), `#!/bin/sh\ncase "$*" in *"name='session_part'"*) echo "Error: database is locked" >&2; exit 5 ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  for (const args of [["read", o.path, SID, "0", "40"], ["calls", o.path, SID, "call_1"]]) {
+    const r = spawnSync("sh", [script, ...args], { encoding: "utf8", env });
+    expect([args[0], r.status, r.stdout]).toEqual([args[0], 3, ""]);
+  }
+});
+
 // The database's own count of its steps (sqlite3's .stats), not the time, which depends on the
 // machine. The indexes are the ones OpenCode 2.x makes.
-test("a read of 40 prompts from a long session takes only their messages, not the whole session for each part of the answer", () => {
+for (const [where, write] of [["its messages", assistant], ["session_part", parts]]) test(`a read of 40 prompts from a long session with its replies in ${where} takes only their messages, not the whole session for each part of the answer`, () => {
   const o = open();
   o.db.run("create unique index session_message_session_seq_idx on session_message (session_id, seq)");
   o.db.run("create index session_message_session_type_seq_idx on session_message (session_id, type, seq)");
@@ -302,8 +369,8 @@ test("a read of 40 prompts from a long session takes only their messages, not th
   o.db.transaction(() => {
     for (let i = 0; i < 600; i++) {
       user(o, `u${i}`, `prompt ${i}`, i * 10000);
-      assistant(o, `a${i}`, i * 10000 + 1000, [text("Looking."), tool("bash")], { finish: "tool-calls" });
-      assistant(o, `b${i}`, i * 10000 + 3000, [text(`reply ${i}`)]);
+      write(o, `a${i}`, i * 10000 + 1000, [text("Looking."), tool("bash")], { finish: "tool-calls" });
+      write(o, `b${i}`, i * 10000 + 3000, [text(`reply ${i}`)]);
       idle(o, `i${i}`, i * 10000 + 5000);
     }
   })();

@@ -2,15 +2,20 @@
 # compact events as extract.jq out, one JSON object per line, in file order:
 #   ctx    the model chosen for the turns after it  {m, e}
 #   p      a prompt  {o: "human", ts, t}, with pasted images {img: [media types], ids, src, u: "<entry id>"}
+#   w      an extension put a message in (custom_message)  {o: "extension", ts}. The line does not say
+#          whether it started Pi: it did where an answer follows with no prompt (turns.js openSelf)
 #   t      assistant text  {t}, and a: 1 on a message Pi marks as finished (stopReason stop)
 #   u      tool call  {n: tool name, id, ts}
-#   x      a call's result  {id, ts, f: failed, or null when the result does not say, o: its first line}.
+#   x      a call's result  {id, ts, f: failed, or null when the result does not say, o: its first line,
+#          ms: how long Pi says the call ran, where it does}.
 #          extract.sh makes each toolResult line a short "_x" line before jq, so a result's text
 #          is not parsed here; a whole toolResult line reads the same
 #   m      token use of one model response  {id, m, e, u: {i,o,cr,cc}, ts}
 #   e      error message  {t}
-#   d      end of a turn  {ts}, with no ms: the pane counts from the prompt
-#   i      an aborted turn  {ts}
+#   d      end of a turn  {ts}, with no ms: the pane counts from the prompt. er: "<entry id>" when its
+#          last response failed or was cut off, with len: 1 when it was cut off at the output limit
+#   again  Pi leaves such a response out of what the model sees, to ask for it again  {id: "<entry id>"}
+#   i      an aborted turn  {ts, own: 1}: written as it stopped
 #   c      compaction  {ts}
 #   title  the session's name (/name)  {t}
 #   h      the model's thinking, only with --arg reasoning 1 (extract.sh's "reasoning" argument, for the
@@ -44,10 +49,11 @@ def first_line:
     | if . == null then null elif length > 80 then .[0:79] + "…" else . end
   else null end;
 
-def result($id; $ts; $err; $o):
+def result($id; $ts; $err; $o; $ms):
   if ($id | type) != "string" then empty
   else {k: "x", id: $id, ts: $ts, f: (if ($err | type) == "boolean" then $err else null end)}
     + (($o | first_line) as $f | if $f != null then {o: $f} else {} end)
+    + (if ($ms | type) == "number" then {ms: $ms} else {} end)
   end;
 
 def images:
@@ -74,8 +80,25 @@ def clips:
          paths: $paths}
     end;
 
+# The skill command as it was typed. Pi puts the skill's whole text in its place (agent-session.js
+# _expandSkillCommand), and the arguments after it. Only that form as a whole counts, by Pi's own
+# rule for it (parseSkillBlock): a prompt that holds such a block among other words stays as it is.
+# locate.sh pi-label does the same for a session's name.
+def as_typed:
+  . as $t
+  | (if startswith("<skill name=\"") then (capture("\\A<skill name=\"(?<n>[^\"\\n]+)\" location=\"[^\"\\n]+\">\\nReferences are relative to ") // null) else null end) as $head
+  | if $head == null then $t
+    else ($t | split("\n</skill>")) as $p
+      | (($p | length) - 1) as $last
+      | (first(range(1; $last + 1) as $i
+          | if $i == $last and $p[$i] == "" then ""
+            elif ($p[$i] | startswith("\n\n")) and ($i < $last or ($p[$i] | length) > 2) then " " + ($p[$i:] | join("\n</skill>") | .[2:])
+            else empty end) // null) as $args
+      | if $args == null then $t else "/skill:" + $head.n + $args end
+    end;
+
 def prompt($l; $m):
-  ($m.content | text_of | clips) as $c
+  ($m.content | text_of | as_typed | clips) as $c
   | $c.t as $t
   | ($m.content | images) as $blocks
   | (($c.paths | map(mime_of)) + $blocks) as $img
@@ -97,12 +120,14 @@ def thought:
   | if $marked or . == $gone then split($gone) | join("") else . end
   | gsub("^\\s+|\\s+$"; "");
 
+# A response that failed has run none of its calls (Pi's agent loop ends there), and one it was
+# still writing is cut off: they are left out.
 def reply($l; $m):
   ( $m.content[]? | select(type == "object")
     | if .type == "text" and ((.text // "") | length) > 0 then {k: "t", t: (.text | cap)} + (if $m.stopReason == "stop" then {a: 1} else {} end) + (if ($l.id | type) == "string" then {id: $l.id} else {} end)
       elif .type == "thinking" and ($ARGS.named.reasoning // "") == "1" then
         thought as $r | if ($r | length) > 0 then {k: "h", t: ($r | cap), ts: $l.timestamp} else {k: "h", w: 1, ts: $l.timestamp} end
-      elif .type == "toolCall" then {k: "u", n: (.name // "tool"), id: .id, ts: $l.timestamp}
+      elif .type == "toolCall" and $m.stopReason != "error" then {k: "u", n: (.name // "tool"), id: .id, ts: $l.timestamp}
       else empty end ),
   # input leaves out the cached tokens already, and output counts reasoning.
   ( $m.usage // null
@@ -111,8 +136,10 @@ def reply($l; $m):
        e: (($m.thinkingLevel // "off") | if . == "off" then null else . end), ts: $l.timestamp,
        u: {i: (.input // 0), o: (.output // 0), cr: (.cacheRead // 0), cc: (.cacheWrite // 0)}} ),
   ( if $m.stopReason == "error" then {k: "e", t: (($m.errorMessage // "error") | tostring | cap)} else empty end ),
-  ( if $m.stopReason == "aborted" then {k: "i", ts: $l.timestamp}
-    elif $m.stopReason == "stop" or $m.stopReason == "length" or $m.stopReason == "error" then {k: "d", ts: $l.timestamp}
+  ( if $m.stopReason == "aborted" then {k: "i", ts: $l.timestamp, own: 1}
+    elif $m.stopReason == "stop" then {k: "d", ts: $l.timestamp}
+    elif $m.stopReason == "error" then {k: "d", ts: $l.timestamp, er: $l.id}
+    elif $m.stopReason == "length" then {k: "d", ts: $l.timestamp, er: $l.id, len: 1}
     else empty end );
 
 (fromjson? // empty) | select(type == "object")
@@ -123,9 +150,11 @@ def reply($l; $m):
       elif $m.role == "assistant" then reply($l; $m)
       elif $m.role == "toolResult" then
         result($m.toolCallId; $l.timestamp; $m.isError;
-          ($m.content | if type == "string" then . elif type == "array" and (.[0] | type) == "object" and .[0].type == "text" then .[0].text else null end))
+          ($m.content | if type == "string" then . elif type == "array" and (.[0] | type) == "object" and .[0].type == "text" then .[0].text else null end); $m.durationMs)
       else empty end
-  elif $l.type == "_x" then result($l.ids[0]?; $l.ts; $l.err; $l.o)
+  elif $l.type == "_x" then result($l.ids[0]?; $l.ts; $l.err; $l.o; $l.ms)
+  elif $l.type == "context_edit" and ($l.targetId | type) == "string" and ($l | has("replacement")) and $l.replacement == null then {k: "again", id: $l.targetId}
+  elif $l.type == "custom_message" then {k: "w", o: "extension", ts: $l.timestamp}
   elif $l.type == "compaction" then {k: "c", ts: $l.timestamp}
   elif $l.type == "session_info" and ($l.name | type) == "string" and ($l.name | length) > 0 then {k: "title", t: $l.name}
   elif $l.type == "model_change" then {k: "ctx", m: ($l.modelId // null), e: null}

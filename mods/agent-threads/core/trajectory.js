@@ -11,7 +11,8 @@
 //   final: true: the reply is each of these, then the last group's message.
 // - A tool cell names its tool, its call id and its input in up to 120 characters. Its result
 //   is joined by that id: { call, end, failed }, with no text, since results stay on disk and
-//   are read when shown (calls.sh). failed is null when the result does not say.
+//   are read when shown (calls.sh). failed is null when the result does not say. done: true on
+//   one that ended with no time for its end.
 // - A subagent call's cell carries its run: its agent id, its state, tokens and time, from
 //   the launch result and the notification the reader already keeps (s.agents). Its own
 //   steps live in its own transcript, so they are null here.
@@ -31,9 +32,10 @@ import { turnIds } from "./ids.js";
 const at = (ms) => (Number.isFinite(ms) ? ms : null);
 
 // The reader keeps each subagent's record under its call's id (s.agents) and under its own
-// agent id (s.agentIds), and the record holds only the call's id: the agent id is the key.
+// agent id (s.agentIds), which the record of a call has too (of).
 const AGENT_OF = new WeakMap();
 function agentId(s, a) {
+  if (a.of) return a.of;
   let m = AGENT_OF.get(s.agentIds);
   if (!m) { m = new Map([...(s.agentIds ?? new Map())].map(([k, v]) => [v, k])); if (s.agentIds) AGENT_OF.set(s.agentIds, m); }
   return m.get(a) ?? null;
@@ -77,10 +79,10 @@ export function trajectory(s, turn, id = null) {
       const info = st.info?.[i] ?? null;
       const end = at(info?.rt);
       const cell = { kind: "tool", tool: name, call: id, input: info?.in ?? null,
-        result: id ? { call: id, end, failed: info?.f ?? null, ...(info?.o ? { out: info.o } : {}) } : null, start: at(info?.at), end };
+        result: id ? { call: id, end, failed: info?.f ?? null, ...(info?.done ? { done: true } : {}), ...(info?.o ? { out: info.o } : {}) } : null, start: at(info?.at), end };
       if (st.agent) {
         const a = id ? s.agents?.get(id) : null;
-        cell.subagent = { agent: a ? agentId(s, a) : null, state: a?.st ?? null, tokens: a?.tok ?? null, ms: a?.ms ?? null, steps: null };
+        cell.subagent = { agent: a ? agentId(s, a) : null, state: a?.st ?? null, tokens: a?.tok ?? null, ms: a?.ms ?? null, ...(a?.bg && a.ms == null ? { bg: true } : {}), steps: null };
       }
       step.cells.push(cell);
     });

@@ -4,10 +4,10 @@ import { MOD } from "./name.js";
 import { harnessOf, runsScript } from "./harness.js";
 import { fmtCount, fmtTokens, fmtPct, fmtDuration, fmtTime, shortModel, fmtBytes, agentReplied } from "./core/turns.js";
 export { agentReplied };
-import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, matchRanges, outlineText, flattenMd, noticeTurn, kindWords } from "./core/words.js";
+import { PASTE_OPEN, PASTE_CLOSE, pasteEnd, pasteSplit, around, matchRanges, outlineText, flattenMd, noticeTurn, kindWords, messageOf } from "./core/words.js";
 
 // The words of a row, kept in core/ for the session server, under the names they had here.
-export { around, outlineText, flattenMd, noticeTurn, kindWords };
+export { around, outlineText, flattenMd, noticeTurn, kindWords, messageOf };
 
 // The panel action for a key press, or null. Chords with cmd, ctrl, alt or fn belong to
 // Herdr and the system (cmd-c, cmd-shift-t, ctrl-tab), so they are never taken.
@@ -3623,6 +3623,7 @@ export const PINNED_NAME = "📌 Pinned";
 export function paneTitle({ view, agent, title } = {}) {
   if (view === "pinned") return PINNED_NAME;
   if (view === "trajectory") return "Inspector";
+  if (view === "agents") return "Agents";
   const who = String(agent ?? "").trim() || "Threads";
   const what = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
   return what ? `${who} · ${cut(what, TITLE_MAX)}` : who;
@@ -3665,7 +3666,7 @@ export function nameStep(current, mark, want, at = Date.now()) {
 // to the Chat of its terminal. panes is panes(), me this copy's pane, byTerminal
 // shared("threads.byTerminal"), trajByTerminal shared("threads.trajByTerminal"),
 // pinnedByTerminal shared("threads.pinnedByTerminal"), sideIds the Pinned and Trajectory
-// panes, side whether this copy is one of them, name the command.
+// panes, side whether this copy is one of them, name the command, agents shared(AGENTS_KEY).
 export const TO_CHAT = new Set(["pinned", "filter", "outline", "agents"]);
 // The mod's own commands that the command palette lists (mod.json).
 export const IN_PALETTE = new Set(["filter", "latest", "outline", "agents", "focus", "copy", "pin", "keys", "settings"]);
@@ -3675,12 +3676,14 @@ export function commandName(name) {
   const s = String(name ?? "");
   return s === "inspector" || s.startsWith("inspector:") ? `trajectory${s.slice("inspector".length)}` : s;
 }
-export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTerminal, sideIds, side, name }) {
+export function commandTaker({ panes, me, byTerminal, trajByTerminal, pinnedByTerminal, sideIds, side, name, agents = null }) {
   const threads = panes.filter((p) => p.mod === MOD);
   const focusedOne = threads.find((p) => p.focused);
   const base = commandName(name).split(":")[0];
   const sideOf = (map) => (focusedOne ? Object.entries(map ?? {}).find(([, v]) => v?.pane === focusedOne.pane)?.[0] : null);
-  const chatOf = TO_CHAT.has(base) ? sideOf(trajByTerminal) : base === "trajectory" ? sideOf(pinnedByTerminal) : null;
+  // One of the session's agents open in the Inspector's place is a chat: its own search and outline.
+  const visit = base !== "pinned" && agents?.[sideOf(trajByTerminal)]?.agent;
+  const chatOf = TO_CHAT.has(base) ? (visit ? null : sideOf(trajByTerminal)) : base === "trajectory" ? sideOf(pinnedByTerminal) : null;
   if (chatOf) {
     const owner = byTerminal?.[chatOf]?.pane;
     if (owner && owner !== focusedOne.pane && threads.some((p) => p.pane === owner)) return me?.pane === owner;

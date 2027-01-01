@@ -8,7 +8,7 @@
 
 import { trajectory } from "./trajectory.js";
 import { reply, stats, fmtTokens } from "./turns.js";
-import { outlineText, flattenMd, noticeTurn, kindWords } from "./words.js";
+import { outlineText, flattenMd, noticeTurn, kindWords, messageOf } from "./words.js";
 
 // Each kind of row (a row's lk) and its lane, which the filters and the counts go by: "input",
 // "model", "tools", or null for none. What each kind looks like is ../ledger.js LEDGER_KINDS.
@@ -71,10 +71,11 @@ function firstLine(text) {
   return flattenMd(line.slice(0, 800), 200).trim().slice(0, 200);
 }
 
-// Whether a session's calls carry result times: any call in it with one. An agent that always
+// Whether a session's calls carry result times: any call in it with one, or with a result that
+// says the call ended (info.done). An agent that always
 // writes them counts too (agentWritesEnds), so its first turn killed mid-call is not misread.
 export function sessionHasEnds(s) {
-  for (const t of s?.turns ?? []) for (const st of t.steps ?? []) for (const x of st.info ?? []) if (x?.rt != null) return true;
+  for (const t of s?.turns ?? []) for (const st of t.steps ?? []) for (const x of st.info ?? []) if (x?.rt != null || x?.done) return true;
   return false;
 }
 // Whether an agent, by its key, writes a result time for every call that ended: Claude Code
@@ -148,7 +149,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // what the Chat's quiet line says ("Background task finished", "Goal"), never the text.
       const notice = noticeTurn(turn);
       r.lk = turn.agent ? "agent" : "you";
-      r.text = notice ? kindWords(turn.sender) : outlineText(c.text) || " ";
+      r.text = notice ? kindWords(turn.sender) : outlineText(turn.headless ? messageOf(turn) : c.text) || " ";
       r.sender = turn.agent && !notice ? turn.sender?.name ?? null : null;
       if (notice) r.notice = true;
       // A prompt typed in the terminal that a sender rule marked (core/turns.js ruleSender): no
@@ -177,7 +178,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // A failed call: its result says so, or, for a subagent, its run ended failed (the
       // launch itself succeeds). A run stopped or killed is not a failure.
       const failed = c.result?.failed === true || c.subagent?.state === "failed";
-      const ended = c.end != null;
+      const ended = c.end != null || c.result?.done === true;
+      // It ended, and the session does not say how (core/timing.js resultText).
+      if (ended && !c.subagent && c.result?.failed == null) r.unsaid = true;
       const open = Boolean(c.result) && !ended && !reading && (ends || (live && i === lastTool));
       r.lk = failed ? "failed" : c.subagent ? "subagent" : open ? (live ? "running" : "noresult") : "tool";
       // A subagent whose run has no end and no final state yet: unfinished too, drawn at the
@@ -190,7 +193,7 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
         // span: from the call's line to its result's, where both have a time. A subagent's
         // dur is its own figure for its run when it gave one, which is not that stretch: one
         // launched in the background comes back at once and runs on (core/timing.js).
-        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null, span: c.start != null && c.end != null ? c.end - c.start : null };
+        r.sub = { state: c.subagent.state ?? null, tokens: c.subagent.tokens ?? null, span: c.start != null && c.end != null ? c.end - c.start : null, ...(c.subagent.bg ? { bg: true } : {}) };
       }
       r.status = STATUS[r.lk] ?? null;
       if (failed && r.sub?.tokens) r.status = `failed · ${fmtTokens(r.sub.tokens)} tok`;
@@ -199,7 +202,9 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       // in the foreground that got no result and no state at all (its agent was killed while it
       // ran): its row is unfinished (subOpen) and says so, as a direct call's does.
       const subNone = subOpen && c.subagent.state == null;
-      if (r.sub && !failed && !live && !reading && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)) {
+      // One in the background with no state is over (core/turns.js runsOver), in a running turn too.
+      const lost = Boolean(c.subagent?.bg) && c.subagent.state == null;
+      if (r.sub && !failed && !reading && (lost || (!live && (r.sub.state === "running" || r.sub.state === "async_launched" || subNone)))) {
         r.sub = { ...r.sub, state: null };
         r.status = "no result";
         r.noResult = true;
@@ -209,7 +214,8 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
       if (reading && !ended && !failed) r.reading = true;
       if (c.start != null && t0 != null) r.start = c.start - t0;
       else r.startQ = true;
-      const ms = c.subagent?.ms ?? (c.start != null && c.end != null ? c.end - c.start : null);
+      // One started in the background came back at once: with no figure of its run, its time is not known.
+      const ms = c.subagent?.ms ?? (c.start != null && !c.subagent?.bg && c.end != null ? c.end - c.start : null);
       if (Number.isFinite(ms)) r.dur = ms;
       else if (!r.open && !r.reading && (r.lk === "tool" || r.lk === "subagent" || r.lk === "failed")) r.durQ = true;
     } else if (c.kind === "more") {
@@ -276,6 +282,11 @@ export function ledgerTurn(s, turn, si, live = false, opts = {}) {
     // Its texts dropped past STEP_MAX when these rows were made (main.js tlSame).
     dropped: turn.stepsDropped ?? 0,
     t0, span, cnt, steps: rows,
+    // Its agent writes no end of a turn, and a prompt's time not always (Cursor, core/turns.js
+    // clockStart): a length it has is only what the pane saw. So it is no part of the session's
+    // time worked, which the turns nobody watched have none of (workedOf), and none of its
+    // timeline (timeline.js wallOf).
+    ...(s?.clock ? { seen: true } : {}),
     // The keys of its failed calls and of the user's messages, for the session's lists.
     failKeys: rows.filter((r) => r.failed).map((r) => r.key), userKeys: rows.filter((r) => r.lk === "you").map((r) => r.key),
   };
@@ -294,6 +305,8 @@ export function ledgerTotals(rows) {
 export function newTotals() {
   return { turns: 0, steps: 0, calls: 0, failed: 0, fails: [], partial: [], users: [], heads: [], input: 0, model: 0, tools: 0, user: 0, agent: 0, tokens: 0, worked: 0 };
 }
+// The time a heading's turn puts into the session's time worked.
+const workedOf = (r) => (r.seen ? 0 : r.total ?? r.span ?? 0);
 // One row into the session's numbers: a heading brings its whole turn's (its counts and keys,
 // made with its rows), so a build adds one object a turn, and a step row adds nothing.
 export function addTotals(t, r) {
@@ -302,7 +315,7 @@ export function addTotals(t, r) {
   t.turns++;
   t.calls += r.calls;
   t.tokens += r.tokens ?? 0;
-  t.worked += r.total ?? r.span ?? 0;
+  t.worked += workedOf(r);
   t.heads.push(r);
   if (r.partial) t.partial.push(r.key);
   t.steps += c.steps ?? 0;
@@ -323,7 +336,7 @@ export function dropLast(t) {
   t.turns--;
   t.calls -= r.calls;
   t.tokens -= r.tokens ?? 0;
-  t.worked -= r.total ?? r.span ?? 0;
+  t.worked -= workedOf(r);
   if (r.partial) t.partial.pop();
   for (const k of ["steps", "input", "model", "tools", "user", "agent", "failed"]) t[k] -= c[k] ?? 0;
   t.fails.length -= r.failKeys?.length ?? 0;
@@ -341,8 +354,8 @@ export function joinTotals(t, o) {
 // totals' own figure.
 export function workedAt(t, going = false, now = null) {
   const h = going && Number.isFinite(now) ? t.heads?.[t.heads.length - 1] : null;
-  if (!h?.going || h.t0 == null) return t.worked;
-  const kept = h.total ?? h.span ?? 0;
+  if (!h?.going || h.t0 == null || h.seen) return t.worked;
+  const kept = workedOf(h);
   return t.worked - kept + Math.max(kept, now - h.t0);
 }
 

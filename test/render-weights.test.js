@@ -2172,7 +2172,15 @@ test("the column's opening keeps the terminal's 200 px when the row's room is kn
   expect(fit.chat).toBeLessThan(722);
   H.log = [];
   v.key(keyEv("v"), cx);
-  expect(log.filter(([, n]) => n === "layout.resize")[0][2]).toEqual({ id: "p2", px: fit.chat });
+  // Its whole width through the split; it gives the 58 once the column's first width says that
+  // the terminal is still beside it.
+  const sizes = () => log.filter(([, n]) => n === "layout.resize").map((x) => x[2]);
+  expect(sizes()).toEqual([{ id: "p2", px: 722 }]);
+  state.panes.push({ pane: "p3", tab: "A", terminal: null, mod: "agent-threads" });
+  state.shared["threads.width"] = { ...state.shared["threads.width"], p3: 170 };
+  v.settleSplit(cx);
+  expect(sizes().slice(1)).toEqual([{ id: "p2", px: fit.chat }, { id: "p3", px: 380 }]);
+  state.panes = state.panes.filter((x) => x.pane !== "p3");
   // A Chat as wide as the Chat gives always fits (down to 240 and the column to 240 beside
   // it). At 480 with the terminal at 48 px it does not: Pinned shows in the pane, and says
   // why.

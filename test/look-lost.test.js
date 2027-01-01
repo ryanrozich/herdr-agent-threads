@@ -132,14 +132,15 @@ test("the pane whose question was late looks again on its next tick, also when a
   const other = open();
   await settle();
   later(ASK_MS + 20000);
+  // Two asks: p's own once more (early.js), and then the other pane's, which stays the last one.
   other.tick();
-  expect(await waitFor(() => asked === 2 && !p.v.resolving)).toBe(true);
+  expect(await waitFor(() => asked === 3 && !p.v.resolving)).toBe(true);
   // Herdr has ended p's lookup with its question: nothing of it runs to its end.
   p.v.resolving = true;
   p.v.lookAt = Date.now();
   const no = p.v.lookNo;
   p.tick();
-  expect([p.v.lookNo > no, p.v.res.unreachable, asked]).toEqual([true, true, 2]);
+  expect([p.v.lookNo > no, p.v.res.unreachable, asked]).toEqual([true, true, 3]);
   dead = false;
 });
 
@@ -316,11 +317,39 @@ test("the read of a session's record is a step of a slow lookup too", async () =
   expect([reads, p.v.lookNo, p.v.res.kind]).toEqual([1, no, "found"]);
 });
 
+test("the one request of a lookup to the machine's session server is a step of a slow lookup too", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  // Herdr's answer about the terminal takes 25 s, and then the server's takes as long.
+  // The first lookup may have had no use of it, and it is then left alone for a minute.
+  windowState().locateOff?.clear();
+  let give;
+  H.hcWait = new Promise((r) => { give = r; });
+  const serve = H.rpcHook;
+  let asked = 0;
+  H.rpcHook = (on, req) => {
+    // The tick has it asked a second time beside this one (early.js).
+    if (req?.op === "locate" && ++asked === 1) { later(25000); p.tick(); }
+    return serve(on, req);
+  };
+  p.v.resolve(p.cx);
+  const no = p.v.lookNo;
+  later(25000);
+  p.tick();
+  H.hcWait = null;
+  give();
+  expect(await waitFor(() => !p.v.resolving)).toBe(true);
+  expect([asked, p.v.lookNo, p.v.res.kind]).toEqual([2, no, "found"]);
+});
+
 test("a lookup whose commands all run out of time says so after 45 s, not after the last of them", async () => {
   machine(() => false);
   const p = open();
   expect(await waitFor(() => there(p))).toBe(true);
-  // From now on each command on m1 fails after Herdr's 30 s. A new pane has nothing to show meanwhile.
+  // From now on each command on m1 fails after Herdr's 30 s. A new pane has nothing to show meanwhile:
+  // none is open that could give it its session (takeover.js).
+  p.v.close();
   let q = null;
   const said = [];
   const { root } = box;
@@ -339,6 +368,19 @@ test("a lookup whose commands all run out of time says so after 45 s, not after 
   q = open();
   expect(await waitFor(() => said.length === 2)).toBe(true);
   expect(said).toEqual([false, true]);
+});
+
+test("a pane opened beside one with the session, on a machine that no longer answers, keeps the turns and says that it can't be reached", async () => {
+  machine(() => false);
+  const p = open();
+  expect(await waitFor(() => there(p))).toBe(true);
+  const { root } = box;
+  Object.defineProperty(box, "root", { get() { throw new Error("it took longer than 30 s"); } });
+  const q = open();
+  expect(await waitFor(() => q.v.lostNow())).toBe(true);
+  expect([there(q), q.v.current() === p.v.current(), q.v.lostNow().on, q.v.res.unreachable ?? false]).toEqual([true, true, "m1", false]);
+  expect(q.v.lostSpec({})[2]).toBe("m1 can't be reached");
+  Object.defineProperty(box, "root", { value: root });
 });
 
 // What Herdr answers of m1/t4 while m1 does not get to answer for its terminals, with a shell at its
@@ -399,6 +441,24 @@ test("a terminal on m1 that has finished has no program to name: its agent has e
   expect([p.v.res.ended, p.v.res.unsure]).toEqual(["exited", false]);
 });
 
+test("a pane opened beside one with the session, while m1 names no program, keeps it over a guess until m1 answers", async () => {
+  const { p, get, s } = await shown();
+  // Another transcript of the folder was written last: it is what a lookup with no program guesses.
+  const dir = join(box.root, ".claude/projects", slug("/w/elsewhere"));
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(fixture("--only", "3"), join(dir, "00000000-0000-4000-8000-000000000033.jsonl"));
+  H.hcBy = { "m1/t4": DOWN };
+  // Herdr knows the program from the terminal's own pane.
+  Object.assign(H.state.panes[0], { app: "claude-code", cwd: "/w/elsewhere" });
+  const q = open();
+  await settle();
+  expect(await waitFor(() => !q.v.resolving && q.v.res.unsure)).toBe(true);
+  expect([q.v.sessions.map((x) => x.id), q.v.current() === s, q.v.res.guess]).toEqual([[ID], true, false]);
+  await lookNow(q, get);
+  expect([q.v.sessions.map((x) => x.id), q.v.res.unsure, q.v.res.guess]).toEqual([[ID], false, false]);
+  expect(p.v.current()).toBe(s);
+});
+
 test("a new session the pane waits for is still waited for after m1 named no program", async () => {
   const { p, get, s } = await shown();
   const next = "00000000-0000-4000-8000-000000000031";
@@ -429,7 +489,7 @@ test("turns that came in after m1 could not be reached are shown while m1 names 
   let give;
   const gate = new Promise((r) => { give = r; });
   H.rpcHook = async (on, req) => {
-    if (req?.op === "hello") return serve(on, req);
+    if (req?.op === "hello" || req?.op === "locate") return serve(on, req);
     asked = true;
     await gate;
     return serve(on, req);

@@ -10,11 +10,15 @@ import { PANE_FRAME } from "./shared.js";
 import { droppedOf, mapKey } from "./budget.js";
 import { DOCK_HEAD, dockFresh, dockMode, dockSize, dockSplit, dockStep } from "./ledger.js";
 import { TRAJ_MIN_H, trajectoryExtra } from "./settings.js";
+import { takeSession } from "./takeover.js";
+import { anchorOf, placeOver, placeStep } from "./place.js";
+import { noteSent, seatSide, sideDue, takeSide, viewOf } from "./placeside.js";
 
 // shared("threads.dockMove"): terminal -> the move under way, { id, to, mode, phase, at, from,
-// chat, pin, term, before, view }, written by the key that asked for it and carried out by the
+// chat, pin, term, before, view, asked }, written by the key that asked for it and carried out by the
 // pane it opened, whose props carry the id (dockTick). before: the panes open when it began,
-// so the new pane knows itself; view: what the old pane showed (dockView).
+// so the new pane knows itself; view: what the old pane showed (dockView);
+// asked: whether that pane has asked for the Chat (ledger.js dockStep).
 const DOCK_KEY = "threads.dockMove";
 // shared("threads.chatKeep"): terminal -> the Chat's place as it closed for a move (keepState),
 // which the Chat opened in its stead takes when it is at most KEEP_FRESH_MS old.
@@ -51,7 +55,7 @@ export class DockMethods {
   // The props of a pane a move splits off for this terminal: this pane's, less what says which
   // pane and which view it is.
   dockProps(more = {}) {
-    const { open: _o, alone: _a, view: _v, dock: _d, move: _m, pane: _p, ...rest } = props() ?? {};
+    const { open: _o, alone: _a, view: _v, dock: _d, move: _m, pane: _p, stead: _s, ...rest } = props() ?? {};
     return { ...rest, terminal: this.terminal, ...more };
   }
   // The pane a move opened, before any map names it: the one Threads pane the move did not see
@@ -78,6 +82,8 @@ export class DockMethods {
       filter: { ...this.tfilter }, sessions: this.keySessions(),
     };
   }
+  // The same over an update (place.js). The pane's own, as the turns it does not hold are counted by its build.
+  sideView(now) { return viewOf(this, now); }
   leaveView(view) {
     const now = Date.now();
     const map = Object.fromEntries(Object.entries(shared(VIEW_KEY) ?? {}).filter(([k, v]) => k !== this.terminal && now - (v?.at ?? 0) < VIEW_MS));
@@ -91,9 +97,13 @@ export class DockMethods {
   }
   // The row and the newest turn of dockView, as this pane names them, once it knows its sessions.
   // A row of a session this pane does not show is dropped, and the list goes to its newest turn.
-  // Not over a move the reader made here first.
+  // Not over a move the reader made here first. true: it waits for the session of a place kept over an update.
   dockSeat() {
     const k = this.dockSaw;
+    if (k?.over) {
+      const e = shared("threads.turnSel")?.[this.terminal];
+      return seatSide(this, e?.pane === "chat" && !e.auto ? e.at : 0);
+    }
     if (!k || !this.sessions.length) return;
     const mk = this.keyMap(k.sessions);
     const row = this.tmoved ? null : mk(k.row);
@@ -189,6 +199,8 @@ export class DockMethods {
       return;
     }
     this.findSelf(cx);
+    // The Chat's session, before the Chat closes: the turns stay in the window (takeover.js).
+    this.takeSession(cx);
     const all = panes();
     const self = this.myPane ?? null;
     if (self && !this.moveSt && plan.view) this.takeView(plan.view);
@@ -199,7 +211,10 @@ export class DockMethods {
     this.moveSt = out.st;
     for (const [what, a, b] of out.cmds) {
       if (what === "close") run("pane.close", { pane: a });
-      else if (what === "chat") run("pane.split", { pane: a, direction: "right", mod: MOD, props: this.dockProps() });
+      else if (what === "chat") {
+        this.dockPut({ ...plan, asked: true });
+        run("pane.split", { pane: a, direction: "right", mod: MOD, props: this.dockProps({ stead: true }) });
+      }
       else if (what === "resize") run("layout.resize", { id: a, ...b });
       else if (what === "pinned") this.askChat({ what: "pinned" });
       else if (what === "size") this.dockHeight(cx);
@@ -213,6 +228,8 @@ export class DockMethods {
     }
     if (out.cmds.length || out.done) cx.notify();
   }
+  // The session this pane starts with (takeover.js), for a move and for the first lookup of any pane.
+  takeSession(cx) { takeSession(this, cx); }
   dockEnd(now) {
     this.moveDone = true;
     this.dockSetAt = now;
@@ -304,20 +321,21 @@ export class DockMethods {
     }
   }
   // The Chat's place, for the Chat opened in its stead: the selected turn, what is open in it,
-  // the item at the top, whether it followed the newest turn, whether its Pinned column was
-  // open, and the width it has with no Inspector beside it.
+  // the item at the top, the first one whole on the screen and its height there, whether it
+  // followed the newest turn, whether its Pinned column was open, and the width it has with no
+  // Inspector beside it.
   keepState() {
     const px = this.trajChatBack?.px ?? (this.paneW != null ? Math.round(this.paneW) + PANE_FRAME : null);
     return {
       at: Date.now(), px, sel: this.sel ?? null, open: [...this.open], full: [...this.full], lineOpen: [...this.lineOpen], lineTouched: [...this.lineTouched],
       groupOpen: [...this.groupOpen], groupTouched: [...this.groupTouched], callOpen: [...this.callOpen], callAll: [...this.callAll],
-      topKey: this.topKey ?? null, follow: Boolean(this.follow), pinOpen: Boolean(this.pinnedPaneOpen()),
+      topKey: this.topKey ?? null, anchor: anchorOf(this), follow: Boolean(this.follow), pinOpen: Boolean(this.pinnedPaneOpen()),
       // Which session each key's index names, and how many of its oldest turns this pane does
       // not hold: the Chat opened in this one's stead may show fewer sessions, or other turns.
       sessions: this.keySessions(),
     };
   }
-  keySessions() { return this.sessions.map((s) => ({ id: s.id ?? null, dropped: droppedOf(s) })); }
+  keySessions() { return this.sessions.map((s) => ({ id: s.id ?? null, dropped: droppedOf(s), ...(s.endTail ? { tail: s.endTail.size } : {}) })); }
   // A key of a pane that showed these sessions, as this one names the same turn, or null (keepKeys).
   keyMap(sessions) {
     const to = sessions.map((was) => {
@@ -330,6 +348,7 @@ export class DockMethods {
   // (keepLand): it sends that turn to nobody (main.js syncSel). Over with the reader's own pick,
   // and when no read brings the turns within KEEP_FRESH_MS.
   keepDue() {
+    if (this.trajPane) return sideDue(this);
     return Boolean(this.follow && (this.keepPlace || (this.keepBack && Date.now() - (this.keepBack.at ?? 0) < KEEP_FRESH_MS)));
   }
   putKeep() {
@@ -342,10 +361,21 @@ export class DockMethods {
   // A new Chat for a terminal whose Chat a move just closed (main.js start): its column comes
   // back, or stays closed, as it was, and its place is taken once its session is read (keepLand).
   restoreKeep() {
+    // A pane a move opened keeps the move's id after it. While the move runs its own word holds (dockTick).
+    const moving = this.moveId && this.dockPlan()?.id === this.moveId;
+    const side = this.trajPane && this.terminal && !moving ? placeOver(this.terminal, Date.now(), true) : null;
+    if (side) takeSide(this, side);
     if (this.sideKey() || !this.terminal) return;
-    const k = shared(KEEP_KEY)?.[this.terminal];
+    // Closed for a move, or replaced by an update (place.js): what was kept last.
+    const [moved, over] = [shared(KEEP_KEY)?.[this.terminal], placeOver(this.terminal)];
+    const k = (over?.at ?? 0) > (moved?.at ?? 0) ? over : moved;
     if (!k || Date.now() - (k.at ?? 0) > KEEP_FRESH_MS) return;
     this.keepBack = k;
+    // The Chat a move opened stands in for the one that closed, and keeps its session as that one
+    // did (takeover.js). One a person opens soon after has the place, not the session.
+    if (this.stead) this.taken = false;
+    // An update leaves the panes beside this one where they are, and what the Inspector picked before it is old.
+    if (k.over) { this.selSeenAt = k.at; return; }
     this.pinAutoDone = true;
     if (k.pinOpen) this.openPin = Date.now();
     else this.pinColClosed = true;
@@ -357,7 +387,7 @@ export class DockMethods {
   keepKeys(k) {
     if (!Array.isArray(k.sessions)) return k;
     const mk = this.keyMap(k.sessions);
-    const out = { ...k, sel: mk(k.sel), topKey: mk(k.topKey) };
+    const out = { ...k, sel: mk(k.sel), topKey: mk(k.topKey), anchor: k.anchor ? { ...k.anchor, key: mk(k.anchor.key) } : null };
     for (const name of KEEP_SETS) out[name] = (Array.isArray(k[name]) ? k[name] : []).map(mk).filter((x) => x != null);
     return out;
   }
@@ -368,7 +398,11 @@ export class DockMethods {
   keepLand() {
     const was = this.keepBack;
     if (!was || !this.sessions.length || !this.sessions.every((x) => x.loaded)) return;
+    // It can wait for its turns (place.js). A reader who moves meanwhile stays where they went.
+    const step = placeStep(this, was);
+    if (step === "wait") return;
     this.keepBack = null;
+    if (step === "gone") return;
     const k = this.keepKeys(was);
     // The item at the top is a turn's row or a part of one ("md:0:12:3"): its turn is held.
     const live = (key) => { const m = typeof key === "string" ? /(^|:)(\d+):(\d+)(?=:|$)/.exec(key) : null; return Boolean(m && this.findTurn(`${m[2]}:${m[3]}`)); };
@@ -378,7 +412,10 @@ export class DockMethods {
       for (const key of k[name] ?? []) if (typeof key === "string") this[name].add(key);
     }
     if (k.follow || !k.sel || !this.findTurn(k.sel)) return;
-    const place = { sel: k.sel, scrollTo: k.topKey && live(k.topKey) ? { key: k.topKey, how: "land", or: [k.sel] } : { key: k.sel, how: "center" } };
+    // The height is that of a pane as high as this one: a move under the whole tab makes it lower.
+    const at = k.over && k.anchor && live(k.anchor.key) ? k.anchor : null;
+    const place = { was, sel: k.sel, scrollTo: at ? { key: at.key, how: "land", at: at.y, or: [k.topKey, k.sel].filter(Boolean) }
+      : k.topKey && live(k.topKey) ? { key: k.topKey, how: "land", or: [k.sel] } : { key: k.sel, how: "center" } };
     // The list is still opening under its loading state, which holds it at its end until it is
     // measured: the place is taken as the opening ends (main.js openOver), not written over by it.
     if (this.openActive()) { this.keepPlace = place; return; }
@@ -386,9 +423,12 @@ export class DockMethods {
   }
   keepAt(place) {
     this.readerMoved();
+    this.keepWent = place.was ? { was: place.was, moves: this.readerMoves, at: Date.now(), landN: this.landN ?? 0, sel: place.sel } : null;
     this.openWait = null;
     this.sel = place.sel;
     this.follow = false;
+    // An Inspector that kept its own place is not sent this one's.
+    if (place.was?.over && placeOver(this.terminal, place.was.at, true)?.row) noteSent(this, this.sel, false);
     this.toBottom = false;
     this.openHold = false;
     this.scrollTo = place.scrollTo;

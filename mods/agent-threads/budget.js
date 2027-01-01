@@ -9,7 +9,7 @@
 // mod release what the copies it replaces still hold (releaseOlder).
 import { carryIds, givenId, giveId, idFits, turnId } from "./core/ids.js";
 import { allHeld, apartOf, setApart, turnBy } from "./core/held.js";
-import { lessSums, turnSums } from "./core/turns.js";
+import { agentBy, hiddenBy, lessSums, turnSums } from "./core/turns.js";
 import { harnessOfFile } from "./harness.js";
 import { fileKey } from "./remote.js";
 
@@ -233,9 +233,11 @@ export function lookDue(s, by) {
   return k.out !== by && clock() >= k.next;
 }
 // When the session started, in ms: its first timed turn's time, also once a trim let it go. A time
-// that could not be read is NaN (turns.js), which is no time.
-const firstTime = (turns) => turns.find((t) => Number.isFinite(t.ts))?.ts ?? null;
-export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns);
+// that could not be read is NaN (turns.js), which is no time. A time only first seen (tsSeen,
+// turns.js clockStart) is when the session started only on the session's own first turn. atStart:
+// turns[0] is that turn, none before it having been let go.
+const firstTime = (turns, atStart) => turns.find((t, i) => Number.isFinite(t.ts) && (!t.tsSeen || (atStart && !i)))?.ts ?? null;
+export const startOf = (s) => META.get(s)?.start ?? firstTime(s.turns, !droppedOf(s));
 
 // Turns that only got a new number (growHead gives every turn held one): the version that gave it,
 // and the one the turn's content has had since before.
@@ -293,9 +295,10 @@ export function cutHead(s, k, keep = null) {
   }
   const stay = keep ? s.turns.slice(0, k).filter((t) => keep.has(t)) : [];
   for (const t of stay) giveId(t, turnId(s.turns, t, m.ids));
+  cutHidden(s, m, k);
   const went = s.turns.splice(0, k);
   // The first timed turn to go is where the session started, whatever goes later.
-  m.start ??= firstTime(went);
+  m.start ??= firstTime(went, !m.dropped);
   const dropped = new Set(went);
   for (const t of stay) dropped.delete(t);
   // What the turns that went add to the counts so far (countsBefore), while every one is known.
@@ -413,7 +416,7 @@ function moveOne(t, k, v) {
 // the first trim after it ends. agentIds is made anew, since core/trajectory.js keeps a lookup
 // by the map itself.
 export const AGENTS_WAITING = 200;
-function dropAgents(s) {
+export function dropAgents(s) {
   if (!s.agents?.size && !s.agentIds?.size) return;
   if (s.agents?.size) {
     const named = new Set();
@@ -428,13 +431,17 @@ function dropAgents(s) {
   // Also when no call's record went: one kept while it ran has ended since.
   const held = new Set(s.agents?.values() ?? []);
   const all = [...s.agentIds];
+  // The newest call's record can go while an older call of the same subagent is held: that one
+  // takes its place, so the subagent stays known.
+  const older = new Map([...held].map((a) => [a.of, a]));
+  for (const e of all) if (!held.has(e[1]) && e[1].st !== "running" && older.has(e[0])) e[1] = older.get(e[0]);
   let waiting = 0;
   const keep = new Set();
   for (let i = all.length - 1; i >= 0; i--) {
     const a = all[i][1];
     if (!a.id || held.has(a) || (a.st === "running" && ++waiting <= AGENTS_WAITING)) keep.add(all[i]);
   }
-  if (keep.size < all.length) s.agentIds = new Map(all.filter((e) => keep.has(e)));
+  if (keep.size < all.length || all.some(([k, a]) => s.agentIds.get(k) !== a)) s.agentIds = new Map(all.filter((e) => keep.has(e)));
 }
 // A pane's key for a row, part or turn after trim(s) let go of k turns of session si: the
 // turn's "si:n" in it (a turn's key, or the first two numbers after a part's prefix, as
@@ -506,9 +513,61 @@ export function openTail(s, k, start = null, sums = null) {
   m.gone = [0, 0];
   m.ids = null;
   m.counts = m.dropped && sums ? { turns: m.dropped, prompts: null, sums } : null;
+  m.hid = null;
   setApart(s.turns, null);
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
+}
+// ---- the hidden agent messages among the turns not held ----
+// How many of the turns not held (droppedOf) are agent messages with no reply of their own, which
+// a pane that hides agent messages does not count as shown: m.hid, { n, sig, v, stale }. The
+// session's server says it with each page from the end (endwin.js), and the turns that go from here
+// are counted as they go. sig: the sender rules it is by. One by other rules than the session's
+// turns are marked by (s.senders) is no number, so new rules forget it, and two panes on one
+// session with rules of their own do not ask in turn. v: the server's version of the session it is
+// of. stale: a turn among them changed since, so it is asked for again and stands until then.
+const RULE_SIGS = new WeakMap();
+export function rulesSig(rules) {
+  if (!rules?.length) return "[]";
+  let sig = RULE_SIGS.get(rules);
+  if (!sig) RULE_SIGS.set(rules, (sig = JSON.stringify(rules.map((r) => [r.re.source, Boolean(r.named)]))));
+  return sig;
+}
+const hidOf = (s) => { const h = META.get(s)?.hid; return h && h.sig === rulesSig(s.senders) ? h : null; };
+// 0 for a session held whole, null when it is not known.
+export const hiddenBefore = (s) => (droppedOf(s) ? hidOf(s)?.n ?? null : 0);
+export const hiddenDue = (s) => droppedOf(s) > 0 && (hidOf(s)?.stale ?? true);
+export function setHidden(s, n, sig, v) {
+  const m = meta(s);
+  m.hid = { n, sig, v, stale: v < (m.passed ?? 0) };
+}
+// A turn not held changed, at the server's version v.
+export function hiddenMoved(s, v) {
+  const m = meta(s);
+  m.passed = Math.max(m.passed ?? 0, v);
+  if (m.hid && !(v <= m.hid.v)) m.hid.stale = true;
+}
+// The copy t of session s took its place (endwin.js renewIn), read from another server: its number
+// is s's now, when both leave out as many turns.
+export function takeHidden(s, t) {
+  Object.assign(meta(s), { hid: droppedOf(t) === droppedOf(s) ? META.get(t)?.hid ?? null : null, passed: META.get(t)?.passed ?? 0 });
+}
+// The k oldest turns are about to go (cutHead). They are counted as they are here, by the session's
+// rules and not by their marks, which a pass of new rules (main.js remark) may not have reached
+// yet: any later change of a turn not held asks again. So does an agent message among them whose
+// reply can be a person's not held before it, and so not its own (core/turns.js agentReplied):
+// one with none held before it but turns it answers and work that started by itself.
+function cutHidden(s, m, k) {
+  const was = m.dropped ? hidOf(s) : { n: 0, stale: false };
+  if (!was) { m.hid = null; return; }
+  const rules = s.senders ?? [];
+  const hidden = (t) => hiddenBy(rules, t, s.turns);
+  let n = was.n;
+  for (let i = 0; i < k; i++) if (s.turns[i] && hidden(s.turns[i])) n++;
+  const first = s.turns.find((t) => !t.self);
+  const open = (t) => t?.n <= k && agentBy(rules, t) && !hidden(t);
+  const stale = was.stale || (m.dropped > 0 && (open(first) || open(turnBy(s.turns, first?.answeredIn ?? first?.answeredBy))));
+  m.hid = { n, sig: rulesSig(s.senders), v: -1, stale };
 }
 // The other way from cutHead(): older, the turns just before the ones held (oldest first), are
 // put before them and numbered from 1, and the held ones are numbered on from them. The counts
@@ -558,6 +617,7 @@ export function growHead(s, older) {
   m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
   m.ids = null;
   if (m.counts) m.counts = m.dropped ? lessTurns(m.counts, older) : null;
+  m.hid = null;
   if (!m.dropped) delete m.start;
   return k;
 }
@@ -730,13 +790,15 @@ export function fileBytes(file, w) {
 // and its view, but a copy's objects come back only once nothing reaches them, and whatever sits
 // in a cycle waits for a collection that may not come before the VM is full (see BUDGET).
 // Emptied in place now, their sessions come back at once whatever still reaches them.
-export function releaseOlder() {
+// leaving: called with each pane before it is emptied.
+export function releaseOlder(leaving = null) {
   const w = windowState();
   let n = 0;
   for (const e of [...w.panes]) {
     if (e.gen === GEN) continue;
     w.panes.delete(e);
     n++;
+    try { leaving?.(deref(e)); } catch (err) { failed(err); }
     try { deref(e)?.forget?.(); } catch (err) { failed(err); }
   }
   if (w.lock && w.lock.e.gen !== GEN) w.lock = null;
@@ -815,6 +877,35 @@ export function dropRead(e, gen = null) {
   const w = windowState();
   if (w.lock?.e === e && (gen == null || w.lock.gen === gen)) w.lock = null;
   if (gen == null) w.queue = w.queue.filter((x) => x.e !== e);
+}
+
+// The calls of reads out on one machine (on: null for this computer): FAR_READS at once, since
+// Herdr's core there runs 16 programs at once for all who ask and refuses the next one, and each
+// follow is one of them all the time. takeCall gives a call its place, or null when there is none,
+// and dropCall gives it back once the call has ended: a read can go on before that, with the page a
+// follow brought. A place whose pane left, or that is older than any call, is free (Herdr stops
+// work with no finally). The panes that wait stand in one line for each machine, as for the read turn
+// (takeRead), so one that reads page after page does not go before the others each time.
+export const FAR_READS = 4;
+export function takeCall(on, e, now = Date.now()) {
+  const w = windowState();
+  const c = { on: on ?? "", e, at: now };
+  if (!w.panes.has(e)) return c;
+  w.calls = (w.calls ?? []).filter((x) => w.panes.has(x.e) && now - x.at <= REOPEN_STALL);
+  const line = (w.callQueue ??= []);
+  const mine = line.find((x) => x.e === e && x.on === c.on);
+  if (mine) mine.at = now;
+  else line.push({ ...c });
+  w.callQueue = line.filter((x) => now - x.at <= QUEUE_STALE && w.panes.has(x.e));
+  const next = w.callQueue.findIndex((x) => x.on === c.on);
+  if (w.callQueue[next].e !== e || w.calls.filter((x) => x.on === c.on).length >= FAR_READS) return null;
+  w.callQueue.splice(next, 1);
+  w.calls.push(c);
+  return c;
+}
+export function dropCall(c) {
+  const w = windowState();
+  w.calls = w.calls?.filter((x) => x !== c);
 }
 
 // ---- one copy of a session per window ---------------------------------------------------------

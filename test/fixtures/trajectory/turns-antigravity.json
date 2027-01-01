@@ -1,7 +1,7 @@
 [
  {
   "n": 1,
-  "v": 12,
+  "v": 14,
   "ts": 1793526000000,
   "origin": "human",
   "prompt": "Why does the search box lose its text when I go back?",
@@ -31,6 +31,20 @@
     "ids": [
      "s1.0",
      "s3.0"
+    ],
+    "info": [
+     {
+      "in": null,
+      "at": 1793526002000,
+      "rt": 1793526004000,
+      "f": null
+     },
+     {
+      "in": null,
+      "at": 1793526006000,
+      "rt": 1793526007000,
+      "f": null
+     }
     ]
    }
   ],
@@ -76,7 +90,7 @@
  },
  {
   "n": 2,
-  "v": 17,
+  "v": 20,
   "ts": 1793526060000,
   "origin": "human",
   "prompt": "Yes, do it",
@@ -103,6 +117,14 @@
     "count": 1,
     "ids": [
      "s7.0"
+    ],
+    "info": [
+     {
+      "in": null,
+      "at": 1793526063000,
+      "rt": 1793526064000,
+      "f": null
+     }
     ]
    }
   ],

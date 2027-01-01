@@ -267,11 +267,12 @@ export class RailMethods {
         .child(div().min_w(0).truncate().text_color(f.dim).child(c.rest))
         .child(div().flex_1())
         // The pin: accent when pinned; a press pins or unpins the card's turn, as p does.
-        .child(div().id("th-rail-card-pin").flex_none().size(15).flex().items_center().justify_center().rounded(3).cursor_pointer()
+        // Not in one of the session's agents (agentsview.js).
+        .when(!this.agentIn, (el) => el.child(div().id("th-rail-card-pin").flex_none().size(15).flex().items_center().justify_center().rounded(3).cursor_pointer()
           .text_color(c.pinned ? f.accent : f.dim).hover((s) => s.bg(f.hover).text_color(c.pinned ? f.accent : f.ink))
           .tooltip(`${c.pinned ? "Unpin" : "Pin"} #${this.no(k.turns[0].turn)} (p)`)
           .on_click((_e, cx) => { cx.stop_propagation(); this.readerMoved(); this.togglePin(k.key, cx); cx.notify(); })
-          .child(svg(ICON("pin")).size(11))))
+          .child(svg(ICON("pin")).size(11)))))
       // An agent message, sent or matched by a sender rule: its icon and label, as in the list.
       .when(Boolean(c.who), (el) => el.child(h_flex().h(15).gap(5).items_center().min_w(0).text_size(11).line_height("15px")
         .child(svg(ICON(c.icon)).size(11).flex_none().text_color(f.label))
@@ -284,13 +285,18 @@ export class RailMethods {
   // The flash on a turn a jump landed on: a tint of accent over its items (FLASH.ALPHA), drawn
   // at full strength once the scroll is done, then faded out by Herdr itself (transition on
   // opacity, FLASH.FADE ms), then dropped. No rows change and no timer redraws the fade.
+  // Herdr can stop the draw at any of the three asks, so the last step is asked first: a tint
+  // that is on always has its timers. In a late frame a later step may run first, and then the
+  // tint is not turned on.
   flashTurn(key, cx) {
     if (!key) return;
     const n = (this.flashN ?? 0) + 1;
+    let later = false;
+    this.after(cx, FLASH.AFTER + 40 + FLASH.FADE + 60, (cx) => { later = true; if (this.flashN === n) { this.flash = null; if (this.railGrow?.key === key && !this.railGrow.on) this.railGrow = null; cx.notify(); } });
+    // Not before the first ask: stopped there, an earlier flash's timers still end it.
     this.flashN = n;
-    this.after(cx, FLASH.AFTER, (cx) => { if (this.flashN === n) { this.flash = { key, on: true, n }; cx.notify(); } });
-    this.after(cx, FLASH.AFTER + 40, (cx) => { if (this.flashN === n && this.flash) { this.flash = { ...this.flash, on: false }; this.railGrowEnd(key); cx.notify(); } });
-    this.after(cx, FLASH.AFTER + 40 + FLASH.FADE + 60, (cx) => { if (this.flashN === n) { this.flash = null; if (this.railGrow?.key === key && !this.railGrow.on) this.railGrow = null; cx.notify(); } });
+    this.after(cx, FLASH.AFTER + 40, (cx) => { later = true; if (this.flashN === n && this.flash) { this.flash = { ...this.flash, on: false }; this.railGrowEnd(key); cx.notify(); } });
+    this.after(cx, FLASH.AFTER, (cx) => { if (this.flashN === n && !later) { this.flash = { key, on: true, n }; cx.notify(); } });
   }
   // The owner's experiment, 17 Nov: "If you clicked it, the line would briefly extend, then
   // flash, and they would all fade out together so you see which one you clicked on." A

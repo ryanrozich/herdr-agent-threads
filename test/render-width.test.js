@@ -369,11 +369,11 @@ test("toWeight puts the main Threads pane on a weight that keeps its width: weig
   expect(v.weightNow).toBe(resized()[1].weight);
 });
 
-test("opening the Pinned column puts Threads at its px width first, so the column's room comes from the terminal", async () => {
+test("opening the Pinned column keeps Threads at its px width, sent after the split in the same turn, so the column's room comes from the terminal", async () => {
   const { v, cx } = await weightPane({}, 700);
   v.weightNow = 0.9;
   v.openPinned(cx);
-  expect(log.filter(([, n]) => n === "layout.resize" || n === "pane.split").map((x) => [x[1], x[2].px ?? null])).toEqual([["layout.resize", 702], ["pane.split", null]]);
+  expect(log.filter(([, n]) => n === "layout.resize" || n === "pane.split").map((x) => [x[1], x[2].px ?? null])).toEqual([["pane.split", null], ["layout.resize", 702]]);
   expect(v.weightNow).toBe(null);
 });
 
@@ -545,7 +545,7 @@ const trajBeside = () => {
   state.shared["threads.trajByTerminal"] = { t4: { pane: "p3" } };
 };
 
-test("y puts the Chat at its px before the Trajectory's split: a px of its own still applying is the one kept, and a probe under way stops", async () => {
+test("y puts the Chat at its px after the Trajectory's split, in the same turn: a px of its own still applying is the one kept, and a probe under way stops", async () => {
   const { v, cx } = await weightPane({}, 700);
   v.width = 700;
   v.weighing = { pane: "p2", n0: 702, tried: [], w: 1, at: 700, asked: Date.now() };
@@ -553,7 +553,7 @@ test("y puts the Chat at its px before the Trajectory's split: a px of its own s
   const i = log.findIndex(([, n]) => n === "layout.resize");
   const j = log.findIndex(([, n]) => n === "pane.split");
   expect(log[i][2]).toEqual({ id: "p2", px: 702 });
-  expect(j).toBeGreaterThan(i);
+  expect(i).toBeGreaterThan(j);
   expect(v.weighing).toBe(null);
   expect(v.splitAsk.chat).toBe(702);
   // A px of its own on its way (sizeTo): that width, not the one it is leaving.
