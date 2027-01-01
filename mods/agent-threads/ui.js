@@ -378,7 +378,7 @@ function utf8Len(s) {
 export const FENCE = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})/;
 // Whether a line closes the fence `open` (a FENCE match): the same character, at least as many,
 // nothing after but space, and at most 3 columns further in than the opening line.
-export const endsFence = (line, open) => closesFence(dropIndent(line, indentOf(open[1])), open[2]);
+export const endsFence = (line, open) => line.includes(open[2]) && closesFence(dropIndent(line, indentOf(open[1])), open[2]);
 // Whether text takes more than max UTF-8 bytes. A character takes one to three (a pair of two
 // takes four), so its length alone mostly says it.
 const tooLong = (s, max) => s.length > max || (s.length * 3 > max && utf8Len(s) > max);

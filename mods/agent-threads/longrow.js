@@ -11,6 +11,7 @@ import { now } from "./shared.js";
 import { endsFence, escapeDollars, FENCE, mdChunks, PIPE_ROW, splitTables, TABLE_RULE } from "./ui.js";
 
 const STEP = 10000; // characters split in one go; up to half as many more stay whole
+const LINE = 32; // what a line costs beside its characters, in characters: short code lines cost by the line
 const DRAW_MS = 12; // of one row's draw, for splitting
 const LONG = STEP * 1.5;
 const PLAIN_MAX = 12000; // characters of plain text in one draw
@@ -21,17 +22,19 @@ const LINE_BACK = 1000; // how far back a line's start is looked for: one line c
 // (head), and a code's piece is closed (foot), as splitBlock does. was: the block the piece
 // starts in.
 function cutAt(md, from, was) {
-  if (md.length - from <= LONG) return { to: md.length };
+  if (md.length <= LONG) return { to: md.length };
   let block = was;
+  let cost = 0;
   for (let at = from; ;) {
     const nl = md.indexOf("\n", at);
     if (nl < 0) return { to: md.length };
     const line = md.slice(at, nl);
     at = nl + 1;
+    cost += line.length + LINE;
     if (block?.fence) { if (endsFence(line, block.fence)) block = null; }
     else if (!line.trim()) {
       block = null;
-      if (at - from >= STEP) return { to: at };
+      if (cost >= STEP) return { to: at };
     } else if (!(block && PIPE_ROW.test(line))) {
       const fence = FENCE.exec(line);
       const rule = PIPE_ROW.test(line) ? md.slice(at, Math.max(at, md.indexOf("\n", at))) : "";
@@ -39,7 +42,7 @@ function cutAt(md, from, was) {
         : rule.includes("|") && TABLE_RULE.test(rule) ? { head: `${line}\n${rule}\n`, foot: "" } : null;
     }
     // Not between a table's head and its rule.
-    if (at - from >= LONG && !(block && !block.fence && md.startsWith(block.head, at - line.length - 1))) return { to: at, block };
+    if (cost >= LONG && !(block && !block.fence && md.startsWith(block.head, at - line.length - 1))) return { to: at, block };
   }
 }
 

@@ -90,7 +90,8 @@ test("a long code block is split in steps too, each piece a block of its own", (
   for (const mark of ["```", "  ~~~~"]) {
     const text = `${para(0)}\n\n${mark}js\n${CODE}\n${mark}\n\n${TEXT.slice(0, 20000)}`;
     const { parts, draws } = steps(text);
-    expect(draws).toBeGreaterThan(3);
+    // A short line costs far more than its characters: 6,000 of them are no three steps.
+    expect(draws).toBeGreaterThan(8);
     const got = parts.filter((x) => x.includes("  a"));
     // The code's lines stand between its own marks; the text after it may share its last chunk.
     for (const x of got) expect(x.split(mark).map((s) => s.includes("  a"))).toEqual([false, true, false]);
@@ -113,9 +114,9 @@ test("a long table, and a long list with no blank line, are split in steps too",
 });
 
 test("a step does not end between a table's head and its rule", () => {
-  // Lines of many lengths before the table, so that a step would end at each place around it.
+  // A line of many lengths before the table, so that a step would end at each place around it.
   for (let n = 14900; n < 15010; n += 3) {
-    const text = `${"word\n".repeat(2000)}${"x".repeat(n - 10000)}\n| a | b |\n|---|---|\n${"| one | two |\n".repeat(900)}\n${TEXT.slice(0, 9000)}`;
+    const text = `${"x".repeat(n)}\n| a | b |\n|---|---|\n${"| one | two |\n".repeat(900)}\n${TEXT.slice(0, 9000)}`;
     for (const x of splitOn({}, text).filter((x) => x.includes("| one |"))) expect(x).toContain("| a | b |\n|---|---|\n| one |");
   }
 });
