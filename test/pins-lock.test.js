@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePins, pinsText } from "../mods/agent-threads/pins.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
-import { LOCK_OLD_MS, dropLock, pinsFile, pinsOf, pinsRead, savePins, takeLock, writePins } from "../mods/agent-threads/server/pins.js";
+import { LOCK_OLD_MS, clearLock, dropLock, pinsFile, pinsOf, pinsRead, savePins, takeLock, writePins } from "../mods/agent-threads/server/pins.js";
 import { TEST_LIMIT_MS } from "./limits.js";
 
 setDefaultTimeout(TEST_LIMIT_MS);
@@ -217,6 +217,27 @@ test("a pane's script held up before it put its name in does not take a lock ano
   expect(readdirSync(lock(app))).toEqual(["other"]);
 });
 
+// The moment between the look at the lock's age and its removal: by then another that waited has
+// cleared the old one and holds a lock of its own.
+test("a lock another took just as an old one was to be cleared stays, for a server and for a pane's script", async () => {
+  for (const left of ["gone", null]) {
+    const app = home();
+    held(app, left);
+    clearLock(app, () => { rmSync(lock(app), { recursive: true }); held(app, "other"); return true; });
+    expect([left, readdirSync(lock(app))]).toEqual([left, ["other"]]);
+  }
+  const app = home();
+  held(app, "gone");
+  age(app, LOCK_OLD_MS + 2000);
+  const bin = join(root, "bin-stat");
+  mkdirSync(bin);
+  // The first look finds the old lock's time, and then the other has it.
+  writeFileSync(join(bin, "stat"), `#!/bin/sh\nif [ -e "$0.done" ]; then PATH=$REAL; exec stat "$@"; fi\n: > "$0.done"\nrm -r "${lock(app)}"\nmkdir "${lock(app)}"\n: > "${lock(app)}/other"\necho 1000\n`, { mode: 0o755 });
+  expect(await sh("take", app, "pane1", { ...process.env, REAL: process.env.PATH, PATH: `${bin}:${process.env.PATH}` })).toBe(4);
+  expect(existsSync(join(bin, "stat.done"))).toBe(true);
+  expect(readdirSync(lock(app))).toEqual(["other"]);
+});
+
 test("many that wait for one old lock, servers and panes, each get it, and no save is lost", async () => {
   for (let round = 0; round < 5; round++) {
     const app = home();
@@ -226,6 +247,7 @@ test("many that wait for one old lock, servers and panes, each get it, and no sa
     const pane = async (i) => { const took = await sh("take", app, `pane${i}`); await sh("drop", app, `pane${i}`); return took; };
     const got = await Promise.all([0, 1, 2, 3, 4, 5].flatMap((i) => [savePins(app, `s${i}`, none, [pin(i)], Date.now()), ...(i < 2 ? [pane(i)] : [])]));
     expect(got.filter((g) => typeof g === "object").map((g) => g.error ?? "saved")).toEqual(Array(6).fill("saved"));
+    expect(got.filter((g) => typeof g === "number")).toEqual([0, 0]);
     expect(Object.keys(parsePins(readFileSync(pinsFile(app), "utf8")).store.sessions).sort()).toEqual(["s0", "s1", "s2", "s3", "s4", "s5"]);
     expect(readdirSync(folder(app))).toEqual(["pins.json"]);
   }

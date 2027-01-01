@@ -27,6 +27,22 @@ is_old() {
   [ "${past#-}" -gt "$old" ]
 }
 
+# Takes an old lock away: only the names that were in it before its age was looked at, and then the
+# folder when nothing is left in it. So a lock another has made meanwhile stays: its name is a new
+# one. Of a link, only the link goes, and rm leaves a folder alone.
+clear_old() {
+  if [ -L "$lock" ] || [ ! -d "$lock" ]; then
+    is_old && rm -f "$lock" 2> /dev/null
+    return
+  fi
+  names=$(ls -A "$lock" 2> /dev/null) || return
+  is_old || return
+  printf '%s\n' "$names" | while IFS= read -r name; do
+    [ -n "$name" ] && rm -f "$lock/$name" 2> /dev/null
+  done
+  rmdir "$lock" 2> /dev/null
+}
+
 case $mode in
   drop)
     drop
@@ -46,9 +62,8 @@ while [ "$n" -lt 20 ]; do
       [ "$(ls -A "$lock" 2> /dev/null)" = "$token" ] && exit 0
       drop
     fi
-  # Moved to a name of its own first, which only one can do. Of a link, only the link goes.
-  elif is_old && mv "$lock" "$lock.$token" 2> /dev/null; then
-    rm -rf "$lock.$token"
+  else
+    clear_old
   fi
   sleep 0.025
 done

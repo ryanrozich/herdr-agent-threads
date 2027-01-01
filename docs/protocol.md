@@ -656,20 +656,20 @@ Changes a session's pins: the list sent takes the place of the one the client re
 | --- | --- |
 | `on` | Optional, as in `pins`. |
 | `version` | The `version` the client read the pins at. |
-| `pins` | The whole list as it is to be, 0 to 7 pins (hello's `limit`) and at most 65,536 bytes of JSON. Each has `id`, `n`, `text`, `at` and `seen`, and may have `anchor`, as `pins` gives them. No `id` is in it twice. A field this page does not name is kept, so send back a pin as you read it. |
+| `pins` | The whole list as it is to be, 0 to 7 pins (hello's `limit`) and at most 65,536 bytes of JSON, each pin nested at most 8 levels deep. Each has `id`, `n`, `text`, `at` and `seen`, and may have `anchor`, as `pins` gives them. No `id` is in it twice. A field this page does not name is kept, so send back a pin as you read it. |
 
 Reply: `pins` and `version`, as they are now.
 
 When the pins are at another version the error is `conflict`, whose `version` field says which. Read them again, put the change in, and save at that version.
 
-This is the one op that writes a file of a person's, and `pins.json` is the only one it writes, with a lock beside it for a moment. The other sessions in it stay as they are, except that those with no change for 90 days are left out, and those past the 200 changed last, as in a pane's own save. A machine with no Herdr folder answers `bad_request`. A pins file that does not parse, or cannot be read or written, answers `read_failed` and is left alone.
+This is the one op that writes a file of a person's, and `pins.json` is the only one it writes, with a lock beside it for a moment. The other sessions in it stay as they are, except that those with no change for 90 days are left out, and those past the 200 changed last, as in a pane's own save. A machine with no Herdr folder answers `bad_request`. A pins file that does not parse, or cannot be read or written, or is a link to a file that is not there, answers `read_failed` and is left alone.
 
 **The lock.** A save holds a lock while it reads, compares and writes: the folder `pins.lock` beside `pins.json`, with one empty file in it that names its holder. A server of another version of the mod and the panes take the same one, so they write one after the other. A save waits up to 8 seconds for it and then answers `read_failed` with nothing changed. A save cancelled while it waits changes nothing either. A lock over 5 seconds old was left by a program that ended, and is cleared. A save that was held up that long looks whether the lock is still its own just before it writes, and begins again when it is not.
 
 **What the version does not cover.**
 
 - A pane saves without a version: what changed in it goes on top of what the file holds, pin by pin and field by field. When a pane and a client change the same field of one pin, the later save has it. Scrolling in an open pinned turn changes the pin's `anchor`.
-- A pane that does not get the lock within a second saves without it, so that it never waits long. A pane or a server that is held up for over 5 seconds while it has the lock can lose it, and so, rarely, can one that takes it just as an old lock is cleared. In each case two programs can write in the same moment, and one of the two saves can then be lost, the client's or the pane's.
+- A pane that does not get the lock within a second saves without it, so that it never waits long. A pane or a server that is held up for over 5 seconds while it has the lock can lose it. In both cases two programs can write in the same moment, and one of the two saves can then be lost, the client's or the pane's.
 
 ### `locate`
 

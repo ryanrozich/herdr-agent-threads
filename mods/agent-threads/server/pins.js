@@ -3,7 +3,7 @@
 // for each request, so an answer has what a pane saved a moment ago, and a save (writePins) goes
 // over what it holds then. This is the only file of a person's that the server writes.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { idOfFile } from "../core/ids.js";
 import { parsePins, pinsText } from "../core/pinfile.js";
@@ -48,7 +48,10 @@ export function pinsOf(text, key) {
 // lost: the caller holds the lock (takeLock), as a pane does while it saves.
 export function writePins(appHome, text, before, held = () => true) {
   let file = pinsFile(appHome);
-  try { file = realpathSync(file); } catch { /* no file yet */ }
+  try { file = realpathSync(file); } catch (err) {
+    // No file yet. A link to one that is not there stays: its disk may only be away.
+    if (lstatSync(file, { throwIfNoEntry: false })) throw err;
+  }
   let mode = 0o600;
   try { mode = statSync(file).mode & 0o777; } catch { /* no file yet */ }
   const temp = `${file}.${process.pid}.tmp`;
@@ -107,12 +110,19 @@ export function dropLock(appHome, token) {
   const dir = lockDir(appHome);
   try { unlinkSync(join(dir, token)); rmdirSync(dir); } catch { /* another's now, or gone */ }
 }
-// Takes an old lock away: moved to a name of its own first, which only one process can do. Of a
-// link, only the link goes. One that cannot be moved stays, and the save is refused in the end.
-function clearLock(appHome, token) {
+// Takes an old lock away: only the names that were in it before its age was looked at, and then
+// the folder when nothing is left in it. So a lock another has made meanwhile stays: its name is
+// a new one. Of a link, only the link goes, and unlink leaves a folder alone. One that cannot be
+// taken away stays, and the save is refused in the end.
+export function clearLock(appHome, old = lockOld) {
   const dir = lockDir(appHome);
-  const mine = `${dir}.${token}`;
-  try { if (lockOld(dir)) { renameSync(dir, mine); rmSync(mine, { recursive: true, force: true }); } } catch { /* another was first, or it stays */ }
+  try {
+    if (!lstatSync(dir).isDirectory()) { if (old(dir)) unlinkSync(dir); return; }
+    const names = readdirSync(dir);
+    if (!old(dir)) return;
+    for (const name of names) try { unlinkSync(join(dir, name)); } catch { /* another was first */ }
+    rmdirSync(dir);
+  } catch { /* another was first, or it stays */ }
 }
 // The token of the lock once it is this call's, or null when others kept it for wait ms or
 // signal ended the request.
@@ -121,7 +131,7 @@ export async function takeLock(appHome, wait = LOCK_WAIT_MS, signal = null) {
   for (const until = Date.now() + wait; !signal?.aborted;) {
     if (makeLock(appHome, token)) return token;
     if (Date.now() >= until) return null;
-    clearLock(appHome, token);
+    clearLock(appHome);
     await new Promise((r) => setTimeout(r, LOCK_STEP_MS));
   }
   return null;
@@ -156,5 +166,12 @@ function saveHeld(appHome, key, version, pins, now, token) {
   if (next === version) return { pins, version };
   if (pins.length) had.store.sessions[key] = { at: now, pins };
   else delete had.store.sessions[key];
-  return writePins(appHome, pinsText(had.store, now), before, () => holds(appHome, token)) ? { pins, version: next } : null;
+  let text = pinsText(had.store, now);
+  // A full file keeps the sessions changed last. With the clock set back, this one can look older
+  // than all of them, and it is not the one to go.
+  if (pins.length && !pinsOf(text, key).pins.length) {
+    had.store.sessions[key].at = 1 + Math.max(...Object.values(had.store.sessions).map((s) => s.at));
+    text = pinsText(had.store, now);
+  }
+  return writePins(appHome, text, before, () => holds(appHome, token)) ? { pins, version: next } : null;
 }

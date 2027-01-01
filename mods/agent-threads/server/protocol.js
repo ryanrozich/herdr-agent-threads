@@ -131,6 +131,9 @@ export const ATIF = "ATIF-v1.7";
 
 // The most bytes of JSON the pins of one save take.
 export const PINS_BYTES = 65536;
+// How deep a pin may be nested, itself counted: a pane's own has 2 levels. The file has a space
+// for each level at the start of each line, so a deep one would make it very large.
+export const PIN_DEPTH = 8;
 
 // Session keys the header leaves out: the turns go in their own list, the rest is the reader's
 // working state, or the pane's own.
@@ -170,6 +173,9 @@ function onName(req) {
 }
 // A list of pins to save, as the pane has them (pins.js newPin). A field this does not know is
 // kept, so a client that sends back what it read loses nothing a later pane wrote.
+// Whether x is nested more than left levels deep. It looks no further than that, so no depth is
+// too much for it, as one is for JSON.stringify.
+const deeper = (x, left) => x != null && typeof x === "object" && (left < 1 || Object.values(x).some((y) => deeper(y, left - 1)));
 function pinsShape(pins) {
   if (!Array.isArray(pins)) return bad("pins must be a list");
   if (pins.length > PIN_LIMIT) return bad(`pins must be at most ${PIN_LIMIT}`);
@@ -177,6 +183,7 @@ function pinsShape(pins) {
   for (let i = 0; i < pins.length; i++) {
     const p = pins[i];
     if (!p || typeof p !== "object" || Array.isArray(p)) return bad(`pins[${i}] must be an object`);
+    if (deeper(p, PIN_DEPTH)) return bad(`pins[${i}] must be at most ${PIN_DEPTH} levels deep`);
     if (!isStr(p.id) || !p.id || utf8Length(p.id) > MAX_ID) return bad(`pins[${i}].id must be a turn's id`);
     if (ids.has(p.id)) return bad(`pins[${i}].id is in the list twice`);
     ids.add(p.id);

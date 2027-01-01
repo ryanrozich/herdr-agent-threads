@@ -53,8 +53,9 @@ const IMAGE_CACHE_WRITES = [
 const PIN_LOCK_WRITES = [
   'rm "$lock/$token" 2> /dev/null && rmdir "$lock" 2> /dev/null',
   'if touch "$lock/$token" 2> /dev/null; then',
-  'elif is_old && mv "$lock" "$lock.$token" 2> /dev/null; then',
-  'rm -rf "$lock.$token"',
+  'is_old && rm -f "$lock" 2> /dev/null',
+  '[ -n "$name" ] && rm -f "$lock/$name" 2> /dev/null',
+  'rmdir "$lock" 2> /dev/null',
 ];
 
 // The mod's one write on another machine (remote.js BOOT): the reader's scripts, into

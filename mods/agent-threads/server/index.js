@@ -1791,7 +1791,9 @@ export function createServer({ hash = "dev", gen, now = Date.now, env = process.
       }
       const id = idOf(req);
       const v = versionOf(req);
-      const bad = check(req);
+      // A fault in the check is an answer too: a throw here would end the process.
+      let bad = null;
+      try { bad = check(req); } catch (err) { bad = { code: "bad_request", message: `the request cannot be checked: ${String(err?.message ?? err).slice(0, READ_ERR_CHARS)}` }; }
       if (bad) {
         const { code, message, ...more } = bad;
         return JSON.stringify(failure(id, code, message, v, more));

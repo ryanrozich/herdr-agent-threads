@@ -139,7 +139,7 @@ test("writePins writes only pins.json: beside it under a name of its own, then i
   const lines = readFileSync(join(mod, "server/pins.js"), "utf8").split("\n");
   const [, from, to] = functions(lines).find(([n]) => n === "writePins");
   const body = lines.slice(from + 1, to).map((l) => l.replace(/\/\/.*$/, "").trim());
-  expect(body.slice(0, 2)).toEqual(["let file = pinsFile(appHome);", "try { file = realpathSync(file); } catch { /* no file yet */ }"]);
+  expect(body.slice(0, 2)).toEqual(["let file = pinsFile(appHome);", "try { file = realpathSync(file); } catch (err) {"]);
   expect(body).toContain("const temp = `${file}.${process.pid}.tmp`;");
   const writes = body.flatMap((l) => [...l.matchAll(new RegExp(`${WRITES.source}\\((.*?)[,)]`, "g"))].map((m) => `${m[1]} ${m.at(-1)}`));
   expect(writes).toEqual(["writeFileSync temp", "chmodSync temp", "unlinkSync temp", "renameSync temp", "unlinkSync temp"]);
@@ -147,7 +147,7 @@ test("writePins writes only pins.json: beside it under a name of its own, then i
   expect(lines).toContain('export const pinsFile = (appHome) => join(appHome, "data/agent-threads/pins.json");');
 });
 
-test("the lock's functions write only the folder pins.lock beside pins.json, and one it is moved to", () => {
+test("the lock's functions write only the folder pins.lock beside pins.json", () => {
   const lines = readFileSync(join(mod, "server/pins.js"), "utf8").split("\n");
   const fns = functions(lines);
   const writes = (name) => {
@@ -158,9 +158,8 @@ test("the lock's functions write only the folder pins.lock beside pins.json, and
   };
   expect(writes("makeLock")).toEqual(["mkdirSync dirname(dir)", "mkdirSync dir", "writeFileSync join(dir, token)"]);
   expect(writes("dropLock")).toEqual(["unlinkSync join(dir, token)", "rmdirSync dir"]);
-  expect(writes("clearLock")).toEqual(["renameSync dir", "rmSync mine"]);
+  expect(writes("clearLock")).toEqual(["unlinkSync dir", "unlinkSync join(dir, name)", "rmdirSync dir"]);
   expect(lines).toContain('const lockDir = (appHome) => join(dirname(pinsFile(appHome)), "pins.lock");');
-  expect(lines).toContain("  const mine = `${dir}.${token}`;");
 });
 
 test("core/rpc.sh writes only in the follow box and runs only node", () => {

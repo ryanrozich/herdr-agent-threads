@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { PIN_LIMIT, parsePins, partOf, pinsText } from "../mods/agent-threads/pins.js";
 import { createServer } from "../mods/agent-threads/server/index.js";
 import { pinsFile, writePins } from "../mods/agent-threads/server/pins.js";
-import { PINS_BYTES, capabilities, check } from "../mods/agent-threads/server/protocol.js";
+import { PINS_BYTES, PIN_DEPTH, capabilities, check } from "../mods/agent-threads/server/protocol.js";
 import { serve } from "./server-harness.js";
 
 setDefaultTimeout(60000);
@@ -29,7 +29,7 @@ function machine(text, opts = {}) {
   const server = createServer({ appHome, ...opts });
   servers.push(server);
   const ask = async (op, req = {}) => JSON.parse(await server.handle(JSON.stringify({ id: "p", v: 2, op, ...session, ...req })));
-  return { appHome, ask, read: () => parsePins(readFileSync(pinsFile(appHome), "utf8")).store.sessions };
+  return { appHome, ask, server, read: () => parsePins(readFileSync(pinsFile(appHome), "utf8")).store.sessions };
 }
 // Every file under a folder with what it holds.
 const files = (root) => Object.fromEntries(readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => [join(e.parentPath, e.name).slice(root.length + 1), readFileSync(join(e.parentPath, e.name), "utf8")]));
@@ -163,6 +163,43 @@ test("a linked pins file stays a link and keeps its mode", async () => {
   expect(lstatSync(pinsFile(M.appHome)).isSymbolicLink()).toBe(true);
   expect(statSync(real).mode & 0o777).toBe(0o664);
   expect(M.read()[KEY].pins).toEqual([pin(2)]);
+});
+
+test("a link to a pins file that is not there is left as it is, and the save says so", async () => {
+  const M = machine(null);
+  symlinkSync(join(dir, "not-mounted/pins.json"), pinsFile(M.appHome));
+  const { version } = (await M.ask("pins")).ok;
+  expect((await M.ask("pins.save", { version, pins: [pin(1)] })).error).toMatchObject({ code: "read_failed", message: "pins.json cannot be saved (ENOENT)" });
+  expect(lstatSync(pinsFile(M.appHome)).isSymbolicLink()).toBe(true);
+  expect(readdirSync(join(M.appHome, "data/agent-threads"))).toEqual(["pins.json"]);
+});
+
+test("the session just saved stays in a full file, also when the clock was set back", async () => {
+  const later = Date.now() + 3600000;
+  const M = machine(JSON.stringify({ version: 1, sessions: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`claude:s${i}`, { at: later + i, pins: [pin(1)] }])) }));
+  const { version } = (await M.ask("pins")).ok;
+  const saved = (await M.ask("pins.save", { version, pins: [pin(2)] })).ok;
+  expect((await M.ask("pins")).ok).toEqual(saved);
+  const kept = Object.keys(M.read());
+  expect([kept.length, kept.includes(KEY), kept.includes("claude:s0")]).toEqual([200, true, false]);
+});
+
+// As text: a field this deep is more than JSON.stringify takes, and so was the server's end.
+test("a pin with a field nested too deep is refused, and the server goes on", async () => {
+  const M = machine(null);
+  const save = async (deep) => JSON.parse(await M.server.handle(JSON.stringify({ id: 1, v: 2, op: "pins.save", ...session, version: "v", pins: [{ ...pin(1), more: 0 }] }).replace('"more":0', `"more":${"[".repeat(deep)}${"]".repeat(deep)}`)));
+  expect((await save(PIN_DEPTH - 1)).error.code).toBe("conflict");
+  for (const deep of [PIN_DEPTH, 8000, 30000]) expect((await save(deep)).error).toMatchObject({ code: "bad_request", message: `pins[0] must be at most ${PIN_DEPTH} levels deep` });
+  expect((await M.ask("pins")).ok.pins).toEqual([]);
+});
+
+test("a request whose check throws is answered, and the server goes on", async () => {
+  const M = machine(null);
+  const odd = { id: "odd", v: 2, op: "pins", harness: "claude", get file() { throw new Error("no file to read"); } };
+  const r = JSON.parse(await M.server.handle(odd));
+  expect([r.id, r.error.code, r.error.retry]).toEqual(["odd", "bad_request", "no"]);
+  expect(r.error.message).toContain("no file to read");
+  expect((await M.ask("pins")).ok.pins).toEqual([]);
 });
 
 test("a pins file that does not parse is left alone, and a machine with no Herdr folder gets none", async () => {
