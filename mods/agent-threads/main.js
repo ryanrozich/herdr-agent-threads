@@ -193,7 +193,7 @@ import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionByt
 import { sumsMoved } from "./oldsums.js";
 import { oldLaid } from "./oldlist.js";
 import { apartDraw, apartFirst, shapeApart } from "./shapeapart.js";
-import { fillWaits, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
+import { fillWaits, jumpAgain, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
 import { heightsNew, stillHere } from "./stepstill.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
@@ -249,7 +249,7 @@ const TURN_KEYED = Object.freeze([
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
   ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
-  ["landDue", ["row", "key", "or", "head"], { lazy: true }], ["tfit", ["key"], { lazy: true }],
+  ["landDue", ["row", "key", "or", "head"], { lazy: true }], ["landText", ["key", "or", "head", "sel"], { lazy: true }], ["tfit", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
   ["keepPlace", ["sel"], { lazy: true }], ["keepPlace", { scrollTo: ["key", "or"] }, { lazy: true }],
   ["keepWent", ["sel"], { lazy: true }],
@@ -7952,7 +7952,7 @@ export default class Threads extends View {
     if (own && this.textAt === this.renders) return;
     const spent = this.shapeSpent;
     if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
-    for (const { key } of jumpBlanks(this).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
+    for (const { key } of jumpBlanks(this, this.scrollTo ?? this.landText).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
       const i = this.baseIndex.get(key);
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.shape?.blank) continue;
@@ -12656,6 +12656,7 @@ export default class Threads extends View {
     // row has its new shape (SHAPE_MS): the list keeps its offset in px, so a scroll worked out
     // from old heights lands away from its row once the rows above it are reshaped. The next
     // frame is already asked for (render).
+    jumpAgain(this, cx);
     // A reader at the end through a re-wrap stays at the end: in this frame, every frame, until
     // the place is let go (holdDone).
     if (this.anchor?.end && rows.length && !this.scrollTo) { this.pinningUntil = Date.now() + 1000; this.askEnd(); }
