@@ -60,6 +60,8 @@ export function jumpBlanks(p, st = p.scrollTo) {
   }
   return out;
 }
+// Those of them that move its row: its own and the ones over it. The ones under it do not.
+const blanksOver = (p, st) => jumpBlanks(p, st).filter((r) => p.rowIndex(r.key) <= rowOf(p, st));
 // The row that the scroll st goes to, or -1.
 function rowOf(p, st) {
   let i = -1;
@@ -76,7 +78,7 @@ export function jumpWaits(p) {
   // A list made anew where it was (rowCut): nothing else holds the place until it is taken.
   if (st.own) return false;
   if (p.toBottom) return null;
-  if (!jumpBlanks(p).length) {
+  if (!(st.again ? blanksOver(p, st) : jumpBlanks(p)).length) {
     // Their heights are only estimated in the draw that gives them their text, and a landing at the
     // top worked out from those missed its row by a screen: so it waits for the next draw, which has
     // their measures. Not a step's, which is centred by the list itself: with a key held they come fast.
@@ -111,20 +113,33 @@ function inView(p, st) {
 }
 // What changes when the reader goes elsewhere.
 const placeOf = (p) => ({ wheels: p.wheelN ?? 0, moves: p.readerMoves ?? 0, holds: p.holds ?? 0, sel: p.sel });
-// That jump again, as a scroll of this draw, with its rows' text there. Let go when the reader has
-// gone elsewhere since, or another scroll has come, and when the turn they may be reading is in view:
-// it stays where it is. That is seen a draw later, which has the measures of the text just in.
-export function jumpAgain(p) {
+// That jump again, as a scroll of this draw, with the text there of the rows that move it. Let go when
+// the reader has gone elsewhere since, or another scroll has come, and when the turn they may be
+// reading is in view: it stays where it is.
+// Herdr can stop the draw that makes the jump again, and the list then goes back to where it was. So
+// whether the turn came into view is looked at once more after its landing, and the jump made up to
+// JUMPS times in all.
+const JUMPS = 3;
+export function jumpAgain(p, cx) {
   const was = p.landText;
   if (!was) return;
-  const { landN, wheels, moves, holds, sel, read, came, ...st } = was;
+  // On its way: a stopped draw can land it twice.
+  if (p.scrollTo?.again) { was.landN = (p.landN ?? 0) + 1; return; }
+  const { landN, wheels, moves, holds, sel, read, seen, made = 0, ...st } = was;
   const here = placeOf(p);
   const gone = p.scrollTo || p.toBottom || p.follow || p.view === "pinned" || landN !== p.landN
     || wheels !== here.wheels || moves !== here.moves || holds !== here.holds || sel !== here.sel;
-  if (!gone && (p.anchor || jumpBlanks(p, st).length)) return;
-  if (!gone && read && !came) { was.came = true; return; }
+  if (!gone) {
+    if (p.anchor || blanksOver(p, st).length) return;
+    // The next draw has the measures of the text just in, and one after the landing's asks the place.
+    const wait = made ? LAND_MS : 0;
+    if (read && seen == null) { was.seen = Date.now(); p.after(cx, wait, (cx) => cx.notify()); return; }
+    if (read && Date.now() - seen < wait) return;
+  }
   p.landText = null;
-  if (!gone && !(read && inView(p, st))) p.scrollTo = st;
+  if (gone || (read && inView(p, st)) || made === JUMPS) return;
+  p.scrollTo = { ...st, again: true };
+  p.landText = { ...was, read: true, seen: null, made: made + 1, landN: (p.landN ?? 0) + 1 };
 }
 // Whether the rows out of view wait with their text for a scroll: until it is taken and has landed.
 export function fillWaits(p) {
