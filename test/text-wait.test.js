@@ -21,12 +21,17 @@ const turn = (k, at) => [
 
 // A pane with a session of n turns, drawn by a counted clock. A draw apart from its rows takes
 // 28 ms, a turn's rows 0.4 ms to build and its text 12 ms to lay out.
+const STOP = new Error("stopped");
 async function slow(n, place = null, high = 600) {
   const { v, cx } = await pane(fixture("--only", "1"));
   sliced(v);
   v.debug = false;
   v.listH = high;
   const sim = simList(v);
+  // Herdr stops a draw in its list, as it is asked for its rows, when stopIf says so.
+  let stopIf = null;
+  const rowsOf = H.listWindow;
+  H.listWindow = (k) => { if (stopIf?.()) throw STOP; return rowsOf(k); };
   const s = newSession("00000000-0000-4000-8000-00000000000b", v.current().file);
   for (let k = 1; k <= n; k++) for (const e of turn(k, T0 - (n - k + 1) * 60000)) apply(s, e);
   let T = 0;
@@ -48,7 +53,15 @@ async function slow(n, place = null, high = 600) {
     dirty = false;
     due = [];
     spend(28);
-    v.render(cx);
+    try { v.render(cx); } catch (e) {
+      if (e !== STOP) throw e;
+      // Such a stop runs no catch: the watch stays set, and nothing the draw asked of the list is done.
+      v.renderOpen = true;
+      sim.ask = null;
+      dirty = true;
+      spend(50);
+      return;
+    }
     for (const [p, sig] of due) v.probed(p.key, sig, { width: 300, height: fakeH(p) * v.zoom() }, cx);
   };
   s.loaded = false;
@@ -76,7 +89,7 @@ async function slow(n, place = null, high = 600) {
   const top = (key) => { const f = sim.last(); return Math.round(f.sizes.slice(0, f.keys.findIndex((k) => k === key || k === `rhead:${key}`)).reduce((a, h) => a + h, 0) - f.off); };
   // The agent writes a turn each `every` ms from now on.
   const writes = (every) => { let k = n; const next = () => { for (const e of turn(++k, T0 + T)) apply(s, e); cx.notify(); q.push({ at: T + every, fn: next }); }; q.push({ at: T + every, fn: next }); };
-  return { v, cx, sim, until, writes, blanks, blankShown, top, ms: () => T };
+  return { v, cx, sim, stopIf: (f) => { stopIf = f; }, until, writes, blanks, blankShown, top, ms: () => T };
 }
 
 test("a long session shows once the rows in view have their text", async () => {
@@ -228,6 +241,24 @@ test("a jump that gave up its wait leaves a turn in view that had its own text w
     expect(p.v.landText ?? null).toBe(null);
   }
   expect(jumps).toEqual([]);
+}, 60000);
+
+// The draw that makes the jump again is itself stopped, each time one is made.
+test("a jump made again in a draw that Herdr stops is asked for by the next one", async () => {
+  const ends = [];
+  for (const n of [160, 450, 700]) {
+    let made = 0, stops = 0;
+    const p = await late({ key: `0:${n}`, how: "center" }, (p) => {
+      p.stopIf(() => {
+        if ((p.v.landText?.made ?? 0) <= made) return false;
+        made = p.v.landText.made;
+        stops++;
+        return true;
+      });
+    }, false, 300);
+    ends.push([n, stops, p.top(`0:${n}`) >= 0 && p.top(`0:${n}`) < 200]);
+  }
+  expect(ends).toEqual([[160, 1, true], [450, 1, true], [700, 1, true]]);
 }, 60000);
 
 // Where the reader goes meanwhile is where they stay.
@@ -765,6 +796,23 @@ test("a jump made again waits for no text of the rows under its turn", () => {
   }
 });
 
+// One held as the jump landed is no new one, and nor is its release outside the list.
+test("a jump that gave up its wait is made again under a press that was there before it", () => {
+  const held = {};
+  for (const [press, again] of [[held, true], [null, true], [{}, false]]) {
+    at(0);
+    const p = list([4], { landN: 2, sel: "0:4", pressAt: held, scrollTo: { key: "0:4", how: "center" } });
+    jumpWaits(p);
+    at(JUMP_TEXT_MS);
+    jumpWaits(p);
+    Object.assign(p, { scrollTo: null, landN: 3 });
+    p.baseRows[4].shape = { height: 200 };
+    p.pressAt = press;
+    jumpAgain(p, {});
+    expect([press, Boolean(p.scrollTo)]).toEqual([press, again]);
+  }
+});
+
 // The turn had its own text at the landing, and the one over it none. y: where the row held, #3, is.
 test("a jump that gave up its wait to a turn with its own text is made again only when that is out of view", () => {
   for (const [y, again] of [[20, false], [-100, false], [-101, true], [109, false], [110, true]]) {
@@ -798,9 +846,19 @@ test("a jump that gave up its wait to a turn with its own text is made again onl
 
 test("a jump that gave up its wait is let go when the reader has gone elsewhere", () => {
   const other = { key: "0:8" };
-  for (const more of [{ toBottom: true }, { follow: true }, { view: "pinned" }, { landN: 4 }, { wheelN: 1 }, { readerMoves: 1 }, { holds: 1 }, { sel: "0:5" }]) {
+  for (const more of [{ toBottom: true }, { follow: true }, { view: "pinned" }, { landN: 4 }, { wheelN: 1 }, { readerMoves: 1 }, { holds: 1 }, { sel: "0:5" }, { pressAt: {} }]) {
     const p = landed(more);
     expect([more, p.scrollTo, p.landText]).toEqual([more, null, null]);
+  }
+  // Nor is it taken when it is on its way by then, as after a stopped draw.
+  for (const more of [{}, { wheelN: 1 }, { readerMoves: 1 }, { holds: 1 }, { sel: "0:5" }, { pressAt: {} }]) {
+    const p = landed({ renderWant: {} });
+    expect(p.scrollTo.again).toBe(true);
+    Object.assign(p, more);
+    jumpAgain(p, {});
+    const stays = !Object.keys(more).length;
+    // renderWant: what the draw after a stopped one asks for.
+    expect([more, Boolean(p.scrollTo), Boolean(p.landText), Boolean(p.renderWant.scrollTo)]).toEqual([more, stays, stays, stays]);
   }
   const p = landed({ scrollTo: other });
   expect([p.scrollTo, p.landText]).toEqual([other, null]);

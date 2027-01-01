@@ -111,8 +111,14 @@ function inView(p, st) {
   for (let k = i; k < j; k++) y -= p.slotsMemo[k];
   return y >= 0 && y < p.listH - EDGE;
 }
-// What changes when the reader goes elsewhere.
-const placeOf = (p) => ({ wheels: p.wheelN ?? 0, moves: p.readerMoves ?? 0, holds: p.holds ?? 0, sel: p.sel });
+// What changes when the reader goes elsewhere, and whether it has since. A press counts from its start:
+// a drag that selects text is a move (readerMoves) only on its release.
+const placeOf = (p) => ({ wheels: p.wheelN ?? 0, moves: p.readerMoves ?? 0, holds: p.holds ?? 0, sel: p.sel, press: p.pressAt });
+const wentOn = (p, was) => {
+  const here = placeOf(p);
+  return was.wheels !== here.wheels || was.moves !== here.moves || was.holds !== here.holds || was.sel !== here.sel
+    || Boolean(here.press && here.press !== was.press);
+};
 // That jump again, as a scroll of this draw, with the text there of the rows that move it. Let go when
 // the reader has gone elsewhere since, or another scroll has come, and when the turn they may be
 // reading is in view: it stays where it is.
@@ -123,12 +129,16 @@ const JUMPS = 3;
 export function jumpAgain(p, cx) {
   const was = p.landText;
   if (!was) return;
-  // On its way: a stopped draw can land it twice.
-  if (p.scrollTo?.again) { was.landN = (p.landN ?? 0) + 1; return; }
-  const { landN, wheels, moves, holds, sel, read, seen, made = 0, ...st } = was;
-  const here = placeOf(p);
-  const gone = p.scrollTo || p.toBottom || p.follow || p.view === "pinned" || landN !== p.landN
-    || wheels !== here.wheels || moves !== here.moves || holds !== here.holds || sel !== here.sel;
+  const went = wentOn(p, was);
+  // On its way: a stopped draw can land it twice. Not once the reader has gone on.
+  if (p.scrollTo?.again) {
+    if (!went) { was.landN = (p.landN ?? 0) + 1; return; }
+    p.scrollTo = p.landText = null;
+    if (p.renderWant) p.renderWant.scrollTo = null;
+    return;
+  }
+  const { landN, wheels, moves, holds, sel, press, read, seen, made = 0, ...st } = was;
+  const gone = went || p.scrollTo || p.toBottom || p.follow || p.view === "pinned" || landN !== p.landN;
   if (!gone) {
     if (p.anchor || blanksOver(p, st).length) return;
     // The next draw has the measures of the text just in, and one after the landing's asks the place.
@@ -139,6 +149,8 @@ export function jumpAgain(p, cx) {
   p.landText = null;
   if (gone || (read && inView(p, st)) || made === JUMPS) return;
   p.scrollTo = { ...st, again: true };
+  // A render Herdr stops asks for it again, as for one that was there as the render began (main.js).
+  if (p.renderWant) p.renderWant.scrollTo = p.scrollTo;
   p.landText = { ...was, read: true, seen: null, made: made + 1, landN: (p.landN ?? 0) + 1 };
 }
 // Whether the rows out of view wait with their text for a scroll: until it is taken and has landed.
