@@ -171,14 +171,16 @@ test("a jump just after a stopped draw lands on its turn with its words long bef
   }
 }, 60000);
 
-// Its own text is too long for a draw in the pause, and the ones over it have room there.
-test("a jump just after a stopped draw to a turn with a very long reply shows that turn, not the ones over it", async () => {
-  for (const how of ["center", "head"]) {
+// Its own message is too long for a draw in the pause, and the ones over it have room there.
+test("a jump just after a stopped draw to a turn with a very long message, or reply, shows that turn, not the ones over it", async () => {
+  for (const [how, what] of [["center", "message"], ["head", "message"], ["center", "reply"]]) {
     const p = await slow(900);
     p.until(() => !p.v.openActive(), 60000);
     const long = p.v.baseRows[p.v.baseIndex.get("0:450")].turn;
     const { replyText } = p.v;
-    p.v.replyText = function (x) { return x === long ? "word ".repeat(60000) : replyText.call(this, x); };
+    const text = "word ".repeat(60000);
+    if (what === "reply") p.v.replyText = function (x) { return x === long ? text : replyText.call(this, x); };
+    else long.prompt = text;
     p.v.sel = "0:450";
     p.v.follow = p.v.toBottom = false;
     p.v.scrollTo = { flash: false, key: "0:450", how };
@@ -195,7 +197,8 @@ test("a jump just after a stopped draw to a turn with a very long reply shows th
     const tops = new Set();
     for (let k = 0; k < 20 && p.v.cutUntil > performance.now(); k++) { p.cx.notify(); const at = p.ms() + 100; p.until(() => p.ms() >= at, 200); tops.add(p.top("0:450")); }
     expect([how, tops.size > 0, [...tops].filter((y) => y < 0 || y >= 400)]).toEqual([how, true, []]);
-    expect(p.v.baseRows[p.v.baseIndex.get("0:450")].shape.blank).toBe(true);
+    // A reply's lines are counted in steps, in the pause too (longturn.js).
+    expect([what, p.v.baseRows[p.v.baseIndex.get("0:450")].shape.blank ?? false]).toEqual([what, what === "message"]);
     // Under it they have their words.
     expect(p.v.baseRows[p.v.baseIndex.get("0:451")].shape.blank ?? false).toBe(false);
   }
