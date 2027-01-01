@@ -375,10 +375,10 @@ function utf8Len(s) {
 }
 // A fence line at any indentation, as one in a list item is: its indent and its marks. A
 // backtick after backtick marks makes the line inline code, not a fence.
-const FENCE = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})/;
+export const FENCE = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})/;
 // Whether a line closes the fence `open` (a FENCE match): the same character, at least as many,
 // nothing after but space, and at most 3 columns further in than the opening line.
-const endsFence = (line, open) => closesFence(dropIndent(line, indentOf(open[1])), open[2]);
+export const endsFence = (line, open) => line.includes(open[2]) && closesFence(dropIndent(line, indentOf(open[1])), open[2]);
 // Whether text takes more than max UTF-8 bytes. A character takes one to three (a pair of two
 // takes four), so its length alone mostly says it.
 const tooLong = (s, max) => s.length > max || (s.length * 3 > max && utf8Len(s) > max);
@@ -421,7 +421,13 @@ export function splitTables(md) {
   const out = [];
   let buf = [];
   const flush = (table) => {
-    const text = buf.join("\n").replace(/^\n+|\n+$/g, "");
+    // Blank lines at both ends are left out line by line: a pattern walks the whole text for them,
+    // 39 ms of a draw for a reply of 200,000 characters.
+    let a = 0;
+    let b = buf.length;
+    while (a < b && !buf[a]) a++;
+    while (b > a && !buf[b - 1]) b--;
+    const text = buf.slice(a, b).join("\n");
     if (text.trim()) out.push({ text, table });
     buf = [];
   };
@@ -474,8 +480,8 @@ export function mdChunks(md, max = MD_MAX) {
   return packed(pieces, "\n\n", max);
 }
 
-const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
-const PIPE_ROW = /^\s*\|/;
+export const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+export const PIPE_ROW = /^\s*\|/;
 // A block too long for one chunk that holds a table or fenced code, split so that every chunk
 // still draws as one: each later piece of a table starts with its header and rule rows again,
 // and each piece of a fenced block is closed and opened again with the same fence line. The

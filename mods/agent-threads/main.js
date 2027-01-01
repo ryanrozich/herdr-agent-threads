@@ -201,6 +201,7 @@ import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { cutPlace, landingAt, landingDue, landingSeen } from "./landdue.js";
+import { barest, plainMd, plainPlace, splitOn, splitReady, textsReady } from "./longrow.js";
 import { MeasuredMethods } from "./measured.js";
 import { ShapeCutMethods } from "./shapecut.js";
 // The hidden agent messages among the turns not held.
@@ -13753,19 +13754,20 @@ export default class Threads extends View {
   // enough for Herdr to draw (mdChunks). Kept for the MD_MEMO texts used last, as they are
   // redrawn often: the probe walks every turn, and a memo cleared when full made a long reply
   // on screen split again about once a second.
-  mdParts(md) {
+  mdParts(md, until) {
     const memo = (this.mdMemo ??= new Map());
     let parts = memo.get(md);
     if (parts) { memo.delete(md); memo.set(md, parts); return parts; }
-    parts = mdChunks(escapeDollars(md));
+    parts = splitOn(this, md, until);
+    if (!parts) return null;
     memo.set(md, parts);
     if (memo.size > MD_MEMO) memo.delete(memo.keys().next().value);
     return parts;
   }
   // One TextView, or several stacked a paragraph apart when the Markdown is too long for one.
   mdView(id, md, selectable) {
-    if (this.liteDraw) return div().w_full().text_color(theme().foreground).child(String(md ?? ""));
-    const parts = this.mdParts(md);
+    const parts = this.liteDraw ? null : this.mdParts(md);
+    if (!parts) return plainMd(this, md);
     if (parts.length === 1) return TextView.markdown(id, parts[0]).selectable(selectable).w_full();
     return v_flex().w_full().gap(this.paraGap()).children(parts.map((p, i) => TextView.markdown(`${id}-${i}`, p).selectable(selectable).w_full()));
   }
@@ -14270,6 +14272,7 @@ export default class Threads extends View {
     if (p) p.alone = (this.shapeSpent ?? 0) + (this.buildSpent ?? 0) < 1;
     const parts = [];
     for (const [r, sig] of due) {
+      if (p && !splitReady(this, r)) { this.probeUntry(parts.length); break; }
       if (p && !this.probeRoom(parts.length)) {
         if (!parts.length) this.probeWaits = (this.probeWaits ?? 0) + 1;
         this.probeUntry(parts.length);
@@ -14403,7 +14406,8 @@ export default class Threads extends View {
       let body;
       const cut = x && this.cutRows?.get(x.key);
       const held = cut && cut.until > now();
-      if (held && cut.blank) body = div();
+      const at = plainPlace(this, x, i, slots, h);
+      if (held && cut.blank) body = barest(this, x);
       else {
         this.drawingRow = x ? { key: x.key, lite: Boolean(held) } : null;
         this.liteDraw = Boolean(held);
@@ -14423,12 +14427,13 @@ export default class Threads extends View {
       const fl = this.flash && x && (rowTurnKey(x) ?? x.key) === this.flash.key ? this.flash : null;
       out.push(h_flex().w_full().h(h).justify_center()
         .child(v_flex().w_full().max_w(this.width + ex).when(ex > 0, (el) => el.px(ex / 2)).h_full().overflow_hidden()
-          .when(Boolean(held), (el) => el.justify_end())
+          .when(Boolean(held || at.drawn) && at.foot, (el) => el.justify_end())
           .when(Boolean(dim && x && !CARD.has(x.kind)), (el) => el.opacity(0.55))
           .when(Boolean(fl), (el) => el.relative().child(div().id(`th-flash-${fl.n}-${x.key}`).absolute().top(0).left(0).size_full()
             .bg(alpha(t.accent, FLASH.ALPHA)).opacity(fl.on ? 1 : 0).transition("opacity", { duration: FLASH.FADE, easing: "ease-out" })))
           .child(body)));
     }
+    if (this.splitDue) { this.splitDue = false; this.stickyDue = true; if (cx?.timer) this.fastWake(cx); }
     return out;
   }
 
@@ -15099,7 +15104,8 @@ export default class Threads extends View {
   cmdBlock(md, id, extra = 0) {
     const sel = this.replySelectable();
     if (!(extra > 0)) return this.readBlock(div()).child(this.mdView(id, md, sel));
-    const parts = splitTables(md);
+    const parts = this.liteDraw ? null : splitTables(md);
+    if (!parts || !textsReady(this, parts)) return this.readBlock(div()).child(plainMd(this, md));
     return this.readBlock(v_flex()).gap(this.paraGap()).children(parts.map((p, i) => p.table
       ? this.tableBlock(this.mdView(`${id}-t${i}`, p.text, sel), extra)
       : this.mdView(`${id}-p${i}`, p.text, sel)));
