@@ -474,8 +474,8 @@ export function mdChunks(md, max = MD_MAX) {
   return packed(pieces, "\n\n", max);
 }
 
-const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
-const PIPE_ROW = /^\s*\|/;
+export const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+export const PIPE_ROW = /^\s*\|/;
 // A block too long for one chunk that holds a table or fenced code, split so that every chunk
 // still draws as one: each later piece of a table starts with its header and rule rows again,
 // and each piece of a fenced block is closed and opened again with the same fence line. The

@@ -18,12 +18,12 @@ const TEXT = Array.from({ length: 350 }, (_, i) => para(i)).join("\n\n");
 const H_ROW = 77400;
 
 // The pane with one long reply among its rows, drawn with the row's top y px under the list's top.
-async function longPane(high = H_ROW) {
+async function longPane(high = H_ROW, md = TEXT) {
   const { v } = await pane(fixture("--extra", "2"));
   const rows = v.rows().slice();
   const i = rows.findIndex((r) => r.kind === "turn" && r.shape?.md);
   expect(i).toBeGreaterThanOrEqual(0);
-  const r = rows[i] = { ...rows[i], shape: { ...rows[i].shape, md: TEXT } };
+  const r = rows[i] = { ...rows[i], shape: { ...rows[i].shape, md } };
   const slots = rows.map((_, k) => (k === i ? high : 40));
   v.listH = 800;
   v.noteTopDay = () => {}; // asks for a draw of its own here, as the place is set by hand
@@ -40,6 +40,8 @@ async function longPane(high = H_ROW) {
       foot: own.filter((e) => e[0] === "justify_end").length,
       pad: Math.max(0, ...own.filter((e) => e[0] === "pt").map((e) => e[1])),
       words,
+      longest: words.reduce((a, w) => (w.length > a.length ? w : a), ""),
+      end: v.plainAt.foot,
     };
   };
   const stop = (lite) => { v.drawingRow = { key: r.key, lite }; };
@@ -71,14 +73,51 @@ test("out of a row's draw the split goes on to the end, and a shorter text split
   expect(splitOn({ drawingRow: {} }, short)).toEqual(mdChunks(short));
 });
 
-test("a step ends at no blank line inside fenced code", () => {
-  const code = `\`\`\`js\n${"const a = 1;\n\n".repeat(1500)}\`\`\``;
-  const text = `${para(0)}\n\n${code}\n\n${TEXT}`;
-  const whole = mdChunks(text);
-  const fenced = (list) => list.filter((x) => x.includes("const a = 1;"));
-  const got = splitOn({}, text);
-  expect(fenced(got).length).toBe(fenced(whole).length);
-  for (const x of fenced(got)) expect((x.match(/^```/gm) ?? []).length % 2).toBe(0);
+// Steps taken on a clock that gives each draw one or two: how many draws, and the chunks.
+function steps(text) {
+  let clock = 0;
+  performance.now = () => (clock += 7);
+  const p = { drawingRow: {} };
+  let parts = null;
+  let draws = 0;
+  while (!parts && draws < 200) { parts = splitOn(p, text); draws++; }
+  performance.now = real;
+  return { parts, draws };
+}
+const CODE = Array.from({ length: 6000 }, (_, i) => (i % 3 ? `  a${i};` : "")).join("\n");
+
+test("a long code block is split in steps too, each piece a block of its own", () => {
+  for (const mark of ["```", "  ~~~~"]) {
+    const text = `${para(0)}\n\n${mark}js\n${CODE}\n${mark}\n\n${TEXT.slice(0, 20000)}`;
+    const { parts, draws } = steps(text);
+    expect(draws).toBeGreaterThan(3);
+    const got = parts.filter((x) => x.includes("  a"));
+    // The code's lines stand between its own marks; the text after it may share its last chunk.
+    for (const x of got) expect(x.split(mark).map((s) => s.includes("  a"))).toEqual([false, true, false]);
+    expect(got.join("\n").match(/a\d+;/g)).toEqual(CODE.match(/a\d+;/g));
+    expect(parts.join("\n").match(/Part \d+/g)).toEqual(text.match(/Part \d+/g));
+  }
+});
+
+test("a long table, and a long list with no blank line, are split in steps too", () => {
+  const rows = Array.from({ length: 900 }, (_, i) => `| row ${i} | ${"word ".repeat(10)}|`);
+  const table = steps(`${para(0)}\n\n| a | b |\n|---|---|\n${rows.join("\n")}\n\n${TEXT.slice(0, 20000)}`);
+  expect(table.draws).toBeGreaterThan(3);
+  const got = table.parts.filter((x) => x.includes("| row "));
+  for (const x of got) expect(x.startsWith("| a | b |\n|---|---|\n| row ")).toBe(true);
+  expect(got.join("\n").match(/row \d+/g)).toEqual(rows.map((x) => /row \d+/.exec(x)[0]));
+  const items = Array.from({ length: 6000 }, (_, i) => `- item ${i}`);
+  const list = steps(items.join("\n"));
+  expect(list.draws).toBeGreaterThan(3);
+  expect(list.parts.join("\n").split("\n").filter(Boolean)).toEqual(items);
+});
+
+test("a step does not end between a table's head and its rule", () => {
+  // Lines of many lengths before the table, so that a step would end at each place around it.
+  for (let n = 14900; n < 15010; n += 3) {
+    const text = `${"word\n".repeat(2000)}${"x".repeat(n - 10000)}\n| a | b |\n|---|---|\n${"| one | two |\n".repeat(900)}\n${TEXT.slice(0, 9000)}`;
+    for (const x of splitOn({}, text).filter((x) => x.includes("| one |"))) expect(x).toContain("| a | b |\n|---|---|\n| one |");
+  }
 });
 
 test("a long row draws plain text until it is split, asks for the next draw, and then has its Markdown", async () => {
@@ -122,6 +161,7 @@ test("a stopped long row shows the part the reader is at: the middle in its plac
   expect(mid.pad).toBeLessThanOrEqual(H_ROW / 2);
   const end = c.draw(-H_ROW + 700);
   expect(end.text.endsWith(para(349))).toBe(true);
+  expect(end.text.length).toBe(12000);
   expect(end.pad).toBeLessThan(100);
   // At the row's foot, one more than where the same row stands at its top.
   expect(end.foot).toBe(c.draw(30).foot + 1);
@@ -173,6 +213,8 @@ test("the reply is measured out of view only once its text is split, a few steps
       c.v.probe(theme, [[part, "sig"]]);
       const n = H.rec.filter((e) => e[0] === "TextView").length;
       H.rec = null;
+      // Nothing of it is laid out before: its plain form has another height.
+      if (!n) expect(c.v.probing.begun).toBe(0);
       expect(clock - from).toBeLessThan(60); // the clock goes on by 3 at each look
       return n;
     };
@@ -193,4 +235,50 @@ test("a short text is drawn plainly in full, as before", () => {
   plainMd({ plainAt: { y: 0, h: 100, H: 800, long: false, foot: true } }, "one\ntwo");
   H.rec = null;
   expect(own.filter((e) => e[0] === "child").map((e) => e[1])).toEqual(["one\ntwo"]);
+});
+
+// A line of the plain text holds some 62 letters here and is 22 px high.
+const tall = (s) => s.split("\n").reduce((a, l) => a + Math.max(1, Math.ceil(l.length / 62)), 0) * 22;
+
+test("plain text stands in the view wherever the reader is, also beside short lines and in one long line", async () => {
+  const texts = [
+    `${TEXT.slice(0, 70000)}\n\n\`\`\`js\n${"  a;\n".repeat(10000)}\`\`\`\n\n${TEXT.slice(0, 80000)}`,
+    `${TEXT.slice(0, 70000)}\n\n${"word ".repeat(12000)}\n\n${TEXT.slice(0, 70000)}`,
+  ];
+  for (const md of texts) {
+    const high = tall(md);
+    const c = await longPane(high, md);
+    c.stop(false);
+    const bare = [];
+    for (let y = 0; y > -high + 800; y -= 1100) {
+      const got = c.draw(y);
+      const top = got.end ? high - tall(got.longest) : got.pad;
+      if (top > -y + 10 || top + tall(got.longest) < -y + 790) bare.push(y);
+    }
+    expect(bare).toEqual([]);
+  }
+});
+
+test("a reply with a wide table stays whole in its plain form until each of its parts is split", async () => {
+  const row = (x) => `|${` ${x} |`.repeat(8)}`;
+  const md = `${TEXT.slice(0, 90000)}\n\n${row("name")}\n${row("---")}\n${row("a cell with many words in it, one after the other")}\n\n${TEXT.slice(0, 90000)}`;
+  const c = await longPane(H_ROW, md);
+  c.v.pw = () => 1400;
+  expect(c.v.tableExtra(c.r)).toBeGreaterThan(0);
+  let clock = real.call(performance);
+  performance.now = () => (clock += 7);
+  let plain = 0;
+  let got = c.draw(-H_ROW / 4);
+  for (; !got.views && plain < 100; got = c.draw(-H_ROW / 4)) {
+    plain++;
+    expect(got.words.filter((w) => w.length > 300).length).toBe(1);
+    expect(got.pad).toBeGreaterThan(H_ROW / 4 - 800);
+    expect(got.pad).toBeLessThanOrEqual(H_ROW / 4);
+  }
+  expect(plain).toBeGreaterThan(2);
+  expect(got.words.filter((w) => w.length > 300).length).toBe(0);
+  // Stopped, it is plain and whole as well, though its parts are split.
+  c.stop(false);
+  got = c.draw(-H_ROW / 4);
+  expect([got.views, got.words.filter((w) => w.length > 300).length]).toEqual([0, 1]);
 });

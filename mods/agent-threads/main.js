@@ -201,7 +201,7 @@ import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { cutPlace, landingAt, landingDue, landingSeen } from "./landdue.js";
-import { barest, plainMd, plainPlace, splitOn, splitReady } from "./longrow.js";
+import { barest, plainMd, plainPlace, splitOn, splitReady, textsReady } from "./longrow.js";
 import { MeasuredMethods } from "./measured.js";
 import { ShapeCutMethods } from "./shapecut.js";
 // The hidden agent messages among the turns not held.
@@ -15103,8 +15103,9 @@ export default class Threads extends View {
   // Its tables may run wider than the reading line (tableBlock), each its own Markdown view.
   cmdBlock(md, id, extra = 0) {
     const sel = this.replySelectable();
-    if (!(extra > 0) || this.liteDraw) return this.readBlock(div()).child(this.mdView(id, md, sel));
-    const parts = splitTables(md);
+    if (!(extra > 0)) return this.readBlock(div()).child(this.mdView(id, md, sel));
+    const parts = this.liteDraw ? null : splitTables(md);
+    if (!parts || !textsReady(this, parts)) return this.readBlock(div()).child(plainMd(this, md));
     return this.readBlock(v_flex()).gap(this.paraGap()).children(parts.map((p, i) => p.table
       ? this.tableBlock(this.mdView(`${id}-t${i}`, p.text, sel), extra)
       : this.mdView(`${id}-p${i}`, p.text, sel)));

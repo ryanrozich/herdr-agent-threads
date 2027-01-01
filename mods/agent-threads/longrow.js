@@ -8,25 +8,38 @@
 import { div } from "gpui-kit";
 import { theme } from "herdr";
 import { now } from "./shared.js";
-import { endsFence, escapeDollars, FENCE, mdChunks, splitTables } from "./ui.js";
+import { endsFence, escapeDollars, FENCE, mdChunks, PIPE_ROW, splitTables, TABLE_RULE } from "./ui.js";
 
 const STEP = 10000; // characters split in one go; up to half as many more stay whole
 const DRAW_MS = 12; // of one row's draw, for splitting
 const LONG = STEP * 1.5;
 const PLAIN_MAX = 12000; // characters of plain text in one draw
+const LINE_BACK = 1000; // how far back a line's start is looked for: one line can be many screens
 
-// Where the piece that starts at `from` ends: after a blank line outside fenced code.
-function cutAt(md, from) {
-  if (md.length - from <= LONG) return md.length;
-  let fence = null;
+// Where the piece that starts at `from` ends: after a blank line, or after any line where there is
+// none for long. Inside fenced code or a table the next piece starts with its first lines again
+// (head), and a code's piece is closed (foot), as splitBlock does. was: the block the piece
+// starts in.
+function cutAt(md, from, was) {
+  if (md.length - from <= LONG) return { to: md.length };
+  let block = was;
   for (let at = from; ;) {
     const nl = md.indexOf("\n", at);
-    if (nl < 0) return md.length;
+    if (nl < 0) return { to: md.length };
     const line = md.slice(at, nl);
     at = nl + 1;
-    if (fence) { if (endsFence(line, fence)) fence = null; }
-    else if (line.trim()) fence = FENCE.exec(line);
-    else if (at - from >= STEP) return at;
+    if (block?.fence) { if (endsFence(line, block.fence)) block = null; }
+    else if (!line.trim()) {
+      block = null;
+      if (at - from >= STEP) return { to: at };
+    } else if (!(block && PIPE_ROW.test(line))) {
+      const fence = FENCE.exec(line);
+      const rule = PIPE_ROW.test(line) ? md.slice(at, Math.max(at, md.indexOf("\n", at))) : "";
+      block = fence ? { fence, head: `${line}\n`, foot: `${fence[1]}${fence[2]}\n` }
+        : rule.includes("|") && TABLE_RULE.test(rule) ? { head: `${line}\n${rule}\n`, foot: "" } : null;
+    }
+    // Not between a table's head and its rule.
+    if (at - from >= LONG && !(block && !block.fence && md.startsWith(block.head, at - line.length - 1))) return { to: at, block };
   }
 }
 
@@ -37,26 +50,26 @@ export function splitOn(p, md, timed = false) {
   const text = String(md ?? "");
   const jobs = (p.mdJobs ??= new Map());
   const end = timed || p.drawingRow ? now() + DRAW_MS : Infinity;
-  let { at, parts } = jobs.get(text) ?? { at: 0, parts: [] };
+  let { at, parts, block } = jobs.get(text) ?? { at: 0, parts: [], block: null };
   do {
     if (at && now() > end) { p.splitDue = true; return null; }
-    const to = cutAt(text, at);
-    parts = parts.concat(mdChunks(escapeDollars(text.slice(at, to))));
-    at = to;
-    if (at < text.length) jobs.set(text, { at, parts });
+    const cut = cutAt(text, at, block);
+    parts = parts.concat(mdChunks(escapeDollars(`${block?.head ?? ""}${text.slice(at, cut.to)}${cut.block?.foot ?? ""}`)));
+    at = cut.to;
+    block = cut.block;
+    if (at < text.length) jobs.set(text, { at, parts, block });
     if (jobs.size > 8) jobs.delete(jobs.keys().next().value);
   } while (at < text.length);
   jobs.delete(text);
   return parts;
 }
 
-// Whether a closed turn's reply can be measured out of view (the probe) in this draw: its long
-// texts are split, by a few steps here if need be. In one go it stopped the whole draw.
-export function splitReady(p, r) {
-  if (r.kind !== "cmd" || r.md.length <= LONG) return true;
-  const texts = p.tableExtra(r) > 0 ? splitTables(r.md).map((x) => x.text) : [r.md];
-  return texts.every((x) => x.length <= LONG || p.mdParts(x, true));
-}
+// Whether the long ones of these texts ({ text }) are split, by a few steps here if need be.
+export const textsReady = (p, texts) => texts.every((x) => x.text.length <= LONG || p.mdParts(x.text, true));
+// Whether a closed turn's reply can be measured out of view (the probe) in this draw. Split in one
+// go there, it stopped the whole draw.
+export const splitReady = (p, r) => r.kind !== "cmd" || r.md.length <= LONG
+  || textsReady(p, p.tableExtra(r) > 0 ? splitTables(r.md) : [{ text: r.md }]);
 
 const textOf = (x) => x?.shape?.md ?? x?.md ?? "";
 
@@ -71,19 +84,21 @@ export function plainPlace(p, x, i, slots, h) {
   return p.plainAt;
 }
 
-// A Markdown text as plain text. Of a long row only the part in view, a screen more on each side,
-// placed by its share of the row's height.
+// A Markdown text as plain text. Of a long row only a part from just over the view on, placed by
+// its share of the row's height. As much as one draw takes, not by the row's share of characters:
+// a code block of short lines makes the row high, and the prose beside it then ended over the view.
 export function plainMd(p, md) {
   const text = String(md ?? "");
   const el = div().w_full().text_color(theme().foreground);
   const a = p.plainAt;
   if (!a?.long || text.length <= LONG) return el.child(text);
   a.drawn = true;
-  const n = Math.min(PLAIN_MAX, Math.ceil((3 * a.H * text.length) / a.h));
-  if (a.foot) return el.child(text.slice(-n));
-  const share = Math.min(1, Math.max(0, -a.y - a.H) / a.h);
-  const from = share ? text.lastIndexOf("\n", share * text.length) + 1 : 0;
-  return el.pt(Math.round((from / text.length) * a.h)).child(text.slice(from, from + n));
+  if (a.foot) return el.child(text.slice(-PLAIN_MAX));
+  const share = Math.min(1, Math.max(0, -a.y - a.H / 4) / a.h);
+  const to = Math.floor(share * text.length);
+  const nl = text.lastIndexOf("\n", to) + 1;
+  const from = to - nl > LINE_BACK ? to : nl;
+  return el.pt(Math.round((from / text.length) * a.h)).child(text.slice(Math.min(from, text.length - PLAIN_MAX), from + PLAIN_MAX));
 }
 
 // A row stopped in its plain form too: nothing, but for a long one its text alone, since a blank
