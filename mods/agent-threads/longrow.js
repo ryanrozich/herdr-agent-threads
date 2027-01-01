@@ -10,10 +10,10 @@ import { theme } from "herdr";
 import { now } from "./shared.js";
 import { endsFence, escapeDollars, FENCE, mdChunks, PIPE_ROW, ROW, splitTables, TABLE_RULE } from "./ui.js";
 
-const STEP = 10000; // characters split in one go; up to half as many more stay whole
-const LINE = 32; // what a line costs beside its characters, in characters: short code lines cost by the line
+export const STEP = 10000; // characters split in one go; up to half as many more stay whole
+export const LINE = 32; // what a line costs beside its characters, in characters: short code lines cost by the line
 const DRAW_MS = 12; // of one row's draw, for splitting
-const LONG = STEP * 1.5;
+export const LONG = STEP * 1.5;
 const PLAIN_MAX = 12000; // characters of plain text in one draw
 const LINE_BACK = 1000; // how far back a line's start is looked for: one line can be many screens
 

@@ -1025,15 +1025,26 @@ export function rowLines(text, limit, perLine) {
 // in `lines` reading lines of `per` characters (a blank line, the gap between blocks,
 // counts half a line; a code line counts one and never wraps). A code fence cut open is
 // closed, so the rest of the row does not turn into code. { md, cut, lines }.
-export function mdPreview(md, lines, per, maxChars = Math.min(4000, (lines + 2) * Math.max(8, per) * 3)) {
-  const src = String(md ?? "").slice(0, maxChars).replace(/\r\n?/g, "\n").split("\n");
+// job: an object kept between calls, to count a long text in steps (longturn.js). Null is returned
+// after a step when job.over() says so; the next call goes on there, also after a draw Herdr stopped.
+export function mdPreview(md, lines, per, maxChars = Math.min(4000, (lines + 2) * Math.max(8, per) * 3), job = null) {
+  const from = String(md ?? "").slice(0, maxChars);
+  // The pattern walks the whole text: 15 ms for 200,000 characters, and few have a return in them.
+  const src = job?.src ?? (from.includes("\r") ? from.replace(/\r\n?/g, "\n") : from).split("\n");
   const w = Math.max(8, per);
-  const out = [];
-  let used = 0;
-  let fence = null;
+  const out = job?.out ?? [];
+  let { at, used, fence } = job?.at ?? { at: 0, used: 0, fence: null };
+  out.length = at; // a stop can leave lines past the last step's
   let cut = false;
-  for (let i = 0; i < src.length; i++) {
+  let room = job?.step ?? Infinity;
+  for (let i = at; i < src.length; i++) {
+    if (room <= 0) {
+      Object.assign(job, { src, out, at: { at: i, used, fence } });
+      if (job.over()) return null;
+      room = job.step;
+    }
     const line = src[i];
+    room -= line.length + (job?.line ?? 0);
     const open = FENCE_OPEN.exec(line);
     let cost;
     if (fence) cost = closesFence(line, fence) ? 0 : 1;
@@ -1043,13 +1054,13 @@ export function mdPreview(md, lines, per, maxChars = Math.min(4000, (lines + 2) 
     if (used + cost > lines + 1e-9) {
       cut = true;
       // A paragraph or list item longer than the lines left: its start, cut at a word.
-      const room = Math.floor(lines - used + 1e-9);
-      if (!fence && !open && line.trim() && room >= 1) {
-        const max = room * w - 2;
+      const rest = Math.floor(lines - used + 1e-9);
+      if (!fence && !open && line.trim() && rest >= 1) {
+        const max = rest * w - 2;
         let end = 0;
         let n = 0;
         for (const m of line.matchAll(/\S+\s*/g)) { const u = units(m[0]); if (n + u > max) break; n += u; end = m.index + m[0].length; }
-        if (end > 0) { out.push(`${line.slice(0, end).trimEnd()} …`); used += room; }
+        if (end > 0) { out.push(`${line.slice(0, end).trimEnd()} …`); used += rest; }
       }
       break;
     }

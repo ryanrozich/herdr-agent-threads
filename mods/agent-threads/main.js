@@ -201,6 +201,7 @@ import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { cutPlace, landingAt, landingDue, landingSeen } from "./landdue.js";
+import { inSteps, replyPer, wholePreview, wordsReady } from "./longturn.js";
 import { barest, plainMd, plainPlace, splitOn, splitReady, textsReady } from "./longrow.js";
 import { MeasuredMethods } from "./measured.js";
 import { ShapeCutMethods } from "./shapecut.js";
@@ -7831,6 +7832,7 @@ export default class Threads extends View {
     // whose shaping would take the draw past its time (shapeCost) waits too, unless it is the
     // draw's first: one turn with a pasted 200 KB prompt took 20 to 40 ms on the rig, and on
     // top of the draw's 12 ms it ran past Herdr's time.
+    if (!wordsReady(this, turn, text, NO_CUT, live)) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return e?.memo ?? this.blankShape(); }
     const spent = this.shapeSpent ?? 0;
     const cost = this.shapeCost(turn, text);
     if (spent > this.shapeMax() || (spent > 0 && spent + cost > this.shapeMax())) { this.shapeLeft = (this.shapeLeft ?? 0) + 1; this.shapeStale = true; return e?.memo ?? this.blankShape(); }
@@ -7847,12 +7849,14 @@ export default class Threads extends View {
     return sh;
   }
   // What shaping a turn is expected to cost, in ms: its length at the rate learned from long
-  // turns shaped before (shapeLearn); 0 until one has been.
-  shapeCost(turn, text, first = 0) { return (turn.prompt.length + text.length) * (this.shapeRate ?? first); }
+  // turns shaped before (shapeLearn); 0 until one has been. Not the reply's, when it is counted in
+  // steps of its own (longturn.js).
+  shapeChars(turn, text) { return turn.prompt.length + (inSteps(this, turn, text) ? 0 : text.length); }
+  shapeCost(turn, text, first = 0) { return this.shapeChars(turn, text) * (this.shapeRate ?? first); }
   // The rate from each long turn shaped: it rises at once and falls back by a tenth a turn,
   // so one slow turn is not forgotten by the next fast one.
   shapeLearn(turn, text, ms) {
-    const n = turn.prompt.length + text.length;
+    const n = this.shapeChars(turn, text);
     if (n >= SHAPE_LEARN) this.shapeRate = Math.max(ms / n, (this.shapeRate ?? 0) * 0.9);
   }
   // A turn's shape kept under its look, for the last WIDTHS_KEPT looks it was shaped at, the
@@ -7991,8 +7995,7 @@ export default class Threads extends View {
     // A reply, unless a search marks a match in it, starts as Markdown (mdPreview): whole
     // source lines.
     if (!live && !why && text && !hit) {
-      md = cut ? mdPreview(text, replyLines, readWidth(this.width, P.textSize, this.chars()) / readType(P.textSize).reply)
-        : mdPreview(text, replyLines, readWidth(this.width, P.textSize, this.chars()) / readType(P.textSize).reply, text.length);
+      md = cut ? mdPreview(text, replyLines, replyPer(this)) : wholePreview(this, turn, text, replyLines);
       if (!md.md.trim()) md = null;
     }
     if (live) { preview = ""; tone = "live"; }
