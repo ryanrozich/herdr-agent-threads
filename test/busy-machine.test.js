@@ -5,10 +5,10 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BUSY_MS, BUSY_TRIES, askFree, busySaid, isBusy, whenFree } from "../mods/agent-threads/busy.js";
+import { BUSY_MS, BUSY_TRIES, FULL_GAP_MS, FULL_MS, askFree, busySaid, busyState, followsOf, isBusy, whenFree } from "../mods/agent-threads/busy.js";
 import { windowState } from "../mods/agent-threads/budget.js";
 import { slug } from "../mods/agent-threads/session.js";
-import { setup, draw, fakeMachine, makeCx, unsliced, Threads, H } from "./render-harness.js";
+import { setup, draw, fakeMachine, makeCx, unsliced, theme, Threads, H } from "./render-harness.js";
 import { CWD, cleanup, session, turnLines } from "./endwin-harness.js";
 import { sleep, waitFor } from "./local-harness.js";
 import { TEST_LIMIT_MS } from "./limits.js";
@@ -104,7 +104,7 @@ test("a pane opened on a machine that stays full says that it is busy, and finds
   expect([v.current().turns.length, said.has("lost")]).toEqual([3, false]);
 });
 
-test("a pane with turns keeps them while its machine is full, says that it is busy, and reads on from there", async () => {
+test("a pane with turns keeps them while its machine is full, says that it is busy in the state's place, and reads on from there", async () => {
   const { m, v, cx, file, said } = await paneOn(false, true);
   expect(await waitFor(loaded(v), 15000)).toBe(true);
   const hellos = () => H.log.filter((e) => e[0] === "exec-on" && e.includes("hello")).length;
@@ -113,8 +113,8 @@ test("a pane with turns keeps them while its machine is full, says that it is bu
   appendFileSync(file, turnLines(4, 4));
   v.read(cx);
   expect(await waitFor(() => Boolean(v.current().error), 25000)).toBe(true);
-  expect([v.current().turns.length, v.bannerTitles(), [...said]]).toEqual([3, [CARD[0]], [SAID]]);
-  expect(v.bannerSpecs({})[0].slice(2, 4)).toEqual(CARD);
+  // No banner in the Chat: it would push the turns.
+  expect([v.current().turns.length, v.bannerTitles(), v.agentStateNow().word, [...said]]).toEqual([3, [], CARD[0], [SAID]]);
   // The Inspector's.
   const told = [];
   v.banner = (_t, _c, _i, ...words) => { told.push(words.slice(0, 2)); return null; };
@@ -128,6 +128,137 @@ test("a pane with turns keeps them while its machine is full, says that it is bu
   expect(await waitFor(() => v.current().turns.length === 4 && !v.reading, 15000)).toBe(true);
   // What the window knows of the machine stayed: it is not asked who it is again.
   expect([v.bannerTitles(), hellos()]).toEqual([[], known]);
+});
+
+// What the Chat's top says: its state's word and tooltip, and its banners.
+const top = (v) => { const st = v.agentStateNow(); return [st?.word ?? null, st ? v.stateTip(st) : null, v.bannerTitles()]; };
+const BUSY = [CARD[0], CARD.join(". "), []];
+
+test("a pane whose follow is refused for 10 seconds says that the machine is busy, not Done, moves nothing, and shows the new turns once there is room", async () => {
+  const { m, v, cx, file, said } = await paneOn(false);
+  expect(await waitFor(loaded(v), 15000)).toBe(true);
+  expect(top(v)[0]).toBe("Done");
+  const lines = () => { const t = {}; for (const k of ["toBottom", "scrollTo", "follow", "sel", "rowsKey"]) t[k] = v[k]; return JSON.stringify(t); };
+  draw(v, cx);
+  const place = lines();
+  m.full = true;
+  const at = Date.now();
+  appendFileSync(file, turnLines(4, 4));
+  const seen = [];
+  expect(await waitFor(() => { const w = top(v); if (JSON.stringify(seen.at(-1)) !== JSON.stringify(w)) seen.push(w); return w[0] === BUSY[0]; }, 25000)).toBe(true);
+  const ms = Date.now() - at;
+  expect(ms).toBeGreaterThan(FULL_MS - 1000);
+  expect(ms).toBeLessThan(FULL_MS + 4000);
+  expect([seen.length, seen.at(-1), v.current().turns.length]).toEqual([2, BUSY, 3]);
+  draw(v, cx);
+  expect(lines()).toBe(place);
+  // It stays while the commands give up and are made anew, and while the machine itself is asked anew,
+  // as every ten minutes: no follow is sent then.
+  windowState().machines.get("m1").at -= 11 * 60 * 1000;
+  for (const until = Date.now() + 18000; Date.now() < until; await sleep(100)) expect(top(v)).toEqual(BUSY);
+  m.full = false;
+  expect(await waitFor(() => v.current().turns.length === 4 && !v.reading, 15000)).toBe(true);
+  expect([top(v)[0], said.has("lost")]).toEqual(["Done", false]);
+});
+
+test("a pane whose follow is refused for 5 seconds says nothing of it and shows the new turns", async () => {
+  const { m, v, file } = await paneOn(false);
+  expect(await waitFor(loaded(v), 15000)).toBe(true);
+  m.full = true;
+  appendFileSync(file, turnLines(4, 4));
+  const words = new Set();
+  for (const until = Date.now() + 5000; Date.now() < until; await sleep(50)) words.add(JSON.stringify([top(v)[0], top(v)[2]]));
+  m.full = false;
+  expect(await waitFor(() => { words.add(JSON.stringify([top(v)[0], top(v)[2]])); return v.current().turns.length === 4 && !v.reading; }, 15000)).toBe(true);
+  expect([...words]).toEqual([JSON.stringify(["Done", []])]);
+});
+
+test("a session says that its machine is busy only while its own follow is refused, or its read is and no follow runs", async () => {
+  const s = { on: "m1", loaded: true, error: null };
+  const f = followsOf(s);
+  const now = Date.now();
+  const word = (at = now) => busyState(s, at)?.word ?? null;
+  f.full = { since: now - FULL_MS, at: now, why: SAID };
+  expect(busyState(s, now)).toEqual({ word: CARD[0], who: "m1", tone: "dim", tip: CARD.join(". ") });
+  // It counts until a follow runs there again.
+  expect(word(now + 10 * FULL_GAP_MS)).toBe(CARD[0]);
+  f.goes = 1;
+  expect([word(now + FULL_GAP_MS - 1), word(now + FULL_GAP_MS)]).toEqual([CARD[0], null]);
+  f.goes = 0;
+  f.full = { since: now - FULL_MS + 1, at: now, why: SAID };
+  expect(word()).toBe(null);
+  // A read beside a follow that runs, and one with none.
+  f.full = null; s.error = SAID; f.goes = 1;
+  expect(word()).toBe(null);
+  f.goes = 0;
+  expect(word()).toBe(CARD[0]);
+  s.error = "extract.sh exit 3";
+  expect(word()).toBe(null);
+  // The pane draws when that begins and when it ends, and not each second between.
+  let drawn = 0;
+  const pane = { current: () => s, resting: true };
+  const tick = (at) => { askFree(pane, { notify: () => { drawn++; } }, at); return drawn; };
+  s.error = null;
+  f.full = { since: now, at: now + FULL_MS, why: SAID };
+  f.goes = 1;
+  expect([tick(now + FULL_MS - 1), tick(now + FULL_MS), tick(now + FULL_MS + 1), tick(now + FULL_MS + FULL_GAP_MS), tick(now + FULL_MS + FULL_GAP_MS + 1)]).toEqual([0, 1, 1, 2, 2]);
+  // What a follow leaves on its session: refused, then let in, then answered.
+  let room = false, end;
+  const key = {};
+  const of = followsOf(key);
+  const p = whenFree(async () => { if (!room) throw new Error(SAID); return new Promise((r) => { end = r; }); }, key);
+  await sleep(0);
+  expect([of.goes, of.full.since, of.full.why]).toEqual([0, of.full.at, SAID]);
+  const { since } = of.full;
+  await sleep(5);
+  askFree(NONE, null, Date.now() + BUSY_MS);
+  await sleep(0);
+  expect([of.full.since, of.full.at > since]).toEqual([since, true]);
+  room = true;
+  askFree(NONE, null, Date.now() + BUSY_MS);
+  await sleep(0);
+  expect(of.goes).toBe(1);
+  end("x");
+  expect([await p, of.goes, of.full]).toEqual(["x", 0, null]);
+  // Any other fault ends it: the machine is not full then.
+  of.full = { since: now, at: Date.now(), why: SAID };
+  await whenFree(() => { throw new Error("hc exec: machine m1 is not connected"); }, key).catch(() => null);
+  expect([of.goes, of.full]).toEqual([0, null]);
+});
+
+test("a read that gets through takes the words away at once, while a follow is still out", async () => {
+  const { v, cx } = await paneOn(false);
+  expect(await waitFor(loaded(v), 15000)).toBe(true);
+  v.waitMs = 60000;
+  await sleep(1500);
+  const f = followsOf(v.current());
+  expect(f.goes).toBe(1);
+  f.full = { since: Date.now() - FULL_MS, at: Date.now() + 60000, why: SAID };
+  expect(top(v)[0]).toBe(CARD[0]);
+  v.read(cx);
+  expect(await waitFor(() => !v.reading, 15000)).toBe(true);
+  expect([top(v)[0], f.goes]).toEqual(["Done", 1]);
+});
+
+test("a narrow pane cuts the machine's name and never the words after it", async () => {
+  const { v } = await paneOn(false);
+  expect(await waitFor(loaded(v), 15000)).toBe(true);
+  const s = v.current();
+  s.on = "a-build-machine-with-a-long-name";
+  const f = followsOf(s);
+  f.full = { since: Date.now() - FULL_MS, at: Date.now(), why: SAID };
+  H.rec = [];
+  v.floatState(theme);
+  const calls = H.rec;
+  H.rec = null;
+  const say = (text) => { const at = calls.findIndex((e) => e[0] === "child" && e[1] === text); let from = at; while (from > 0 && calls[from - 1][0] !== "child") from--; return calls.slice(from, at).map((e) => e[0]); };
+  expect(say(s.on)).toContain("truncate");
+  expect(say("\u00a0is busy")).toContain("flex_none");
+  expect(say("\u00a0is busy")).not.toContain("truncate");
+  // In a narrow Pinned view the badge says it, once.
+  v.width = 300;
+  expect(v.badgeTip()).toStartWith(`${s.on} is busy. Herdr runs`);
+  expect(calls.find((e) => e[0] === "tooltip")[1]).toBe(`${s.on} is busy. ${CARD[1]} · click to go to the terminal (t)`);
 });
 
 test("a read that meets a full machine goes on by itself once there is room", async () => {

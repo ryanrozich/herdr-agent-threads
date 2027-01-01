@@ -213,7 +213,7 @@ import { askBeside, machinesDue } from "./newscripts.js";
 import { LOOK_LOST, askAnew, askOnce, askOwner, askStep, asking, lookLost, sweepAsks } from "./onceask.js";
 import { askAgain, askEarly } from "./early.js";
 import { askLocate } from "./locateask.js";
-import { askFree, busyError, busySaid, noRoom, noteBusy, whenFree } from "./busy.js";
+import { askFree, busyError, busySaid, busyState, noRoom, noteBusy, quietBusy, readFree, whenFree } from "./busy.js";
 import { apartOf } from "./core/held.js";
 import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
@@ -817,7 +817,7 @@ async function shOn(at, name, args, ms = null, tries = 1, keep = false) {
   if (at.sign && at.busy) throw busyError(at.busy);
   for (const t0 = Date.now(); !r; tries--) {
     if (!at.lost) at.sign?.();
-    const ask = () => whenFree(() => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)));
+    const ask = () => whenFree(() => exec("sh", [`${at.dir}/${name}`, ...args], ms && at.on ? { on: at.on, timeout: ms } : onOpt(at.on)), at.of);
     // A lookup's (sign) on another machine is asked a second time beside the first (early.js).
     try { r = await (at.on && at.sign ? askEarly(ask) : ask()); }
     catch (e) {
@@ -1091,9 +1091,10 @@ function serverOn(on) {
 // A follow, or a read of the turns since a cursor, that could not run there goes on from that
 // cursor once the machine answers, with no hello first: the cursor tells another server, and a
 // server or scripts that are gone answer so (exit 7, 127).
-async function rpcOn(on, op, fields, owner = null, ms = null) {
+async function rpcOn(on, op, fields, owner = null, ms = null, of = null) {
   if (!on) return localLinkOf().request(op, fields, null, owner);
   const at = await atOf(on);
+  if (of) at.of = of;
   const follow = op === "follow";
   // A long reply comes packed where that machine can (core/rpc.sh -z). One this computer cannot
   // unpack is asked for again plain, and so is every one after it in this window; the same where
@@ -3614,8 +3615,8 @@ export default class Threads extends View {
           s.lapsed = Boolean(s.clock) && !s.srv && Date.now() - WATCHED.get(s) > LAPSE_MS;
           if (s.lapsed) this.readAgain = true;
           WATCHED.set(s, Date.now());
-          s.error = null;
-          s.lost = null;
+          s.error = s.lost = null;
+          readFree(s);
           this.readStalls = 0;
           if (this.lookWanted(s)) this.openStat(s, cx);
           // Following the newest turn (nothing moved the selection away): keep it on the newest.
@@ -4727,7 +4728,7 @@ export default class Threads extends View {
               const n = pace.next(this.status() === "working", this.waitMs);
               const { limit, ...ask } = n;
               // A new transcript is named once, so an answer not waited for any more still tells of it.
-              pace.add(s.cursor, n, rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, ...ask }, null, limit), (f) => {
+              pace.add(s.cursor, n, rpcOn(s.on, "follow", { ...serverAddr(s.file), cursor: s.cursor, ...ask }, null, limit, s), (f) => {
                 if (f.woke === "new" && !this.forgotten && this.current() === s) { if (this.resting) this.lookDue = true; else this.lookSoon(cx); }
               });
             }
@@ -4775,7 +4776,7 @@ export default class Threads extends View {
           const db = harnessOfFile(s.file) === "opencode";
           if (db) await cx.sleep(REMOTE_DB_MS);
           const r = db ? { code: 0 } : m?.ready
-            ? await shOn({ on: s.on, dir: m.dir, m }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)], waitRoom(this.waitMs ?? REMOTE_WAIT_MS)).catch(() => null)
+            ? await shOn({ on: s.on, dir: m.dir, m, of: s }, "core/remote.sh", ["wait", s.file, String(s.size ?? 0), String(this.waitMs ?? REMOTE_WAIT_MS)], waitRoom(this.waitMs ?? REMOTE_WAIT_MS)).catch(() => null)
             : null;
           if (this.forgotten || !live() || waits().get(key) !== this || this.current() !== s) break;
           if (this.resting) continue;
@@ -11619,10 +11620,11 @@ export default class Threads extends View {
     const s = this.current();
     // None while the opening covers the list: a Done above "Reading this session" read as over.
     if (!s?.loaded || this.openActive() || this.res.kind === "unsupported" || this.res.kind === "remote") return null;
-    return agentState({ ended: this.res.ended, status: this.status(), reports: this.agent().key === "claude", newest: s.turns[s.turns.length - 1] ?? null });
+    return busyState(s) ?? agentState({ ended: this.res.ended, status: this.status(), reports: this.agent().key === "claude", newest: s.turns[s.turns.length - 1] ?? null });
   }
   stateTip(st) {
     const a = this.agent();
+    if (st.tip) return st.tip;
     if (st.word === "Exited") return `${a.cmd} ${this.res.ended === "closed" ? "closed with its terminal" : "exited"}`;
     if (st.word === "Needs you") return `${a.short} is waiting for you in the terminal`;
     if (st.word === "Working") return `${a.short} is working`;
@@ -11642,7 +11644,12 @@ export default class Threads extends View {
       .hover((s) => s.bg(t.hover))
       .tooltip(`${this.stateTip(st)} · ${STATE_CLICK}`)
       .child(div().flex_none().size(7).rounded(4).bg(color))
-      .child(div().flex_none().text_size(12).text_color(st.tone === "blocked" ? color : t.muted).child(st.word));
+      .child(this.stateWord(t, st, color));
+  }
+  // A narrow pane cuts a machine's name, never "is busy".
+  stateWord(t, st, color) {
+    const word = (el, s) => el.text_size(12).text_color(st.tone === "blocked" ? color : t.muted).child(s);
+    return st.who ? h_flex().min_w(0).child(word(div().min_w(0).max_w(160).truncate(), st.who)).child(word(div().flex_none(), "\u00a0is busy")) : word(div().flex_none(), st.word);
   }
   stateDot(t, el) {
     const st = this.compact() ? this.agentStateNow() : null;
@@ -11680,7 +11687,7 @@ export default class Threads extends View {
   // replies carry no name.
   badgeTip() {
     const st = this.compact() ? this.agentStateNow() : null;
-    return st ? `${st.word}: ${this.stateTip(st)} · ${STATE_CLICK} · ${this.bindingTip()}` : this.bindingTip();
+    return st ? `${st.tip ?? `${st.word}: ${this.stateTip(st)}`} · ${STATE_CLICK} · ${this.bindingTip()}` : this.bindingTip();
   }
   bindingTip() {
     const s = this.current();
@@ -11849,14 +11856,15 @@ export default class Threads extends View {
     if (!st && !text) return div();
     const color = st ? t[st.tone] ?? t.dim : null;
     const title = s?.title ? `"${s.title}"` : null;
-    const tip = [st ? this.stateTip(st) : null, STATE_CLICK, title, this.bindingTip()].filter(Boolean).join(" · ");
+    const tip = [st ? this.stateTip(st) : null, STATE_CLICK, ...(st?.tip ? [] : [title, this.bindingTip()])].filter(Boolean).join(" · ");
     return h_flex().id("th-state").flex_none().gap(5).h(24).px(STATE_PAD + 1).items_center().rounded(5).cursor_pointer()
       .bg(t.background)
       .on_click((_e, cx) => this.stateClick(cx))
       .hover((x) => x.bg(t.hover))
       .tooltip(tip)
       .when(Boolean(st), (el) => el.child(div().flex_none().size(7).rounded(4).bg(color)))
-      .child(div().flex_none().text_size(12).text_color(st?.tone === "blocked" ? color : t.muted).child(st ? st.word : text));
+      .when(!!st?.who, (el) => el.flex_shrink(1).min_w(0))
+      .child(this.stateWord(t, st ?? { word: text }, color));
   }
 
   // The floating top's icons, as data: [id, icon, tip, action, on, count]. Pinned is a pin with
@@ -12564,7 +12572,7 @@ export default class Threads extends View {
     // The machine gave no answer: one banner, whether the lookup or the read found out.
     const lost = this.lostSpec(t);
     if (lost) out.push(lost);
-    else if (cur?.error && (cur.loaded || cur.turns.length)) out.push([t?.blocked, "alert", ...(busySaid(cur.on, cur.error) ?? ["Could not read the transcript", cur.error]), () => [this.retryButton(t)]]);
+    else if (cur?.error && (cur.loaded || cur.turns.length) && !quietBusy(cur)) out.push([t?.blocked, "alert", ...(busySaid(cur.on, cur.error) ?? ["Could not read the transcript", cur.error]), () => [this.retryButton(t)]]);
     return out;
   }
 

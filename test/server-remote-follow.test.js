@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { setup, fakeMachine, fixture, makeCx, unsliced, Threads, H } from "./render-harness.js";
 import { fakeServers } from "./server-route.js";
 import { slug } from "../mods/agent-threads/session.js";
+import { followsOf } from "../mods/agent-threads/busy.js";
 
 setup();
 
@@ -96,6 +97,20 @@ test("a status change in Herdr sends turns at once, while the follow is still ou
   expect(fake.held).toBe(1);
   expect(rpcs().filter((r) => r.op === "follow").length).toBe(1);
   v.resolving = false;
+}, 60000);
+
+test("a session keeps that a full machine refused its follow, and that the one before it ran there", async () => {
+  const m = fakeMachine("m1");
+  claudeOn(m, fixture("--only", "1"));
+  const fake = serve("m1");
+  const { v } = await paneOn("m1/t4");
+  expect(await waitFor(() => fake.held === 1)).toBe(true);
+  const s = followsOf(v.current());
+  expect([s.goes, s.full]).toEqual([1, null]);
+  m.full = true;
+  fake.wake("timeout");
+  expect(await waitFor(() => Boolean(s.full))).toBe(true);
+  expect([s.goes, s.full.why]).toEqual([0, "16 execs are running already"]);
 }, 60000);
 
 test("a new transcript in the folder and its session record move the pane to it (/clear)", async () => {
