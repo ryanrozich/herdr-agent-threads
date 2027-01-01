@@ -231,12 +231,14 @@ function localServerCall(cmd, args) {
 // they wait unread, as if no read were waiting, until hold(false).
 // wsSockets: every socket connect gave, in order. wsLog: { t, kind, data, sock } for each
 // connect, write, settled (a write's promise settling), read (a message handed to a read) and
-// closed, with t from performance.now().
+// closed, with t from performance.now(). What a connection of an earlier test still does after
+// reset() (a write settles WS_WRITE_MS late) is not written down for the test that runs then.
 export const WS_UNREAD = 8;
 export const WS_WRITE_MS = 60;
 export const WS_MAX = 8 * 1024 * 1024;
 export const wsSockets = [];
 export const wsLog = [];
+let wsRun = 0;
 // afterReply: a request's write (a message with an id) settles only once its reply has been
 // handed to a read, however long the server takes, so a caller that waited for the write before
 // reading would never get its reply. Off (each write settles WS_WRITE_MS later) after setup().
@@ -244,7 +246,9 @@ export const wsOpts = { afterReply: false };
 const wsId = (data) => { try { return JSON.parse(data).id ?? null; } catch { return null; } };
 function wsConnect(url) {
   const n = wsSockets.length;
-  wsLog.push({ t: performance.now(), kind: "connect", data: url, sock: n });
+  const run = wsRun;
+  const note = (kind, data) => { if (run === wsRun) wsLog.push({ t: performance.now(), kind, data, sock: n }); };
+  note("connect", url);
   return new Promise((resolve, reject) => {
     let real;
     try { real = new WebSocket(url); } catch (e) { reject(e); return; }
@@ -254,7 +258,7 @@ function wsConnect(url) {
     // The writes waiting for their reply (wsOpts.afterReply), by request id.
     const unsettled = new Map();
     const took = (data) => {
-      wsLog.push({ t: performance.now(), kind: "read", data, sock: n });
+      note("read", data);
       const id = wsId(data);
       const settle = id == null ? null : unsettled.get(id);
       if (settle) { unsettled.delete(id); setTimeout(settle, 0); }
@@ -263,7 +267,7 @@ function wsConnect(url) {
       if (sock.closed) return;
       sock.closed = true;
       sock.why = why;
-      wsLog.push({ t: performance.now(), kind: "closed", data: why, sock: n });
+      note("closed", why);
       for (const w of waiters.splice(0)) w.reject(new Error("WebSocket connection is closed"));
       try { real.close(); } catch { /* closed already */ }
     };
@@ -281,10 +285,10 @@ function wsConnect(url) {
     };
     sock.write = (data) => {
       if (sock.closed) throw new Error("WebSocket connection is closed");
-      wsLog.push({ t: performance.now(), kind: "write", data, sock: n });
+      note("write", data);
       real.send(data);
       return new Promise((res) => {
-        const settle = () => { wsLog.push({ t: performance.now(), kind: "settled", data, sock: n }); res(); };
+        const settle = () => { note("settled", data); res(); };
         const id = wsOpts.afterReply ? wsId(data) : null;
         if (id == null) setTimeout(settle, WS_WRITE_MS);
         else unsettled.set(id, settle);
@@ -301,7 +305,8 @@ function wsConnect(url) {
       queue.push(data);
       sock.peak = Math.max(sock.peak, queue.length);
     };
-    real.onopen = () => { wsSockets.push(sock); resolve(sock); };
+    // One that opens only after reset() is closed, and its connect rejects (onclose below).
+    real.onopen = () => { if (run !== wsRun) { real.close(); return; } wsSockets.push(sock); resolve(sock); };
     real.onerror = () => { if (!wsSockets.includes(sock)) reject(new Error("WebSocket connect failed")); };
     real.onclose = () => { if (wsSockets.includes(sock)) kill("the server closed it"); else reject(new Error("WebSocket connect failed")); };
   });
@@ -573,6 +578,7 @@ export function reset() {
   local = null;
   localPinned = true;
   wsCloseAll();
+  wsRun++;
   wsSockets.length = 0;
   wsLog.length = 0;
   wsOpts.afterReply = false;
