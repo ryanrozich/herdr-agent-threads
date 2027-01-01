@@ -135,10 +135,19 @@ for (const [n, stopped] of [[450], [160], [700], [450, true]]) {
 
 // Herdr stops a second draw 4 s after the first, so no row gets text for 9 s: longer than a jump
 // waits (JUMP_TEXT_MS). It lands on rows with no text, which then grow.
-// then: what the reader does after that landing and before the text comes.
-async function late(st, then = null) {
+// then: what the reader does after that landing and before the text comes. read: the turn has its own
+// text before the jump, and the rows by it have none.
+async function late(st, then = null, read = false) {
   const p = await slow(900);
   p.until(() => !p.v.openActive(), 60000);
+  if (read) {
+    const i = p.v.baseIndex.get(st.key);
+    const r = p.v.baseRows[i];
+    p.v.shapeSpent = 0;
+    p.v.baseRows[i] = { ...r, shape: p.v.shape(r.turn) };
+    p.v.baseSizes[i] = p.v.height(p.v.baseRows[i]);
+    p.v.fitKey = null;
+  }
   const from = p.ms();
   const stop = () => { p.v.cutWait = 5000; p.v.renderOpen = true; p.cx.notify(); };
   p.v.sel = st.key;
@@ -152,7 +161,8 @@ async function late(st, then = null) {
   expect(p.v.scrollTo).toBe(null);
   // Taken with no text there.
   expect(p.ms() - from).toBeGreaterThanOrEqual(JUMP_TEXT_MS);
-  expect(p.v.baseRows[p.v.baseIndex.get(st.key)].shape.blank).toBe(true);
+  expect(Boolean(p.v.baseRows[p.v.baseIndex.get(st.key)].shape.blank)).toBe(!read);
+  expect(p.blanks()).toBeGreaterThan(100);
   p.until(() => p.ms() >= from + JUMP_TEXT_MS + 800, 2000);
   then?.(p);
   p.until(() => !p.blanks(), 60000);
@@ -172,6 +182,23 @@ for (const [what, st, y] of [["centred", { how: "center" }, 185], ["to the top",
     expect(away).toEqual([]);
   }, 60000);
 }
+
+// A turn that had its text at the landing can be read from then on: it is not taken to the middle when
+// the rows by it get theirs, as long as it is in view.
+test("a jump that gave up its wait leaves a turn in view that had its own text where it is", async () => {
+  const jumps = [];
+  for (const n of [160, 450, 700]) {
+    const p = await late({ key: `0:${n}`, how: "center" }, (p) => {
+      let to = p.v.scrollTo;
+      Object.defineProperty(p.v, "scrollTo", { configurable: true, get: () => to, set: (x) => { if (x) jumps.push(x.key); to = x; } });
+    }, true);
+    const y = p.top(`0:${n}`);
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(y).toBeLessThan(560);
+    expect(p.v.landText ?? null).toBe(null);
+  }
+  expect(jumps).toEqual([]);
+}, 60000);
 
 // Where the reader goes meanwhile is where they stay.
 for (const [what, then, place] of [
@@ -661,6 +688,37 @@ test("a jump that gave up its wait is made again once, when its rows have their 
   const p = list([0], { landN: 2 });
   expect(jumpWaits(p)).toBe(false);
   expect(p.landText).toBe(undefined);
+});
+
+// The turn had its own text at the landing, and the one over it none. y: where the row held, #3, is.
+test("a jump that gave up its wait to a turn with its own text is made again only when that is out of view", () => {
+  for (const [y, again] of [[20, false], [-100, false], [-101, true], [109, false], [110, true]]) {
+    at(0);
+    const p = list([3], { landN: 2, stay: { key: "0:3", y } });
+    jumpWaits(p);
+    at(JUMP_TEXT_MS);
+    expect(jumpWaits(p)).toBe(false);
+    Object.assign(p, { scrollTo: null, landN: 3 });
+    p.baseRows[3].shape = { height: 100 };
+    // A draw later, with the measures.
+    jumpAgain(p);
+    expect([p.scrollTo, p.landText.key]).toEqual([null, "0:4"]);
+    jumpAgain(p);
+    expect([y, Boolean(p.scrollTo), p.landText]).toEqual([y, again, null]);
+  }
+  // Held from a row under it: #6 at 150 puts #4 at -50, at 200 on the edge.
+  for (const [y, again] of [[150, true], [200, false]]) {
+    at(0);
+    const p = list([3], { landN: 2, stay: { key: "0:6", y } });
+    jumpWaits(p);
+    at(JUMP_TEXT_MS);
+    jumpWaits(p);
+    Object.assign(p, { scrollTo: null, landN: 3 });
+    p.baseRows[3].shape = { height: 100 };
+    jumpAgain(p);
+    jumpAgain(p);
+    expect([y, Boolean(p.scrollTo)]).toEqual([y, again]);
+  }
 });
 
 test("a jump that gave up its wait is let go when the reader has gone elsewhere", () => {
