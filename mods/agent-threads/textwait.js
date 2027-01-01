@@ -177,8 +177,8 @@ export function wordsInPause(p, cx) {
   if (!had) return;
   p.wordsAt = { draw: p.renders, cuts: p.renderCuts ?? 0 };
   p.light = false;
-  p.firstRate = FIRST_RATE;
-  try { p.textInView(true); } finally { p.light = true; p.firstRate = null; }
+  // A stop runs no finally: each render sets light anew, and nothing else is kept on the pane.
+  try { p.textInView(true, FIRST_RATE); } finally { p.light = true; }
   // No draw is asked for to try again the ones it had to leave.
   if (left() < had) p.after(cx, 16, (cx) => cx.notify());
 }

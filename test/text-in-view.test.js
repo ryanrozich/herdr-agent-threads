@@ -283,8 +283,14 @@ test("a long text in view waits for the end of the pause when it is the first on
     v.after = (c, ms, fn) => { if (ms === 16) asks++; return asked.call(v, c, ms, fn); };
     draw(v, cx);
     expect([length, rate, asks]).toEqual([length, rate, 0]);
-    // The guess is for the pause alone.
-    expect(v.firstRate).toBe(null);
+    if (rate || !waits) continue;
+    // The guess is for the pause alone: a build over several draws (rows) gives it its text. Nothing of
+    // the guess is kept on the pane, as a stop runs no finally that could take it back.
+    v.cutUntil = 0;
+    v.light = false;
+    v.renders++;
+    v.textInView(true);
+    expect([length, v.baseRows[v.baseIndex.get("0:200")].shape.blank ?? false]).toEqual([length, false]);
   }
 });
 

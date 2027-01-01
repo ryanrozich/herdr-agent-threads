@@ -7847,7 +7847,7 @@ export default class Threads extends View {
   }
   // What shaping a turn is expected to cost, in ms: its length at the rate learned from long
   // turns shaped before (shapeLearn); 0 until one has been.
-  shapeCost(turn, text) { return (turn.prompt.length + text.length) * (this.shapeRate ?? this.firstRate ?? 0); }
+  shapeCost(turn, text, first = 0) { return (turn.prompt.length + text.length) * (this.shapeRate ?? first); }
   // The rate from each long turn shaped: it rises at once and falls back by a tenth a turn,
   // so one slow turn is not forgotten by the next fast one.
   shapeLearn(turn, text, ms) {
@@ -7948,7 +7948,7 @@ export default class Threads extends View {
   // their own, once a draw. A build over many draws (buildStep) spends its one budget in the first,
   // and a reader who jumped looked at empty rows until its end: 24 s for 2,500 turns on a busy
   // computer.
-  textInView(own = false) {
+  textInView(own = false, first = 0) {
     if (own && this.textAt === this.renders) return;
     const spent = this.shapeSpent;
     if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
@@ -7958,7 +7958,7 @@ export default class Threads extends View {
       if (r?.kind !== "turn" || !r.shape?.blank) continue;
       // One that takes longer than a draw has for texts is left to the build's end, unless it is
       // made already (shapeInView, in the build's first draw).
-      if (own && !this.keptShape(r.turn) && this.shapeCost(r.turn, this.replyText(r.turn)) > this.shapeMax()) continue;
+      if (own && !this.keptShape(r.turn) && this.shapeCost(r.turn, this.replyText(r.turn), first) > this.shapeMax()) continue;
       const sh = this.shape(r.turn);
       // Out of time, or with images: they are a row of their own over it, which only a build makes.
       if (this.shapeStale || sh.thumbs) continue;

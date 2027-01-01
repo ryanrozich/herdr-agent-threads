@@ -119,7 +119,7 @@ test("a session whose text is laid out in less time shows with all of it", async
 // A computer so slow that the plain draws after a stopped one have no time for a text (wordsInPause).
 const noTime = (v) => {
   const { textInView } = v;
-  v.textInView = function (own) { if (!(this.cutUntil > performance.now())) textInView.call(this, own); };
+  v.textInView = function (...a) { if (!(this.cutUntil > performance.now())) textInView.apply(this, a); };
 };
 
 // stopped: Herdr stops the first draw after the jump, and no text is laid out for 5 s after it, as
