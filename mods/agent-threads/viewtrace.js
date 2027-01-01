@@ -1,0 +1,101 @@
+// What moved the Chat's view, kept in memory for the log: the last moves of the list, each with who
+// asked (a jump, the wheel, the pane's own scroll, the rows' new heights), the turn asked for, and
+// the top turn with its px from the top edge, before and after. One line of it goes to the log when
+// the view goes many turns away and neither a jump the reader asked for nor their wheel explains it
+// (viewNoted). Turn numbers, px and times only: no text, path or session. It reads the place the
+// list notes (main.js noteStay) and changes nothing.
+import { now, rowTurnKey } from "./shared.js";
+
+const KEEP = 50; // moves kept
+const MANY = 10; // turns away, which with more than a view's height makes a move worth a line
+const LAND_MS = 700; // a landing's own asks, and the draws that show them
+const SAME_MS = 1000; // moves of one kind this close are one entry
+const EVERY_MS = 60000; // between two lines in the log
+const SAID = 12; // moves a line tells
+
+const traceOf = (p) => (p.viewTrace ??= { ring: [], n: 0, wheel: 0, asks: 0, jump: null, wheelAct: null, saidAt: -Infinity });
+// How often the reader did something other than turn the wheel (main.js readerMoved).
+const acts = (p) => (p.readerMoves ?? 0) - (p.wheelN ?? 0);
+// Whether the scroll st is one the reader asked for: not the pane's own for the row at its top
+// (rowCut own, keepRow keep), and not one that comes after their wheel, which drops a jump on its way.
+const wanted = (p, v, st) => !st.own && !st.keep && acts(p) !== v.wheelAct;
+// The turn a key names, by its number on screen: "41", or "1/41" in the second session shown.
+function turnOf(p, key) {
+  const k = /(\d+):(-?\d+)/.exec(key ?? "");
+  const turn = k && p.findTurn(k[0]);
+  return turn ? `${k[1] > 0 ? `${k[1]}/` : ""}${p.no(turn)}` : "?";
+}
+const place = (x) => `${x.turn}@${Math.round(x.y)}`;
+
+// A move in the ring, or the last one going on.
+function keep(v, who, from, at, more = {}) {
+  const t = now();
+  const last = v.n ? v.ring[(v.n - 1) % KEEP] : null;
+  if (last?.who === who && who !== "jump" && !more.odd && !last.odd && t - last.t < SAME_MS) Object.assign(last, { at, t });
+  else v.ring[v.n++ % KEEP] = { who, from, at, t, ...more };
+}
+// The moves kept, oldest first.
+export function viewMoves(p) {
+  const v = traceOf(p);
+  return v.n <= KEEP ? v.ring.slice() : [...v.ring.slice(v.n % KEEP), ...v.ring.slice(0, v.n % KEEP)];
+}
+
+// The reader's wheel moved the list down by px (main.js listWheel).
+export function viewWheel(p, px) {
+  const v = traceOf(p);
+  v.wheel += px;
+  v.wheelAct = acts(p);
+}
+// The scroll st is taken in this draw (main.js render).
+export function viewJump(p, st) {
+  const v = traceOf(p);
+  const from = p.viewAt ? place(p.viewAt) : "?";
+  v.jump = { want: wanted(p, v, st), wheels: p.wheelN ?? 0, t: now() };
+  keep(v, "jump", from, null, { to: turnOf(p, st.key), ...(v.jump.want ? null : { own: true }) });
+}
+
+// The place of this layout (p.stay, just noted), held against the one before (p.viewAt), which it
+// gives back as the new one. The one before is found again in the rows there are now: how far it
+// went from its px is the move.
+export function viewNoted(p, rows, slots) {
+  const s = p.stay;
+  const v = traceOf(p);
+  const was = p.viewAt;
+  const h = s ? p.rowIndex(s.head) : -1;
+  const row = rows[h];
+  // No turn in this layout (blank px alone): the next one with a turn is held against the same place,
+  // with all the wheel's px since. The pins and the outline are other lists.
+  if (!row) return p.view === "pinned" || p.outlined() ? null : was;
+  const wheel = v.wheel;
+  const asked = (p.askN ?? 0) !== v.asks;
+  v.wheel = 0;
+  v.asks = p.askN ?? 0;
+  const at = { key: s.head, y: s.headY, off: s.off, q: s.q, si: row.si, file: p.sessions[row.si]?.file, n: row.turn?.n, turn: turnOf(p, rowTurnKey(row)) };
+  if (!was || was.q !== at.q || p.sessions[was.si]?.file !== was.file) return at;
+  const i = p.rowIndex(was.key);
+  const pre = p.slotPre(slots);
+  // What row 0 is taller by for this one layout (main.js anchorLift) is in the heights, not in the places.
+  const lift = h > 0 && i > 0 ? pre[h] - s.off - s.headY : 0;
+  const went = i < 0 ? null : was.y - (pre[i] - lift - s.off);
+  if (went != null && Math.abs(went) < 1) return at;
+  const t = now();
+  // The last jump, while it lands: to the reader's wheel, or the layout that first shows its turn (landDue).
+  const j = v.jump && t - v.jump.t < LAND_MS && (v.jump.wheels === (p.wheelN ?? 0) || p.landDue) ? v.jump : null;
+  const st = p.scrollTo;
+  const end = p.follow || p.toBottom || Date.now() < (p.pinningUntil ?? 0);
+  const last = v.n ? v.ring[(v.n - 1) % KEEP] : null;
+  if (j && last?.who === "jump") { last.at = place(at); last.t = t; }
+  const who = j || st ? "jump" : end ? "end" : wheel ? "wheel" : asked ? "pane" : went != null && Math.abs(went - s.off + was.off) < 1 ? "bar" : "rows";
+  // What the wheel leaves unexplained. The list's own bar tells the pane nothing, so a move of the
+  // offset alone is taken for it.
+  const over = went == null ? Infinity : Math.max(went - Math.max(0, wheel), Math.min(0, wheel) - went);
+  const mine = j ? j.want : st ? wanted(p, v, st) : end || who === "bar";
+  const odd = !mine && over > p.listH && (at.si !== was.si || Math.abs(at.n - (rows[i]?.turn?.n ?? was.n)) >= MANY);
+  if (!j && (!st || odd)) keep(v, who, place(was), place(at), odd ? { odd } : {});
+  if (odd && t - v.saidAt >= EVERY_MS) {
+    v.saidAt = t;
+    const tell = (m) => `${((m.t - t) / 1000).toFixed(1)}s ${m.who}${m.own ? " not asked for" : ""}${m.to ? ` to ${m.to}` : ""} ${m.from}>${m.at ?? "?"}`;
+    console.log(`agent-threads: the view went from turn ${was.turn} to ${at.turn} by itself (${who}, ${went == null ? "its row is gone" : `${Math.round(went)} px`}, wheel ${Math.round(wheel)} px); turn@px, moves before: ${viewMoves(p).slice(-SAID).map(tell).join("; ")}`);
+  }
+  return at;
+}
