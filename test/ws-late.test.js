@@ -38,7 +38,9 @@ test("a write of the test before settles for its writer, and is not in the log o
 
 test("a connection that opens only after the reset is none of the test that runs then", async () => {
   const opening = connect().then(() => "open", (e) => e.message);
-  while (!kinds().includes("connect")) await Promise.resolve();
+  // Only until the connect is made: a wait for a clock would let it open. 100 turns are plenty.
+  for (let i = 0; i < 100 && !wsLog.length; i++) await Promise.resolve();
+  expect(kinds()).toEqual(["connect"]);
   reset();
   expect(await opening).toBe("WebSocket connect failed");
   expect([wsSockets.length, kinds()]).toEqual([0, []]);
