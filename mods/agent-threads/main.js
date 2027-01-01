@@ -193,7 +193,7 @@ import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionByt
 import { sumsMoved } from "./oldsums.js";
 import { oldLaid } from "./oldlist.js";
 import { apartDraw, apartFirst, shapeApart } from "./shapeapart.js";
-import { fillWaits, jumpAgain, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
+import { fillWaits, jumpAgain, jumpBlanks, jumpWaits, openEnough, wordsInPause } from "./textwait.js";
 import { heightsNew, stillHere } from "./stepstill.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
@@ -7848,7 +7848,7 @@ export default class Threads extends View {
   }
   // What shaping a turn is expected to cost, in ms: its length at the rate learned from long
   // turns shaped before (shapeLearn); 0 until one has been.
-  shapeCost(turn, text) { return (turn.prompt.length + text.length) * (this.shapeRate ?? 0); }
+  shapeCost(turn, text, first = 0) { return (turn.prompt.length + text.length) * (this.shapeRate ?? first); }
   // The rate from each long turn shaped: it rises at once and falls back by a tenth a turn,
   // so one slow turn is not forgotten by the next fast one.
   shapeLearn(turn, text, ms) {
@@ -7949,17 +7949,17 @@ export default class Threads extends View {
   // their own, once a draw. A build over many draws (buildStep) spends its one budget in the first,
   // and a reader who jumped looked at empty rows until its end: 24 s for 2,500 turns on a busy
   // computer.
-  textInView(own = false) {
+  textInView(own = false, first = 0, rows = jumpBlanks(this, this.scrollTo ?? this.landText).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
     if (own && this.textAt === this.renders) return;
     const spent = this.shapeSpent;
     if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
-    for (const { key } of jumpBlanks(this, this.scrollTo ?? this.landText).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
+    for (const { key } of rows) {
       const i = this.baseIndex.get(key);
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.shape?.blank) continue;
       // One that takes longer than a draw has for texts is left to the build's end, unless it is
       // made already (shapeInView, in the build's first draw).
-      if (own && !this.keptShape(r.turn) && this.shapeCost(r.turn, this.replyText(r.turn)) > this.shapeMax()) continue;
+      if (own && !this.keptShape(r.turn) && this.shapeCost(r.turn, this.replyText(r.turn), first) > this.shapeMax()) continue;
       const sh = this.shape(r.turn);
       // Out of time, or with images: they are a row of their own over it, which only a build makes.
       if (this.shapeStale || sh.thumbs) continue;
@@ -11168,6 +11168,7 @@ export default class Threads extends View {
     // The Trajectory, in its own pane or in this one: the ledger only, with its own list.
     if (this.traj) return this.trajFrame(cx);
     this.rows();
+    if (light) wordsInPause(this, cx);
     this.syncOutEditors(cx);
     // Rows left with their old shape (SHAPE_MS): the next frame goes on with them.
     // A rows build left for later slices (buildStep): the next frame goes on with it.
