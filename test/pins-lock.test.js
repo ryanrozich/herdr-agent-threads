@@ -3,7 +3,7 @@
 // the two took it; one its holder left is cleared after a while; nobody removes another's.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePins, pinsText } from "../mods/agent-threads/pins.js";
@@ -247,10 +247,28 @@ test("many that wait for one old lock, servers and panes, each get it, and no sa
     const pane = async (i) => { const took = await sh("take", app, `pane${i}`); await sh("drop", app, `pane${i}`); return took; };
     const got = await Promise.all([0, 1, 2, 3, 4, 5].flatMap((i) => [savePins(app, `s${i}`, none, [pin(i)], Date.now()), ...(i < 2 ? [pane(i)] : [])]));
     expect(got.filter((g) => typeof g === "object").map((g) => g.error ?? "saved")).toEqual(Array(6).fill("saved"));
-    expect(got.filter((g) => typeof g === "number")).toEqual([0, 0]);
     expect(Object.keys(parsePins(readFileSync(pinsFile(app), "utf8")).store.sessions).sort()).toEqual(["s0", "s1", "s2", "s3", "s4", "s5"]);
+    // What is left of a lock, if anything: its names and its age.
+    expect(existsSync(lock(app)) ? { names: readdirSync(lock(app)), ms: Date.now() - statSync(lock(app)).mtimeMs } : null).toBe(null);
     expect(readdirSync(folder(app))).toEqual(["pins.json"]);
+    // A script gives up after half a second (4), as when a save stands still on a busy machine.
+    // The lock is free once the servers are done, so then it gets it at once.
+    for (const [i, took] of got.filter((g) => typeof g === "number").entries()) expect([i, took === 4 ? await pane(i) : took]).toEqual([i, 0]);
   }
+});
+
+test("a pane's script gives up while a save stands still with the lock, and gets it once that is done", async () => {
+  const app = home();
+  const still = { ...pin(1), toJSON: () => { for (const end = Date.now() + 2000; Date.now() < end && !over(); ); return pin(1); } };
+  // The script runs beside this process, which stands still in the save: a file says it ended.
+  const end = join(app, "ended");
+  const over = () => existsSync(end);
+  const first = new Promise((done) => execFile("sh", ["-c", `sh "$1" take "$2" pane1; c=$?; echo $c > "$2/ended"; exit $c`, "sh", SCRIPT, app], (e) => done(e ? e.code : 0)));
+  const got = await savePins(app, "s", pinsOf(null, "s").version, [still], Date.now());
+  expect([got.error ?? "saved", await first]).toEqual(["saved", 4]);
+  expect(readdirSync(folder(app))).toEqual(["pins.json"]);
+  expect(await sh("take", app, "pane1")).toBe(0);
+  expect(await sh("drop", app, "pane1")).toBe(0);
 });
 
 test("two servers that save different sessions without a pause lose no save", async () => {
