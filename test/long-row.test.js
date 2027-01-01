@@ -4,11 +4,11 @@
 import { afterEach, test, expect } from "bun:test";
 
 import { H, fixture, pane, setup, makeCx, theme } from "./render-harness.js";
-import { mdChunks, ROW, rowHeight } from "../mods/agent-threads/ui.js";
+import { mdChunks, ROW, rowHeight, splitTables } from "../mods/agent-threads/ui.js";
 
 setup();
 // After the harness, which stands in for Herdr's own modules.
-const { plainMd, splitOn } = await import("../mods/agent-threads/longrow.js");
+const { plainMd, splitOn, textsReady } = await import("../mods/agent-threads/longrow.js");
 
 const real = performance.now;
 afterEach(() => { performance.now = real; });
@@ -90,13 +90,14 @@ const CODE = Array.from({ length: 6000 }, (_, i) => (i % 3 ? `  a${i};` : "")).j
 
 test("a long code block is split in steps too, each piece a block of its own", () => {
   for (const mark of ["```", "  ~~~~"]) {
-    const text = `${para(0)}\n\n${mark}js\n${CODE}\n${mark}\n\n${TEXT.slice(0, 20000)}`;
+    const text = `${para(0)}\n\n${mark}js\n${CODE}\n${mark}\n\n${TEXT.slice(0, 60000)}`;
     const { parts, draws } = steps(text);
     // A short line costs far more than its characters: 6,000 of them are no three steps.
     expect(draws).toBeGreaterThan(8);
     const got = parts.filter((x) => x.includes("  a"));
     // The code's lines stand between its own marks; the text after it may share its last chunk.
     for (const x of got) expect(x.split(mark).map((s) => s.includes("  a"))).toEqual([false, true, false]);
+    expect(parts.filter((x) => !x.includes("  a") && x.includes(mark))).toEqual([]);
     expect(got.join("\n").match(/a\d+;/g)).toEqual(CODE.match(/a\d+;/g));
     expect(parts.join("\n").match(/Part \d+/g)).toEqual(text.match(/Part \d+/g));
   }
@@ -113,6 +114,47 @@ test("a long table, and a long list with no blank line, are split in steps too",
   const list = steps(items.join("\n"));
   expect(list.draws).toBeGreaterThan(3);
   expect(list.parts.join("\n").split("\n").filter(Boolean)).toEqual(items);
+});
+
+test("no piece is an empty code box or a table's head alone, wherever a step ends", () => {
+  const tail = "Some words here for a line of text.\n\n".repeat(300);
+  const fill = "b ".repeat(200);
+  const lines = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join("\n");
+  const empty = (x) => /(^|\n)```js\n\s*```/.test(x) || /\|---\|---\|\s*(\n\n|$)/.test(x);
+  const bad = [];
+  for (let n = 30; n < 110; n++) {
+    const code = lines(n, (i) => `  a${i} ${fill};`);
+    for (const [what, text] of [
+      ["code", `\`\`\`js\n${code}\n\`\`\``],
+      ["code with a blank last line", `\`\`\`js\n${code}\n\n\`\`\``],
+      ["table", `| a | b |\n|---|---|\n${lines(n, (i) => `| r${i} | ${fill} |`)}`],
+    ]) if (splitOn({}, `${text}\n\n${tail}`).some(empty)) bad.push(`${what} ${n}`);
+  }
+  expect(bad).toEqual([]);
+});
+
+test("the parts of a reply with many tables are split in one draw's time, not in one each", () => {
+  const texts = Array.from({ length: 12 }, (_, i) => ({ text: `Nr ${i}. ${TEXT.slice(0, 16000)}` }));
+  let clock = 0;
+  performance.now = () => (clock += 3);
+  const memo = new Map();
+  const p = { mdParts(md, until) { const got = memo.get(md) ?? splitOn(p, md, until); if (got) memo.set(md, got); return got; } };
+  let draws = 0;
+  for (let ok = false; !ok && draws < 60; draws++) {
+    const from = clock;
+    ok = textsReady(p, texts);
+    expect(clock - from).toBeLessThan(40);
+    // Once the time is over no other part is begun.
+    expect(p.mdJobs.size).toBeLessThan(2);
+  }
+  expect(memo.size).toBe(12);
+  expect(draws).toBeGreaterThan(2);
+  expect(draws).toBeLessThan(60);
+});
+
+test("a reply is cut at its tables with no blank line at a part's ends", () => {
+  const got = splitTables("\n\n\none\n\ntwo\n\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n\n\nthree\n  \n\n");
+  expect(got).toEqual([{ text: "one\n\ntwo", table: false }, { text: "| a | b |\n|---|---|\n| 1 | 2 |", table: true }, { text: "three\n  ", table: false }]);
 });
 
 test("a step does not end between a table's head and its rule", () => {

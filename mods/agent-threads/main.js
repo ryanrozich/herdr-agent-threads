@@ -13754,11 +13754,11 @@ export default class Threads extends View {
   // enough for Herdr to draw (mdChunks). Kept for the MD_MEMO texts used last, as they are
   // redrawn often: the probe walks every turn, and a memo cleared when full made a long reply
   // on screen split again about once a second.
-  mdParts(md, timed) {
+  mdParts(md, until) {
     const memo = (this.mdMemo ??= new Map());
     let parts = memo.get(md);
     if (parts) { memo.delete(md); memo.set(md, parts); return parts; }
-    parts = splitOn(this, md, timed);
+    parts = splitOn(this, md, until);
     if (!parts) return null;
     memo.set(md, parts);
     if (memo.size > MD_MEMO) memo.delete(memo.keys().next().value);

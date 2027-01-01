@@ -41,18 +41,23 @@ function cutAt(md, from, was) {
       block = fence ? { fence, head: `${line}\n`, foot: `${fence[1]}${fence[2]}\n` }
         : rule.includes("|") && TABLE_RULE.test(rule) ? { head: `${line}\n${rule}\n`, foot: "" } : null;
     }
-    // Not between a table's head and its rule.
-    if (cost >= LONG && !(block && !block.fence && md.startsWith(block.head, at - line.length - 1))) return { to: at, block };
+    if (cost < LONG) continue;
+    const end = md.indexOf("\n", at);
+    const next = md.slice(at, end < 0 ? md.length : end);
+    // Not just before a fence's end or a blank line in it, nor between a table's head and its rule.
+    // After a table's last row its head is not written again. Each would draw an empty block.
+    if (block?.fence ? !next.trim() || endsFence(next, block.fence) : block && md.startsWith(block.head, at - line.length - 1)) continue;
+    return { to: at, block: block?.fence || PIPE_ROW.test(next) ? block : null };
   }
 }
 
-// The text's Markdown chunks, or null when a row's draw, or a timed call, has had its time: what is
+// The text's Markdown chunks, or null when a row's draw, or the time `until`, is over: what is
 // split so far stays, and splitDue asks for one more draw. A stop runs no finally, so each step is
 // kept by one set.
-export function splitOn(p, md, timed = false) {
+export function splitOn(p, md, until = 0) {
   const text = String(md ?? "");
   const jobs = (p.mdJobs ??= new Map());
-  const end = timed || p.drawingRow ? now() + DRAW_MS : Infinity;
+  const end = until || (p.drawingRow ? now() + DRAW_MS : Infinity);
   let { at, parts, block } = jobs.get(text) ?? { at: 0, parts: [], block: null };
   do {
     if (at && now() > end) { p.splitDue = true; return null; }
@@ -67,8 +72,12 @@ export function splitOn(p, md, timed = false) {
   return parts;
 }
 
-// Whether the long ones of these texts ({ text }) are split, by a few steps here if need be.
-export const textsReady = (p, texts) => texts.every((x) => x.text.length <= LONG || p.mdParts(x.text, true));
+// Whether the long ones of these texts ({ text }) are split, by a few steps here if need be: one
+// time for all of them, as a reply can hold a dozen.
+export function textsReady(p, texts) {
+  const until = now() + DRAW_MS;
+  return texts.every((x) => x.text.length <= LONG || p.mdParts(x.text, until));
+}
 // Whether a closed turn's reply can be measured out of view (the probe) in this draw. Split in one
 // go there, it stopped the whole draw.
 export const splitReady = (p, r) => r.kind !== "cmd" || r.md.length <= LONG
