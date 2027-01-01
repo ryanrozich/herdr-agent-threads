@@ -43,8 +43,8 @@ export function filling(p) {
 // it as far as the pane is high, to the first such row each way. Landed on them, its turn went out
 // of view as the ones over it grew to their height. Not a row that only a new build can show (pasted
 // images), nor for a scroll that keeps the place at the top (trimmedCurrent, rowCut).
-export function jumpBlanks(p) {
-  const st = p.scrollTo;
+// st: another scroll than that one, the one to make again (jumpAgain).
+export function jumpBlanks(p, st = p.scrollTo) {
   if (!st || st.keep || st.own || p.toBottom || p.view === "pinned") return [];
   const rows = p.rowsMemo ?? [];
   let i = -1;
@@ -81,7 +81,30 @@ export function jumpWaits(p) {
     return next;
   }
   st.waited = true;
-  return Date.now() - (p.textSince ??= Date.now()) < JUMP_TEXT_MS;
+  const waits = Date.now() - (p.textSince ??= Date.now()) < JUMP_TEXT_MS;
+  if (!waits) p.landText = owed(p, st);
+  return waits;
+}
+// A jump taken with no text on its rows yet (landText), to be made again once they have theirs: Herdr
+// can stop draws for longer than it waits. Until then the row at the top edge keeps its place, and the
+// rows growing under it pushed the turn jumped to out of view. landN is the landing it gets in this draw.
+function owed(p, { until, opened, held, person, resume, ...st }) {
+  return { ...st, flash: false, landN: (p.landN ?? 0) + 1, ...placeOf(p) };
+}
+// What changes when the reader goes elsewhere.
+const placeOf = (p) => ({ wheels: p.wheelN ?? 0, moves: p.readerMoves ?? 0, holds: p.holds ?? 0, sel: p.sel });
+// That jump again, as a scroll of this draw, with its rows' text there. Let go when the reader has
+// gone elsewhere since, or another scroll has come.
+export function jumpAgain(p) {
+  const was = p.landText;
+  if (!was) return;
+  const { landN, wheels, moves, holds, sel, ...st } = was;
+  const here = placeOf(p);
+  const gone = p.scrollTo || p.toBottom || p.follow || p.view === "pinned" || landN !== p.landN
+    || wheels !== here.wheels || moves !== here.moves || holds !== here.holds || sel !== here.sel;
+  if (!gone && (p.anchor || jumpBlanks(p, st).length)) return;
+  p.landText = null;
+  if (!gone) p.scrollTo = st;
 }
 // Whether the rows out of view wait with their text for a scroll: until it is taken and has landed.
 export function fillWaits(p) {

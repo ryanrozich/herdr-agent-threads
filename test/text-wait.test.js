@@ -6,7 +6,7 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
 import { H, Threads, fakeH, fixture, pane, setup, simList, sliced } from "./render-harness.js";
 import { oldLaid } from "../mods/agent-threads/oldlist.js";
-import { JUMP_TEXT_MS, LAND_MS, OPEN_ALL_MS, fillWaits, jumpBlanks, jumpWaits, openEnough } from "../mods/agent-threads/textwait.js";
+import { JUMP_TEXT_MS, LAND_MS, OPEN_ALL_MS, fillWaits, jumpAgain, jumpBlanks, jumpWaits, openEnough } from "../mods/agent-threads/textwait.js";
 
 setup();
 const realNow = performance.now;
@@ -130,6 +130,68 @@ for (const [n, stopped] of [[450], [160], [700], [450, true]]) {
     expect(p.until(() => { places.add(p.top(key)); return !p.blanks(); }, 60000)).toBe(true);
     // Within the px its place is rounded to.
     expect(Math.max(...[...places].map((y) => Math.abs(y - at)))).toBeLessThanOrEqual(1);
+  }, 60000);
+}
+
+// Herdr stops a second draw 4 s after the first, so no row gets text for 9 s: longer than a jump
+// waits (JUMP_TEXT_MS). It lands on rows with no text, which then grow.
+// then: what the reader does after that landing and before the text comes.
+async function late(st, then = null) {
+  const p = await slow(900);
+  p.until(() => !p.v.openActive(), 60000);
+  const from = p.ms();
+  const stop = () => { p.v.cutWait = 5000; p.v.renderOpen = true; p.cx.notify(); };
+  p.v.sel = st.key;
+  p.v.follow = p.v.toBottom = false;
+  p.v.scrollTo = { flash: false, ...st };
+  stop();
+  p.until(() => p.ms() >= from + 4000, 5000);
+  stop();
+  // Something asks for a draw each half second, as a clock on screen does.
+  for (let k = 1; k < 20 && p.v.scrollTo; k++) { p.cx.notify(); p.until(() => !p.v.scrollTo || p.ms() >= from + 4000 + k * 500, 600); }
+  expect(p.v.scrollTo).toBe(null);
+  // Taken with no text there.
+  expect(p.ms() - from).toBeGreaterThanOrEqual(JUMP_TEXT_MS);
+  expect(p.v.baseRows[p.v.baseIndex.get(st.key)].shape.blank).toBe(true);
+  p.until(() => p.ms() >= from + JUMP_TEXT_MS + 800, 2000);
+  then?.(p);
+  p.until(() => !p.blanks(), 60000);
+  const end = p.ms() + 500;
+  p.until(() => p.ms() >= end, 1000);
+  return p;
+}
+
+for (const [what, st, y] of [["centred", { how: "center" }, 185], ["to the top", { how: "head" }, 32], ["level with its tick", { how: "head", at: 150 }, 150]]) {
+  test(`a jump ${what} that gave up its wait for text is on its turn once the text is there`, async () => {
+    const away = [];
+    for (const n of [160, 450, 700]) {
+      const p = await late({ key: `0:${n}`, ...st });
+      if (Math.abs(p.top(`0:${n}`) - y) > 40) away.push(`${n}: ${p.top(`0:${n}`)}`);
+      expect(p.v.landText ?? null).toBe(null);
+    }
+    expect(away).toEqual([]);
+  }, 60000);
+}
+
+// Where the reader goes meanwhile is where they stay.
+for (const [what, then, place] of [
+  ["wheel", (p) => { p.sim.wheel(-3000); p.v.listWheel({ delta: { x: 0, y: 3000 } }, p.cx); p.cx.notify(); }, null],
+  ["other jump", (p) => { p.v.sel = "0:700"; p.v.scrollTo = { key: "0:700", how: "center", flash: false }; p.cx.notify(); }, "0:700"],
+  ["End", (p) => { p.v.action("latest", p.cx); }, "0:900"],
+]) {
+  test(`a jump that gave up its wait for text is not made again after the reader's ${what}`, async () => {
+    let jumps = 0;
+    const p = await late({ key: "0:450", how: "center" }, (p) => {
+      then(p);
+      let to = null;
+      to = p.v.scrollTo;
+      Object.defineProperty(p.v, "scrollTo", { configurable: true, get: () => to, set: (x) => { if (x?.key === "0:450") jumps++; to = x; } });
+    });
+    expect(jumps).toBe(0);
+    expect(p.v.landText ?? null).toBe(null);
+    if (place) expect(p.top(place)).toBeGreaterThanOrEqual(0);
+    if (place) expect(p.top(place)).toBeLessThan(600);
+    expect(Math.abs(p.top("0:450") - 185)).toBeGreaterThan(600);
   }, 60000);
 }
 
@@ -563,6 +625,52 @@ test("a scroll whose rows have their text is taken at once, and one while rows a
   expect(jumpWaits(p)).toBe(true);
   expect(jumpWaits(list([4], { view: "pinned" }))).toBe(null);
   expect(jumpWaits(list([4], { toBottom: true }))).toBe(null);
+});
+
+// A list whose jump to #4 gave up its wait and landed, with no text there; then what has come since.
+const landed = (more = {}, text = true) => {
+  at(0);
+  const p = list([4], { landN: 2, sel: "0:4", scrollTo: { key: "0:4", how: "center", flash: true, until: 9, held: true, person: true } });
+  jumpWaits(p);
+  at(JUMP_TEXT_MS);
+  expect(jumpWaits(p)).toBe(false);
+  Object.assign(p, { scrollTo: null, landN: 3 });
+  if (text) p.baseRows[4].shape = { height: 200 };
+  Object.assign(p, more);
+  jumpAgain(p);
+  return p;
+};
+
+test("a jump that gave up its wait is made again once, when its rows have their text", () => {
+  const waits = landed({}, false);
+  expect([waits.scrollTo, waits.landText.key]).toEqual([null, "0:4"]);
+  waits.baseRows[4].shape = { height: 200 };
+  // Not while the list holds a place over a change of width.
+  waits.anchor = {};
+  jumpAgain(waits);
+  expect(waits.scrollTo).toBe(null);
+  waits.anchor = null;
+  jumpAgain(waits);
+  // With no flash of its turn a second time, and not as the reader's own scroll. To the top it waits
+  // one more draw, for the measures of the text just in (waited).
+  expect([waits.scrollTo, waits.landText]).toEqual([{ key: "0:4", how: "center", flash: false, waited: true }, null]);
+  waits.scrollTo = null;
+  jumpAgain(waits);
+  expect(waits.scrollTo).toBe(null);
+  // One that had its text in time is over with its landing.
+  const p = list([0], { landN: 2 });
+  expect(jumpWaits(p)).toBe(false);
+  expect(p.landText).toBe(undefined);
+});
+
+test("a jump that gave up its wait is let go when the reader has gone elsewhere", () => {
+  const other = { key: "0:8" };
+  for (const more of [{ toBottom: true }, { follow: true }, { view: "pinned" }, { landN: 4 }, { wheelN: 1 }, { readerMoves: 1 }, { holds: 1 }, { sel: "0:5" }]) {
+    const p = landed(more);
+    expect([more, p.scrollTo, p.landText]).toEqual([more, null, null]);
+  }
+  const p = landed({ scrollTo: other });
+  expect([p.scrollTo, p.landText]).toEqual([other, null]);
 });
 
 test("rows out of view get no text while a scroll waits and lands", () => {
