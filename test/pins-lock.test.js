@@ -51,6 +51,8 @@ test("one holder at a time, server and pane alike, and each removes only its own
 });
 
 test("a lock its holder left is cleared once it is old, with a name in it and without, and not before", async () => {
+  // One number for both, as the young lock here is far from it.
+  expect(readFileSync(SCRIPT, "utf8")).toContain(`\nold=${LOCK_OLD_MS / 1000}\n`);
   for (const token of ["gone", null]) {
     const app = home();
     held(app, token);
