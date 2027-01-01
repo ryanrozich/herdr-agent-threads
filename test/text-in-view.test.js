@@ -275,7 +275,8 @@ test("a long text in view waits for the end of the pause when it is the first on
     pause(v);
     for (let k = 0; k < 4; k++) { draw(v, cx); cx.flush(16); }
     const left = inView(v).filter((r) => r.shape.blank).map((r) => r.key);
-    expect([length, rate, v.light, left]).toEqual([length, rate, true, waits ? ["0:200"] : []]);
+    // And the ones over it with it, as the jump that went to it is to be made again (landText).
+    expect([length, rate, v.light, left]).toEqual([length, rate, true, waits ? ["0:198", "0:199", "0:200"] : []]);
     // Nothing asks for draws to try it again.
     dropTimers(v, cx);
     const asked = v.after;
@@ -302,6 +303,18 @@ test("a turn that waits out of view to be jumped to again gets its text in the p
   const has = () => !v.baseRows[v.baseIndex.get("0:100")].shape.blank;
   expect([v.light, blanks(v), has()]).toEqual([true, 0, false]);
   v.landText = { key: "0:100", how: "center", landN: v.landN, wheels: v.wheelN ?? 0, moves: v.readerMoves ?? 0, holds: v.holds ?? 0, sel: v.sel };
+  draw(v, cx);
+  expect([v.light, has()]).toEqual([true, true]);
+});
+
+test("a jump that waits for its turn's text gets it in the pause", async () => {
+  const { v, cx } = await blankAt(200);
+  pause(v);
+  for (let k = 0; k < 3; k++) { draw(v, cx); cx.flush(16); }
+  v.landText = null;
+  const has = () => !v.baseRows[v.baseIndex.get("0:100")].shape.blank;
+  expect([v.light, blanks(v), has()]).toEqual([true, 0, false]);
+  v.scrollTo = { key: "0:100", how: "center" };
   draw(v, cx);
   expect([v.light, has()]).toEqual([true, true]);
 });

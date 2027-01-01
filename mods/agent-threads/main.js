@@ -7948,11 +7948,11 @@ export default class Threads extends View {
   // their own, once a draw. A build over many draws (buildStep) spends its one budget in the first,
   // and a reader who jumped looked at empty rows until its end: 24 s for 2,500 turns on a busy
   // computer.
-  textInView(own = false, first = 0) {
+  textInView(own = false, first = 0, rows = jumpBlanks(this, this.scrollTo ?? this.landText).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
     if (own && this.textAt === this.renders) return;
     const spent = this.shapeSpent;
     if (own) { this.textAt = this.renders; this.shapeSpent = 0; }
-    for (const { key } of jumpBlanks(this, this.scrollTo ?? this.landText).concat((this.rowsMemo ?? []).slice(...(this.viewRange ?? [0, 0])))) {
+    for (const { key } of rows) {
       const i = this.baseIndex.get(key);
       const r = this.baseRows[i];
       if (r?.kind !== "turn" || !r.shape?.blank) continue;

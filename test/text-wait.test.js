@@ -171,6 +171,36 @@ test("a jump just after a stopped draw lands on its turn with its words long bef
   }
 }, 60000);
 
+// Its own text is too long for a draw in the pause, and the ones over it have room there.
+test("a jump just after a stopped draw to a turn with a very long reply shows that turn, not the ones over it", async () => {
+  for (const how of ["center", "head"]) {
+    const p = await slow(900);
+    p.until(() => !p.v.openActive(), 60000);
+    const long = p.v.baseRows[p.v.baseIndex.get("0:450")].turn;
+    const { replyText } = p.v;
+    p.v.replyText = function (x) { return x === long ? "word ".repeat(60000) : replyText.call(this, x); };
+    p.v.sel = "0:450";
+    p.v.follow = p.v.toBottom = false;
+    p.v.scrollTo = { flash: false, key: "0:450", how };
+    const from = p.ms();
+    p.v.cutWait = 5000;
+    p.v.renderOpen = true;
+    p.cx.notify();
+    p.until(() => p.ms() >= from + 4000, 5000);
+    // The pause goes on past the wait for the text, as after one more stop.
+    p.v.cutUntil = performance.now() + 5000;
+    for (let k = 1; k < 20 && p.v.scrollTo; k++) { p.cx.notify(); p.until(() => !p.v.scrollTo || p.ms() >= from + 4000 + k * 500, 600); }
+    expect(p.v.scrollTo).toBe(null);
+    // To the end of that pause.
+    const tops = new Set();
+    for (let k = 0; k < 20 && p.v.cutUntil > performance.now(); k++) { p.cx.notify(); const at = p.ms() + 100; p.until(() => p.ms() >= at, 200); tops.add(p.top("0:450")); }
+    expect([how, tops.size > 0, [...tops].filter((y) => y < 0 || y >= 400)]).toEqual([how, true, []]);
+    expect(p.v.baseRows[p.v.baseIndex.get("0:450")].shape.blank).toBe(true);
+    // Under it they have their words.
+    expect(p.v.baseRows[p.v.baseIndex.get("0:451")].shape.blank ?? false).toBe(false);
+  }
+}, 60000);
+
 // Herdr stops a second draw 4 s after the first, so no row gets text for 9 s: longer than a jump
 // waits (JUMP_TEXT_MS). It lands on rows with no text, which then grow.
 // then: what the reader does after that landing and before the text comes. read: the turn has its own
