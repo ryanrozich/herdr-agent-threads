@@ -201,7 +201,7 @@ import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { cutPlace, landingAt, landingDue, landingSeen } from "./landdue.js";
-import { barest, plainMd, plainPlace, splitOn } from "./longrow.js";
+import { barest, plainMd, plainPlace, splitOn, splitReady } from "./longrow.js";
 import { MeasuredMethods } from "./measured.js";
 import { ShapeCutMethods } from "./shapecut.js";
 // The hidden agent messages among the turns not held.
@@ -13753,11 +13753,11 @@ export default class Threads extends View {
   // enough for Herdr to draw (mdChunks). Kept for the MD_MEMO texts used last, as they are
   // redrawn often: the probe walks every turn, and a memo cleared when full made a long reply
   // on screen split again about once a second.
-  mdParts(md) {
+  mdParts(md, timed) {
     const memo = (this.mdMemo ??= new Map());
     let parts = memo.get(md);
     if (parts) { memo.delete(md); memo.set(md, parts); return parts; }
-    parts = splitOn(this, md);
+    parts = splitOn(this, md, timed);
     if (!parts) return null;
     memo.set(md, parts);
     if (memo.size > MD_MEMO) memo.delete(memo.keys().next().value);
@@ -14271,6 +14271,7 @@ export default class Threads extends View {
     if (p) p.alone = (this.shapeSpent ?? 0) + (this.buildSpent ?? 0) < 1;
     const parts = [];
     for (const [r, sig] of due) {
+      if (p && !splitReady(this, r)) { this.probeUntry(parts.length); break; }
       if (p && !this.probeRoom(parts.length)) {
         if (!parts.length) this.probeWaits = (this.probeWaits ?? 0) + 1;
         this.probeUntry(parts.length);

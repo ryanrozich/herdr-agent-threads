@@ -8,7 +8,7 @@
 import { div } from "gpui-kit";
 import { theme } from "herdr";
 import { now } from "./shared.js";
-import { endsFence, escapeDollars, FENCE, mdChunks } from "./ui.js";
+import { endsFence, escapeDollars, FENCE, mdChunks, splitTables } from "./ui.js";
 
 const STEP = 10000; // characters split in one go; up to half as many more stay whole
 const DRAW_MS = 12; // of one row's draw, for splitting
@@ -30,13 +30,13 @@ function cutAt(md, from) {
   }
 }
 
-// The text's Markdown chunks, or null when this row's draw has had its time: what is split so far
-// stays, and splitDue asks for one more draw. A stop runs no finally, so each step is kept by one
-// set. Outside a row's draw (the probe) it goes on to the end.
-export function splitOn(p, md) {
+// The text's Markdown chunks, or null when a row's draw, or a timed call, has had its time: what is
+// split so far stays, and splitDue asks for one more draw. A stop runs no finally, so each step is
+// kept by one set.
+export function splitOn(p, md, timed = false) {
   const text = String(md ?? "");
   const jobs = (p.mdJobs ??= new Map());
-  const end = p.drawingRow ? now() + DRAW_MS : Infinity;
+  const end = timed || p.drawingRow ? now() + DRAW_MS : Infinity;
   let { at, parts } = jobs.get(text) ?? { at: 0, parts: [] };
   do {
     if (at && now() > end) { p.splitDue = true; return null; }
@@ -48,6 +48,14 @@ export function splitOn(p, md) {
   } while (at < text.length);
   jobs.delete(text);
   return parts;
+}
+
+// Whether a closed turn's reply can be measured out of view (the probe) in this draw: its long
+// texts are split, by a few steps here if need be. In one go it stopped the whole draw.
+export function splitReady(p, r) {
+  if (r.kind !== "cmd" || r.md.length <= LONG) return true;
+  const texts = p.tableExtra(r) > 0 ? splitTables(r.md).map((x) => x.text) : [r.md];
+  return texts.every((x) => x.length <= LONG || p.mdParts(x, true));
 }
 
 const textOf = (x) => x?.shape?.md ?? x?.md ?? "";

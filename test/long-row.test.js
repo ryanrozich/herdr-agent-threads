@@ -155,6 +155,38 @@ test("a long row stopped in its plain form too still shows its text", async () =
   expect(got.text.startsWith("Part 0. ")).toBe(true);
 });
 
+test("the reply is measured out of view only once its text is split, a few steps in each draw", async () => {
+  const row = (x) => `|${` ${x} |`.repeat(8)}`;
+  const wide = `${row("name")}\n${row("---")}\n${row("a cell with many words in it, one after the other")}`;
+  for (const text of [TEXT, `${TEXT}\n\n${wide}\n\n${TEXT}`]) {
+    const c = await longPane();
+    const part = { kind: "cmd", key: `cmd:${c.r.key}`, turn: c.r.turn, md: text };
+    c.v.pw = () => 1400; // room for a table wider than the reading line
+    expect(c.v.tableExtra(part) > 0).toBe(text !== TEXT);
+    let clock = real.call(performance);
+    performance.now = () => (clock += 3);
+    const measured = () => {
+      const from = c.v.renderAt = clock;
+      c.v.probeTries = new Map([["k", 1]]);
+      c.v.probing = { keys: ["k"], begun: 0, inPart: false, from: 0, end: 0, alone: true };
+      H.rec = [];
+      c.v.probe(theme, [[part, "sig"]]);
+      const n = H.rec.filter((e) => e[0] === "TextView").length;
+      H.rec = null;
+      expect(clock - from).toBeLessThan(60); // the clock goes on by 3 at each look
+      return n;
+    };
+    expect(measured()).toBe(0);
+    // Not reached, so it is no try, of which a part has three.
+    expect(c.v.probeTries.size).toBe(0);
+    let draws = 1;
+    while (!measured() && draws < 100) draws++;
+    expect(draws).toBeGreaterThan(3);
+    expect(draws).toBeLessThan(60);
+    performance.now = real;
+  }
+});
+
 test("a short text is drawn plainly in full, as before", () => {
   const own = [];
   H.rec = own;
