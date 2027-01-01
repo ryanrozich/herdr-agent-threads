@@ -100,6 +100,36 @@ test("a turn with a very long reply takes no more of a draw than the draw has fo
   expect(other.v.longTurns?.get(other.turn)).toBe(undefined);
 });
 
+test("a stop at the very end of the count does not spoil what is counted", () => {
+  // Blank lines over more than a step, at the cut: they are taken off at the end.
+  const text = `\`\`\`js\n${`${"x".repeat(30)}\n`.repeat(900)}\`\`\`\n${"\n".repeat(1000)}end`;
+  const lines = 901;
+  const whole = mdPreview(text, lines, PER, text.length);
+  expect(whole.cut).toBe(true);
+  const p = bare();
+  const turn = {};
+  expect(inSteps(p, turn, text)).toBe(true);
+  p.longTurns = new WeakMap([[turn, { text, per: PER, step: 10000, line: 32, over: null, done: null }]]);
+  const { join } = Array.prototype;
+  let stops = 2;
+  Array.prototype.join = function (...a) { if (stops-- > 0) throw new Error("interrupted"); return join.apply(this, a); };
+  let got = null;
+  try {
+    for (let i = 0; i < 4 && !got; i++) try { got = wholePreview(p, turn, text, lines); } catch (e) { if (e.message !== "interrupted") throw e; }
+  } finally { Array.prototype.join = join; }
+  expect(got).toEqual(whole);
+});
+
+test("a very long message with a very long reply has its words too, once the reply is counted", async () => {
+  const { v, turn } = await longTurn(PROSE);
+  turn.prompt = "kaz vel orin tam ".repeat(12000);
+  v.shapeRate = 1e-3; // learned before: 200 ms for this message, more than any draw has for texts
+  tick(0.01);
+  let sh = null;
+  for (let draw = 0; draw < 60 && !(sh && !sh.blank); draw++) { v.shapeSpent = 0; sh = v.shape(turn); }
+  expect(Boolean(sh.blank)).toBe(false);
+});
+
 test("stops of its draws do not leave a turn with a very long reply at the start of its text", async () => {
   const { v, turn } = await longTurn(PROSE);
   // Herdr stops a draw that has read 300 of the reply's 799 lines. Its stop runs no finally, so the
@@ -130,11 +160,17 @@ test("another width, or more text, is counted anew", async () => {
   const turn = {};
   const one = wholePreview(p, turn, PROSE, LINES);
   expect(wholePreview(p, turn, PROSE, LINES)).toBe(one);
+  // In a draw with no time left only what is counted as it is now is ready.
+  Object.assign(p, { shapeMax: () => 12, shapeSpent: 12 });
+  const ready = (text) => wordsReady(p, turn, text, LINES);
+  expect(ready(PROSE)).toBe(true);
   p.width = 300;
+  expect(ready(PROSE)).toBe(false);
   const per = replyPer(p);
   expect(per).toBeLessThan(PER);
   expect(wholePreview(p, turn, PROSE, LINES).lines).toBe(mdPreview(PROSE, LINES, per, PROSE.length).lines);
   const more = `${PROSE}\n\nOne more.`;
+  expect([ready(PROSE), ready(more)]).toEqual([true, false]);
   expect(wholePreview(p, turn, more, LINES).md.endsWith("One more.")).toBe(true);
 });
 

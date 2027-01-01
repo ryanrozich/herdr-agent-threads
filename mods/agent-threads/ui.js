@@ -1069,9 +1069,11 @@ export function mdPreview(md, lines, per, maxChars = Math.min(4000, (lines + 2) 
     if (fence) { if (closesFence(line, fence)) fence = null; } else if (open) fence = open[1];
   }
   if (!cut && src.length && String(md ?? "").length > maxChars) cut = true;
-  while (out.length && !out[out.length - 1].trim()) out.pop();
-  if (fence) out.push(fence);
-  return { md: out.join("\n"), cut, lines: Math.max(1, Math.ceil(used)), gaps: out.filter((l, i) => !l.trim() && out[i - 1]?.trim()).length };
+  // In a list of its own: a stop from here on goes on from a job's lines as they are.
+  const got = job ? out.slice() : out;
+  while (got.length && !got[got.length - 1].trim()) got.pop();
+  if (fence) got.push(fence);
+  return { md: got.join("\n"), cut, lines: Math.max(1, Math.ceil(used)), gaps: got.filter((l, i) => !l.trim() && got[i - 1]?.trim()).length };
 }
 
 // A reply under a search, as one run that holds its first match, or null when it has none.

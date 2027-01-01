@@ -30,8 +30,12 @@ export function wholePreview(p, turn, text, lines, until = Infinity) {
 // here in the time the draw has left for texts. longTurnDue: it came on, and the next draw goes on.
 export function wordsReady(p, turn, text, lines, live) {
   if (!inSteps(p, turn, text, live)) return true;
+  // Counted before: that costs this draw nothing. With a time of its own, however small, a turn
+  // whose message is very long too would never be the draw's first, and stay blank (main.js shape).
+  const job = p.longTurns?.get(turn);
+  if (job?.done && job.text === text && job.per === replyPer(p)) return true;
   const left = p.shapeMax() - (p.shapeSpent ?? 0);
-  if (left <= 0) return Boolean(p.longTurns?.get(turn)?.done);
+  if (left <= 0) return false;
   const from = now();
   const got = wholePreview(p, turn, text, lines, from + left);
   p.shapeSpent = (p.shapeSpent ?? 0) + (now() - from);
