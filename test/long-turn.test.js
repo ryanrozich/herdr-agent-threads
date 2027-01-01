@@ -100,6 +100,31 @@ test("a turn with a very long reply takes no more of a draw than the draw has fo
   expect(other.v.longTurns?.get(other.turn)).toBe(undefined);
 });
 
+test("stops of its draws do not leave a turn with a very long reply at the start of its text", async () => {
+  const { v, turn } = await longTurn(PROSE);
+  // Herdr stops a draw that has read 300 of the reply's 799 lines. Its stop runs no finally, so the
+  // turn being shaped stays set (shapecut.js). After two such stops a turn was held at 40 lines.
+  const exec = RegExp.prototype.exec;
+  let read = 0;
+  let stops = 0;
+  let was = null;
+  RegExp.prototype.exec = function (s) {
+    if (typeof s === "string" && s.startsWith("Part ") && ++read > 300) { was = v.shaping; throw new Error("interrupted"); }
+    return exec.call(this, s);
+  };
+  let sh = null;
+  try {
+    for (let draw = 0; draw < 12 && !(sh && !sh.blank); draw++) {
+      read = 0;
+      v.shapeSpent = 0;
+      v.shapeBudget = 1e6; // a draw that does not see its own end coming
+      try { sh = v.shape(turn); } catch { stops++; v.shaping = was; }
+    }
+  } finally { RegExp.prototype.exec = exec; }
+  expect(stops).toBeGreaterThan(0);
+  expect(sh.reply.length).toBe(PROSE.split("\n").length);
+});
+
 test("another width, or more text, is counted anew", async () => {
   const p = bare();
   const turn = {};
