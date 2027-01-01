@@ -193,7 +193,7 @@ import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionByt
 import { sumsMoved } from "./oldsums.js";
 import { oldLaid } from "./oldlist.js";
 import { apartDraw, apartFirst, shapeApart } from "./shapeapart.js";
-import { fillWaits, jumpAgain, jumpBlanks, jumpWaits, openEnough } from "./textwait.js";
+import { fillWaits, jumpAgain, jumpBlanks, jumpWaits, openEnough, wordsInPause } from "./textwait.js";
 import { heightsNew, stillHere } from "./stepstill.js";
 // A session read through a server opens at its end and the pane holds a window of it (endwin.js).
 import { feedOk, feedOff, feedOf, feedReset, feedReady, feedTidy, feedStamp, feedWants, feedStale, feedAgents, feedList, feedPull, feedLeft, feedKept, feedNote, isOld, oldParts, oldTurn, heldKey, goneKey, FEED_FAILS } from "./ledgerfeed.js";
@@ -7847,7 +7847,7 @@ export default class Threads extends View {
   }
   // What shaping a turn is expected to cost, in ms: its length at the rate learned from long
   // turns shaped before (shapeLearn); 0 until one has been.
-  shapeCost(turn, text) { return (turn.prompt.length + text.length) * (this.shapeRate ?? 0); }
+  shapeCost(turn, text) { return (turn.prompt.length + text.length) * (this.shapeRate ?? this.firstRate ?? 0); }
   // The rate from each long turn shaped: it rises at once and falls back by a tenth a turn,
   // so one slow turn is not forgotten by the next fast one.
   shapeLearn(turn, text, ms) {
@@ -11167,6 +11167,7 @@ export default class Threads extends View {
     // The Trajectory, in its own pane or in this one: the ledger only, with its own list.
     if (this.traj) return this.trajFrame(cx);
     this.rows();
+    if (light) wordsInPause(this, cx);
     this.syncOutEditors(cx);
     // Rows left with their old shape (SHAPE_MS): the next frame goes on with them.
     // A rows build left for later slices (buildStep): the next frame goes on with it.

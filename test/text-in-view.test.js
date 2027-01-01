@@ -215,3 +215,87 @@ test("a reader part way down a turn keeps their place while the texts come in", 
   expect([Boolean(v.rowJob), blanks(v)]).toEqual([true, 0]);
   expect(tops).toEqual(tops.map(() => was));
 });
+
+// The pause after a stopped draw: each draw in it is plain, and lays no text out of its own.
+const pause = (v) => { v.cutUntil = performance.now() + 5000; v.shapeBudget = 12; };
+
+test("the turns in view get their text in the plain draws after a stopped one, and no others do", async () => {
+  const { v, cx } = await blankAt(200);
+  const before = texts(v);
+  pause(v);
+  for (let k = 0; k < 3; k++) { draw(v, cx); expect(v.light).toBe(true); cx.flush(16); }
+  expect([inView(v).length > 0, blanks(v)]).toEqual([true, 0]);
+  expect(texts(v) - before).toBeLessThanOrEqual(inView(v).length + 4);
+  // With all of them there, no more draws are asked for.
+  dropTimers(v, cx);
+  const has = texts(v);
+  const asked = v.wordsAt.draw;
+  draw(v, cx);
+  expect([v.light, texts(v), v.wordsAt.draw]).toEqual([true, has, asked]);
+});
+
+test("a plain draw stopped over its text leaves the rest of the texts to the end of the pause", async () => {
+  const { v, cx } = await blankAt(200);
+  pause(v);
+  // A text Herdr stops the draw for: nothing of it is kept.
+  const textInView = v.textInView;
+  let tries = 0;
+  v.textInView = () => { tries++; };
+  draw(v, cx);
+  expect(tries).toBe(1);
+  v.renderOpen = true;
+  for (let k = 0; k < 4; k++) { draw(v, cx); cx.flush(16); }
+  expect([v.light, tries]).toEqual([true, 1]);
+  expect(blanks(v)).toBe(inView(v).length);
+  // The next pause is another one.
+  v.textInView = textInView;
+  pause(v);
+  for (let k = 0; k < 3; k++) { draw(v, cx); cx.flush(16); }
+  expect([v.light, blanks(v)]).toEqual([true, 0]);
+});
+
+test("a reader who follows, and rows on their way to another width, get no text in a plain draw", async () => {
+  for (const other of [(v) => { v.follow = true; }, (v) => { v.staleRows = []; }]) {
+    const { v, cx } = await blankAt(200);
+    pause(v);
+    other(v);
+    draw(v, cx);
+    expect([v.light, v.wordsAt]).toEqual([true, undefined]);
+  }
+});
+
+// Turn 200's reply is made long. rate: what an earlier long text took, in ms a character.
+test("a long text in view waits for the end of the pause when it is the first one, or too long for a draw", async () => {
+  for (const [length, rate, waits] of [[200000, null, true], [20000, null, false], [200000, 4e-5, false], [200000, 1e-4, true]]) {
+    const { v, cx, s } = await blankAt(200);
+    const turn = s.turns.find((x) => v.baseRows[v.baseIndex.get("0:200")].turn === x);
+    const { replyText } = v;
+    v.replyText = function (x) { return x === turn ? "word ".repeat(length / 5) : replyText.call(this, x); };
+    v.shapeRate = rate;
+    pause(v);
+    for (let k = 0; k < 4; k++) { draw(v, cx); cx.flush(16); }
+    const left = inView(v).filter((r) => r.shape.blank).map((r) => r.key);
+    expect([length, rate, v.light, left]).toEqual([length, rate, true, waits ? ["0:200"] : []]);
+    // Nothing asks for draws to try it again.
+    dropTimers(v, cx);
+    const asked = v.after;
+    let asks = 0;
+    v.after = (c, ms, fn) => { if (ms === 16) asks++; return asked.call(v, c, ms, fn); };
+    draw(v, cx);
+    expect([length, rate, asks]).toEqual([length, rate, 0]);
+    // The guess is for the pause alone.
+    expect(v.firstRate).toBe(null);
+  }
+});
+
+// A jump that landed before its text and was pushed away (landText): it is made again once that is there.
+test("a turn that waits out of view to be jumped to again gets its text in the pause too", async () => {
+  const { v, cx } = await blankAt(200);
+  pause(v);
+  for (let k = 0; k < 3; k++) { draw(v, cx); cx.flush(16); }
+  const has = () => !v.baseRows[v.baseIndex.get("0:100")].shape.blank;
+  expect([v.light, blanks(v), has()]).toEqual([true, 0, false]);
+  v.landText = { key: "0:100", how: "center", landN: v.landN, wheels: v.wheelN ?? 0, moves: v.readerMoves ?? 0, holds: v.holds ?? 0, sel: v.sel };
+  draw(v, cx);
+  expect([v.light, has()]).toEqual([true, true]);
+});

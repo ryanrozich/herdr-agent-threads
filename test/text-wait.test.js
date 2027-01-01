@@ -116,6 +116,12 @@ test("a session whose text is laid out in less time shows with all of it", async
   expect(p.blanks()).toBe(0);
 }, 60000);
 
+// A computer so slow that the plain draws after a stopped one have no time for a text (wordsInPause).
+const noTime = (v) => {
+  const { textInView } = v;
+  v.textInView = function (own) { if (!(this.cutUntil > performance.now())) textInView.call(this, own); };
+};
+
 // stopped: Herdr stops the first draw after the jump, and no text is laid out for 5 s after it, as
 // after the last of several stops in a row.
 for (const [n, stopped] of [[450], [160], [700], [450, true]]) {
@@ -128,7 +134,7 @@ for (const [n, stopped] of [[450], [160], [700], [450, true]]) {
     p.v.action("jump", p.cx);
     p.v.setQuery(`#${n}`, p.cx);
     p.v.action("open", p.cx);
-    if (stopped) { p.v.cutWait = 5000; p.v.renderOpen = true; }
+    if (stopped) { noTime(p.v); p.v.cutWait = 5000; p.v.renderOpen = true; }
     expect(p.v.sel).toBe(key);
     expect(p.until(() => !p.v.scrollTo, 20000)).toBe(true);
     expect(p.ms() - from).toBeLessThan(JUMP_TEXT_MS);
@@ -146,6 +152,25 @@ for (const [n, stopped] of [[450], [160], [700], [450, true]]) {
   }, 60000);
 }
 
+test("a jump just after a stopped draw lands on its turn with its words long before the pause is over", async () => {
+  for (const n of [160, 450, 700]) {
+    const p = await slow(900);
+    p.until(() => !p.v.openActive(), 60000);
+    const key = `0:${n}`;
+    p.v.setQuery(`#${n}`, p.cx);
+    p.v.cutWait = 5000;
+    p.v.renderOpen = true;
+    const from = p.ms();
+    expect(p.until(() => !p.v.scrollTo, 20000)).toBe(true);
+    expect(p.ms() - from).toBeLessThan(1000);
+    const end = p.ms() + 200;
+    p.until(() => p.ms() >= end, 1000);
+    expect([p.v.cutUntil > performance.now(), p.blankShown()]).toEqual([true, 0]);
+    expect(p.top(key)).toBeGreaterThanOrEqual(0);
+    expect(p.top(key)).toBeLessThan(250);
+  }
+}, 60000);
+
 // Herdr stops a second draw 4 s after the first, so no row gets text for 9 s: longer than a jump
 // waits (JUMP_TEXT_MS). It lands on rows with no text, which then grow.
 // then: what the reader does after that landing and before the text comes. read: the turn has its own
@@ -161,6 +186,7 @@ async function late(st, then = null, read = false, high = 600) {
     p.v.baseSizes[i] = p.v.height(p.v.baseRows[i]);
     p.v.fitKey = null;
   }
+  noTime(p.v);
   const from = p.ms();
   const stop = () => { p.v.cutWait = 5000; p.v.renderOpen = true; p.cx.notify(); };
   p.v.sel = st.key;
