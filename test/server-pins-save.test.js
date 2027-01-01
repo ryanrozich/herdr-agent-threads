@@ -59,6 +59,15 @@ test("of two saves sent at once at one version, one is taken and one is refused"
   expect(M.read()[KEY].pins).toEqual(both.find((r) => r.ok).ok.pins);
 });
 
+test("a pin made while only a session's end was loaded has no number yet, and goes back as it was read", async () => {
+  const M = machine(store({ [KEY]: [{ ...pin(1), n: null }, pin(2)] }));
+  const { version, pins } = (await M.ask("pins")).ok;
+  expect(pins[0].n).toBe(null);
+  const r = await M.ask("pins.save", { version, pins: [...pins, pin(3)] });
+  expect(r.error).toBeUndefined();
+  expect(M.read()[KEY].pins).toEqual([{ ...pin(1), n: null }, pin(2), pin(3)]);
+});
+
 test("a pane's save between a client's read and its save is not written over", async () => {
   const M = machine(store({ [KEY]: [pin(1)] }));
   const { version } = (await M.ask("pins")).ok;
@@ -183,6 +192,6 @@ test("hello lists the op, and a list the pane could not hold is refused by the f
   for (const anchor of [[], ["md", "0.2", "1"], [1], ["md", 2]]) expect(why([{ ...pin(1), anchor }])).toContain("pins[0].anchor");
   expect(why(Array.from({ length: PIN_LIMIT + 1 }, (_, i) => pin(i + 1)))).toContain(`at most ${PIN_LIMIT}`);
   expect(why([pin(1), pin(1)])).toContain("twice");
-  for (const [k, v] of [["id", ""], ["n", 0], ["text", "x".repeat(81)], ["at", "now"], ["seen", { len: 1 }], ["anchor", "md"]]) expect(why([{ ...pin(1), [k]: v }])).toContain(`pins[0].${k}`);
+  for (const [k, v] of [["id", ""], ["n", 0], ["n", undefined], ["text", "x".repeat(81)], ["at", "now"], ["seen", { len: 1 }], ["anchor", "md"]]) expect(why([{ ...pin(1), [k]: v }])).toContain(`pins[0].${k}`);
   expect(why([{ ...pin(1), more: "x".repeat(PINS_BYTES) }])).toContain("bytes");
 });

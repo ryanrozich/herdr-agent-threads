@@ -180,7 +180,7 @@ function pinsShape(pins) {
     if (!isStr(p.id) || !p.id || utf8Length(p.id) > MAX_ID) return bad(`pins[${i}].id must be a turn's id`);
     if (ids.has(p.id)) return bad(`pins[${i}].id is in the list twice`);
     ids.add(p.id);
-    if (!isInt(p.n) || p.n < 1) return bad(`pins[${i}].n must be an integer >= 1`);
+    if (p.n !== null && !(isInt(p.n) && p.n >= 1)) return bad(`pins[${i}].n must be an integer >= 1, or null`);
     if (!isStr(p.text) || p.text.length > PIN_TEXT) return bad(`pins[${i}].text must be a string of at most ${PIN_TEXT} characters`);
     if (!isInt(p.at) || p.at < 0) return bad(`pins[${i}].at must be a time in milliseconds`);
     if (!p.seen || !isInt(p.seen.len) || !isInt(p.seen.fu) || p.seen.len < 0 || p.seen.fu < 0) return bad(`pins[${i}].seen must be { len, fu }, integers >= 0`);

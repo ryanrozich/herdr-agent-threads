@@ -642,7 +642,7 @@ A pin:
 | Field | Value |
 | --- | --- |
 | `id` | The turn it is on: the prompt's time in seconds, a hash of its text and a count for repeats, with `\|` between. A turn that began by itself has `w:` and its kind in place of the hash, and one with no time has `-` for the seconds. An `export` gives each turn's as `extra.turn_id`. A turn's number can change, its id does not. |
-| `n` | The turn's number, as a pane last saw it. |
+| `n` | The turn's number, as a pane last saw it. `null` for a pin made while the pane held only the session's end, until a pane knows the number. |
 | `text` | The first line of the prompt, at most 80 characters. |
 | `at` | When it was pinned, in milliseconds. |
 | `seen` | How much of the turn the person had seen: `len`, the reply's length, and `fu`, its follow-ups. A longer reply is new to them. |
