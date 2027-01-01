@@ -6,7 +6,7 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { apply, newSession } from "../mods/agent-threads/core/turns.js";
 import { H, Threads, fakeH, fixture, pane, setup, simList, sliced } from "./render-harness.js";
 import { oldLaid } from "../mods/agent-threads/oldlist.js";
-import { JUMP_TEXT_MS, LAND_MS, OPEN_ALL_MS, fillWaits, jumpBlanks, jumpWaits, openEnough } from "../mods/agent-threads/textwait.js";
+import { JUMP_TEXT_MS, LAND_MS, OPEN_ALL_MS, fillWaits, jumpAgain, jumpBlanks, jumpWaits, openEnough } from "../mods/agent-threads/textwait.js";
 
 setup();
 const realNow = performance.now;
@@ -21,12 +21,17 @@ const turn = (k, at) => [
 
 // A pane with a session of n turns, drawn by a counted clock. A draw apart from its rows takes
 // 28 ms, a turn's rows 0.4 ms to build and its text 12 ms to lay out.
-async function slow(n, place = null) {
+const STOP = new Error("stopped");
+async function slow(n, place = null, high = 600) {
   const { v, cx } = await pane(fixture("--only", "1"));
   sliced(v);
   v.debug = false;
-  v.listH = 600;
+  v.listH = high;
   const sim = simList(v);
+  // Herdr stops a draw in its list, as it is asked for its rows, when stopIf says so.
+  let stopIf = null;
+  const rowsOf = H.listWindow;
+  H.listWindow = (k) => { if (stopIf?.()) throw STOP; return rowsOf(k); };
   const s = newSession("00000000-0000-4000-8000-00000000000b", v.current().file);
   for (let k = 1; k <= n; k++) for (const e of turn(k, T0 - (n - k + 1) * 60000)) apply(s, e);
   let T = 0;
@@ -48,7 +53,15 @@ async function slow(n, place = null) {
     dirty = false;
     due = [];
     spend(28);
-    v.render(cx);
+    try { v.render(cx); } catch (e) {
+      if (e !== STOP) throw e;
+      // Such a stop runs no catch: the watch stays set, and nothing the draw asked of the list is done.
+      v.renderOpen = true;
+      sim.ask = null;
+      dirty = true;
+      spend(50);
+      return;
+    }
     for (const [p, sig] of due) v.probed(p.key, sig, { width: 300, height: fakeH(p) * v.zoom() }, cx);
   };
   s.loaded = false;
@@ -76,7 +89,7 @@ async function slow(n, place = null) {
   const top = (key) => { const f = sim.last(); return Math.round(f.sizes.slice(0, f.keys.findIndex((k) => k === key || k === `rhead:${key}`)).reduce((a, h) => a + h, 0) - f.off); };
   // The agent writes a turn each `every` ms from now on.
   const writes = (every) => { let k = n; const next = () => { for (const e of turn(++k, T0 + T)) apply(s, e); cx.notify(); q.push({ at: T + every, fn: next }); }; q.push({ at: T + every, fn: next }); };
-  return { v, cx, sim, until, writes, blanks, blankShown, top, ms: () => T };
+  return { v, cx, sim, stopIf: (f) => { stopIf = f; }, until, writes, blanks, blankShown, top, ms: () => T };
 }
 
 test("a long session shows once the rows in view have their text", async () => {
@@ -130,6 +143,143 @@ for (const [n, stopped] of [[450], [160], [700], [450, true]]) {
     expect(p.until(() => { places.add(p.top(key)); return !p.blanks(); }, 60000)).toBe(true);
     // Within the px its place is rounded to.
     expect(Math.max(...[...places].map((y) => Math.abs(y - at)))).toBeLessThanOrEqual(1);
+  }, 60000);
+}
+
+// Herdr stops a second draw 4 s after the first, so no row gets text for 9 s: longer than a jump
+// waits (JUMP_TEXT_MS). It lands on rows with no text, which then grow.
+// then: what the reader does after that landing and before the text comes. read: the turn has its own
+// text before the jump, and the rows by it have none.
+async function late(st, then = null, read = false, high = 600) {
+  const p = await slow(900, null, high);
+  p.until(() => !p.v.openActive(), 60000);
+  if (read) {
+    const i = p.v.baseIndex.get(st.key);
+    const r = p.v.baseRows[i];
+    p.v.shapeSpent = 0;
+    p.v.baseRows[i] = { ...r, shape: p.v.shape(r.turn) };
+    p.v.baseSizes[i] = p.v.height(p.v.baseRows[i]);
+    p.v.fitKey = null;
+  }
+  const from = p.ms();
+  const stop = () => { p.v.cutWait = 5000; p.v.renderOpen = true; p.cx.notify(); };
+  p.v.sel = st.key;
+  p.v.follow = p.v.toBottom = false;
+  p.v.scrollTo = { flash: false, ...st };
+  stop();
+  p.until(() => p.ms() >= from + 4000, 5000);
+  stop();
+  // Something asks for a draw each half second, as a clock on screen does.
+  for (let k = 1; k < 20 && p.v.scrollTo; k++) { p.cx.notify(); p.until(() => !p.v.scrollTo || p.ms() >= from + 4000 + k * 500, 600); }
+  expect(p.v.scrollTo).toBe(null);
+  // Taken with no text there.
+  expect(p.ms() - from).toBeGreaterThanOrEqual(JUMP_TEXT_MS);
+  expect(Boolean(p.v.baseRows[p.v.baseIndex.get(st.key)].shape.blank)).toBe(!read);
+  expect(p.blanks()).toBeGreaterThan(100);
+  p.until(() => p.ms() >= from + JUMP_TEXT_MS + 800, 2000);
+  then?.(p);
+  p.until(() => !p.blanks(), 60000);
+  const end = p.ms() + 500;
+  p.until(() => p.ms() >= end, 1000);
+  return p;
+}
+
+for (const [what, st, y] of [["centred", { how: "center" }, 185], ["to the top", { how: "head" }, 32], ["level with its tick", { how: "head", at: 150 }, 150]]) {
+  test(`a jump ${what} that gave up its wait for text is on its turn once the text is there`, async () => {
+    const away = [];
+    for (const n of [160, 450, 700]) {
+      const p = await late({ key: `0:${n}`, ...st });
+      if (Math.abs(p.top(`0:${n}`) - y) > 40) away.push(`${n}: ${p.top(`0:${n}`)}`);
+      expect(p.v.landText ?? null).toBe(null);
+    }
+    expect(away).toEqual([]);
+  }, 60000);
+}
+
+// A low pane, where the rows that grow push the turn jumped to out of view. stopped: Herdr stops the list
+// that lands the jump made again, with that turn among its rows still, and it goes back to its place.
+for (const stopped of [false, true]) {
+  test(`a jump that gave up its wait has its turn in view in a low pane too${stopped ? ", also when the draw that makes it again is stopped" : ""}`, async () => {
+    const away = [];
+    for (const n of [160, 450, 700]) {
+      let lost = 0;
+      const p = await late({ key: `0:${n}`, how: "center" }, (p) => {
+        expect(p.until(() => p.v.landText?.made, 20000)).toBe(true);
+        if (!stopped) return;
+        // Past the landing's own ask, 16 ms on.
+        expect(p.until(() => !p.v.scrollTo, 2000)).toBe(true);
+        const end = p.ms() + 20;
+        p.until(() => p.ms() >= end, 60);
+        expect(p.v.landText?.made).toBe(1);
+        p.v.scrollAsk = null;
+        // As main.js rowCut puts it back (cutPlace).
+        p.v.landLate = { key: `0:${n - 1}`, y: 150, wheels: p.v.wheelN ?? 0, landN: p.v.landN, stay: true };
+        p.cx.notify();
+        // Out of view again, up to the look a moment later.
+        lost += p.until(() => p.top(`0:${n}`) >= 260, LAND_MS) ? 1 : 0;
+      }, false, 300);
+      expect(lost).toBe(stopped ? 1 : 0);
+      if (!(p.top(`0:${n}`) >= 0 && p.top(`0:${n}`) < 200)) away.push(`${n}: ${p.top(`0:${n}`)}`);
+      expect(p.v.landText ?? null).toBe(null);
+    }
+    expect(away).toEqual([]);
+  }, 60000);
+}
+
+// A turn that had its text at the landing can be read from then on: it is not taken to the middle when
+// the rows by it get theirs, as long as it is in view.
+test("a jump that gave up its wait leaves a turn in view that had its own text where it is", async () => {
+  const jumps = [];
+  for (const n of [160, 450, 700]) {
+    const p = await late({ key: `0:${n}`, how: "center" }, (p) => {
+      let to = p.v.scrollTo;
+      Object.defineProperty(p.v, "scrollTo", { configurable: true, get: () => to, set: (x) => { if (x) jumps.push(x.key); to = x; } });
+    }, true);
+    const y = p.top(`0:${n}`);
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(y).toBeLessThan(560);
+    expect(p.v.landText ?? null).toBe(null);
+  }
+  expect(jumps).toEqual([]);
+}, 60000);
+
+// The draw that makes the jump again is itself stopped, each time one is made.
+test("a jump made again in a draw that Herdr stops is asked for by the next one", async () => {
+  const ends = [];
+  for (const n of [160, 450, 700]) {
+    let made = 0, stops = 0;
+    const p = await late({ key: `0:${n}`, how: "center" }, (p) => {
+      p.stopIf(() => {
+        if ((p.v.landText?.made ?? 0) <= made) return false;
+        made = p.v.landText.made;
+        stops++;
+        return true;
+      });
+    }, false, 300);
+    ends.push([n, stops, p.top(`0:${n}`) >= 0 && p.top(`0:${n}`) < 200]);
+  }
+  expect(ends).toEqual([[160, 1, true], [450, 1, true], [700, 1, true]]);
+}, 60000);
+
+// Where the reader goes meanwhile is where they stay.
+for (const [what, then, place] of [
+  ["wheel", (p) => { p.sim.wheel(-3000); p.v.listWheel({ delta: { x: 0, y: 3000 } }, p.cx); p.cx.notify(); }, null],
+  ["other jump", (p) => { p.v.sel = "0:700"; p.v.scrollTo = { key: "0:700", how: "center", flash: false }; p.cx.notify(); }, "0:700"],
+  ["End", (p) => { p.v.action("latest", p.cx); }, "0:900"],
+]) {
+  test(`a jump that gave up its wait for text is not made again after the reader's ${what}`, async () => {
+    let jumps = 0;
+    const p = await late({ key: "0:450", how: "center" }, (p) => {
+      then(p);
+      let to = null;
+      to = p.v.scrollTo;
+      Object.defineProperty(p.v, "scrollTo", { configurable: true, get: () => to, set: (x) => { if (x?.key === "0:450") jumps++; to = x; } });
+    });
+    expect(jumps).toBe(0);
+    expect(p.v.landText ?? null).toBe(null);
+    if (place) expect(p.top(place)).toBeGreaterThanOrEqual(0);
+    if (place) expect(p.top(place)).toBeLessThan(600);
+    expect(Math.abs(p.top("0:450") - 185)).toBeGreaterThan(600);
   }, 60000);
 }
 
@@ -441,7 +591,7 @@ test("the loading state stays until a place kept from another Chat has its text"
 // rows with no text yet.
 const list = (blank, extra = {}) => {
   const rows = Array.from({ length: 9 }, (_, i) => ({ key: `0:${i}`, turn: { n: i }, shape: { blank: blank.includes(i) } }));
-  return { rowsMemo: rows, slotsMemo: rows.map(() => 100), baseRows: rows, staleRows: blank, listH: 250, viewRange: [3, 6], opening: {}, scrollTo: { key: "0:4" }, rowIndex: (key) => rows.findIndex((r) => r.key === key), keptShape: () => null, ...extra };
+  return { rowsMemo: rows, slotsMemo: rows.map(() => 100), baseRows: rows, staleRows: blank, listH: 250, viewRange: [3, 6], opening: {}, scrollTo: { key: "0:4" }, after: () => {}, rowIndex: (key) => rows.findIndex((r) => r.key === key), keptShape: () => null, ...extra };
 };
 const keys = (p) => jumpBlanks(p).map((r) => r.key);
 
@@ -563,6 +713,155 @@ test("a scroll whose rows have their text is taken at once, and one while rows a
   expect(jumpWaits(p)).toBe(true);
   expect(jumpWaits(list([4], { view: "pinned" }))).toBe(null);
   expect(jumpWaits(list([4], { toBottom: true }))).toBe(null);
+});
+
+// A list whose jump to #4 gave up its wait and landed, with no text there; then what has come since.
+const landed = (more = {}, text = true) => {
+  at(0);
+  const p = list([4], { landN: 2, sel: "0:4", scrollTo: { key: "0:4", how: "center", flash: true, until: 9, held: true, person: true } });
+  jumpWaits(p);
+  at(JUMP_TEXT_MS);
+  expect(jumpWaits(p)).toBe(false);
+  Object.assign(p, { scrollTo: null, landN: 3 });
+  if (text) p.baseRows[4].shape = { height: 200 };
+  Object.assign(p, more);
+  jumpAgain(p, {});
+  return p;
+};
+
+// The jump made again is taken by a draw, and its turn is y px under the list's top from then on.
+const taken = (p, y) => { p.landN++; p.scrollTo = null; p.stay = { key: "0:4", y }; };
+
+test("a jump that gave up its wait is made again when its rows have their text", () => {
+  const p = landed({}, false);
+  expect([p.scrollTo, p.landText.key]).toEqual([null, "0:4"]);
+  p.baseRows[4].shape = { height: 200 };
+  // Not while the list holds a place over a change of width.
+  p.anchor = {};
+  jumpAgain(p, {});
+  expect(p.scrollTo).toBe(null);
+  p.anchor = null;
+  jumpAgain(p, {});
+  // With no flash of its turn a second time, and not as the reader's own scroll. To the top it waits
+  // one more draw, for the measures of the text just in (waited).
+  const st = { key: "0:4", how: "center", flash: false, waited: true, again: true };
+  expect(p.scrollTo).toEqual(st);
+  // On its way, whatever the number of draws that land it: Herdr stopped the first.
+  jumpAgain(p, {});
+  p.landN++;
+  jumpAgain(p, {});
+  expect(p.scrollTo).toEqual(st);
+  // Its turn is in view: over, and only seen once the landing's own asks are.
+  taken(p, 20);
+  // A draw is asked for to look: nothing else may ask for one.
+  const asked = [];
+  p.after = (_cx, ms) => { asked.push(ms); };
+  jumpAgain(p, {});
+  expect(asked).toEqual([LAND_MS]);
+  at(JUMP_TEXT_MS + LAND_MS - 1);
+  jumpAgain(p, {});
+  expect([p.scrollTo, p.landText.key]).toEqual([null, "0:4"]);
+  at(JUMP_TEXT_MS + LAND_MS);
+  jumpAgain(p, {});
+  expect([p.scrollTo, p.landText]).toEqual([null, null]);
+  // One that had its text in time is over with its landing.
+  const q = list([0], { landN: 2 });
+  expect(jumpWaits(q)).toBe(false);
+  expect(q.landText).toBe(undefined);
+});
+
+test("a jump made again that did not bring its turn into view is made three times at most", () => {
+  const p = landed();
+  let made = 0;
+  for (let k = 1; k < 8 && p.scrollTo; k++) {
+    made++;
+    taken(p, 400);
+    jumpAgain(p, {});
+    at(JUMP_TEXT_MS + k * 2 * LAND_MS);
+    jumpAgain(p, {});
+  }
+  expect([made, p.scrollTo, p.landText]).toEqual([3, null, null]);
+});
+
+test("a jump made again waits for no text of the rows under its turn", () => {
+  for (const [row, waits] of [[3, true], [4, true], [5, false]]) {
+    const p = landed({}, false);
+    p.baseRows[4].shape = { height: 200 };
+    p.baseRows[row].shape = { blank: true };
+    jumpAgain(p, {});
+    expect([row, p.scrollTo === null]).toEqual([row, waits]);
+    // Nor does the draw that takes it. A first jump shows its turn with the rows round it.
+    p.textSince = null;
+    if (!waits) expect([jumpWaits(p), jumpWaits({ ...p, scrollTo: { key: "0:4", how: "center" }, textSince: null })]).toEqual([false, true]);
+  }
+});
+
+// One held as the jump landed is no new one, and nor is its release outside the list.
+test("a jump that gave up its wait is made again under a press that was there before it", () => {
+  const held = {};
+  for (const [press, again] of [[held, true], [null, true], [{}, false]]) {
+    at(0);
+    const p = list([4], { landN: 2, sel: "0:4", pressAt: held, scrollTo: { key: "0:4", how: "center" } });
+    jumpWaits(p);
+    at(JUMP_TEXT_MS);
+    jumpWaits(p);
+    Object.assign(p, { scrollTo: null, landN: 3 });
+    p.baseRows[4].shape = { height: 200 };
+    p.pressAt = press;
+    jumpAgain(p, {});
+    expect([press, Boolean(p.scrollTo)]).toEqual([press, again]);
+  }
+});
+
+// The turn had its own text at the landing, and the one over it none. y: where the row held, #3, is.
+test("a jump that gave up its wait to a turn with its own text is made again only when that is out of view", () => {
+  for (const [y, again] of [[20, false], [-100, false], [-101, true], [109, false], [110, true]]) {
+    at(0);
+    const p = list([3], { landN: 2, stay: { key: "0:3", y } });
+    jumpWaits(p);
+    at(JUMP_TEXT_MS);
+    expect(jumpWaits(p)).toBe(false);
+    Object.assign(p, { scrollTo: null, landN: 3 });
+    p.baseRows[3].shape = { height: 100 };
+    // A draw later, with the measures.
+    jumpAgain(p, {});
+    expect([p.scrollTo, p.landText.key]).toEqual([null, "0:4"]);
+    jumpAgain(p, {});
+    expect([y, Boolean(p.scrollTo), Boolean(p.landText)]).toEqual([y, again, again]);
+  }
+  // Held from a row under it: #6 at 150 puts #4 at -50, at 200 on the edge.
+  for (const [y, again] of [[150, true], [200, false]]) {
+    at(0);
+    const p = list([3], { landN: 2, stay: { key: "0:6", y } });
+    jumpWaits(p);
+    at(JUMP_TEXT_MS);
+    jumpWaits(p);
+    Object.assign(p, { scrollTo: null, landN: 3 });
+    p.baseRows[3].shape = { height: 100 };
+    jumpAgain(p, {});
+    jumpAgain(p, {});
+    expect([y, Boolean(p.scrollTo)]).toEqual([y, again]);
+  }
+});
+
+test("a jump that gave up its wait is let go when the reader has gone elsewhere", () => {
+  const other = { key: "0:8" };
+  for (const more of [{ toBottom: true }, { follow: true }, { view: "pinned" }, { landN: 4 }, { wheelN: 1 }, { readerMoves: 1 }, { holds: 1 }, { sel: "0:5" }, { pressAt: {} }]) {
+    const p = landed(more);
+    expect([more, p.scrollTo, p.landText]).toEqual([more, null, null]);
+  }
+  // Nor is it taken when it is on its way by then, as after a stopped draw.
+  for (const more of [{}, { wheelN: 1 }, { readerMoves: 1 }, { holds: 1 }, { sel: "0:5" }, { pressAt: {} }]) {
+    const p = landed({ renderWant: {} });
+    expect(p.scrollTo.again).toBe(true);
+    Object.assign(p, more);
+    jumpAgain(p, {});
+    const stays = !Object.keys(more).length;
+    // renderWant: what the draw after a stopped one asks for.
+    expect([more, Boolean(p.scrollTo), Boolean(p.landText), Boolean(p.renderWant.scrollTo)]).toEqual([more, stays, stays, stays]);
+  }
+  const p = landed({ scrollTo: other });
+  expect([p.scrollTo, p.landText]).toEqual([other, null]);
 });
 
 test("rows out of view get no text while a scroll waits and lands", () => {
