@@ -779,6 +779,13 @@ function stands(s, w) {
   if (w.land?.places) return w.land.places.some((x) => on(x.p) && (x.p.readerMoves ?? 0) === x.moves);
   return !w.by || (on(w.by) && movesOf(w.by) === w.at);
 }
+// Counts a move of pane p's reader that leaves its Chat where it is, or on its way (main.js leaveTraj).
+export function stillOn(s, p) {
+  const w = WIN.get(s);
+  const on = w?.floor && w.by === p && stands(s, w);
+  p.readerMoved();
+  if (on) w.at = movesOf(p);
+}
 // The turn reached for on s is held: what pane p does then ({ n, ...what reach was given }),
 // and the reach is over. null while it is not held, and for a reach that is another pane's.
 function landed(s, p) {
