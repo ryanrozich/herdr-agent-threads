@@ -283,6 +283,7 @@ export function cutHead(s, k, keep = null) {
   const m = meta(s);
   k = Math.min(Math.max(0, Math.floor(k)), s.turns.length - 1);
   if (k < 1) return 0;
+  if (m.step) mendHead(s);
   const calls = callsBy(s);
   let text = m.text;
   let fixed = m.fixed;
@@ -341,6 +342,8 @@ function letTurns(s, went) {
 // session does.
 // id: its stable id (core/ids.js), which the run cannot tell.
 export function putApart(s, t, id = null) {
+  // A page that Herdr stopped first: put back after, it would leave this turn out (mendHead).
+  mendHead(s);
   const cut = droppedOf(s);
   if (!(t.n >= 1 && t.n <= cut)) return false;
   outApart(s, (x) => x.n === t.n - cut);
@@ -366,6 +369,7 @@ export function takeApart(s, t) {
 }
 // Lets go of the turns beside the run that which says. Returns how many went.
 export function dropApart(s, which = () => true) {
+  mendHead(s);
   const n = outApart(s, which);
   if (n) dropAgents(s);
   return n;
@@ -514,6 +518,7 @@ export function openTail(s, k, start = null, sums = null) {
   m.ids = null;
   m.counts = m.dropped && sums ? { turns: m.dropped, prompts: null, sums } : null;
   m.hid = null;
+  m.step = null;
   setApart(s.turns, null);
   if (m.dropped && start != null && Number.isFinite(start)) m.start = start;
   else delete m.start;
@@ -583,7 +588,9 @@ export function growHead(s, older) {
   const m = meta(s);
   // Herdr may stop this in the middle, and the page is asked for again then. So the turns that come
   // are measured first, a held turn takes its number from its place (one that has it already is not
-  // moved twice), and the count of the turns gone changes together with the list.
+  // moved twice), and the count of the turns gone changes together with the list. What is left to do
+  // until the panes' keys have moved too is in m.step (mendHead).
+  if (m.step) mendHead(s);
   const v = s.version + 2;
   let text = 0;
   let fixed = 0;
@@ -597,6 +604,27 @@ export function growHead(s, older) {
     fixed += f;
   }
   outApart(s, (t) => t.n + k >= 1);
+  const counts = m.counts && m.dropped > k ? lessTurns(m.counts, older) : null;
+  const gone = m.dropped > k ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
+  m.step = { k, come: false, apart: [...(apartOf(s.turns)?.values() ?? [])].map((t) => [t, t.n]) };
+  number(s, k, v);
+  moveApart(s, k);
+  // From here to the end nothing is called that Herdr could stop in.
+  s.turns.unshift(...older);
+  m.step.come = true;
+  m.dropped -= k;
+  if (s.settled) s.settled += k;
+  m.text += text;
+  m.fixed += fixed;
+  m.gone = gone;
+  m.ids = null;
+  m.counts = counts;
+  m.hid = null;
+  if (!m.dropped) delete m.start;
+  return k;
+}
+// The turns held numbered by their places, from k + 1 on, at the version v.
+function number(s, k, v) {
   s.version = v;
   for (let i = 0; i < s.turns.length; i++) {
     const t = s.turns[i];
@@ -608,19 +636,22 @@ export function growHead(s, older) {
     const b = SIZES.get(t);
     if (b) b[2] = v;
   }
-  moveApart(s, k);
-  s.turns.unshift(...older);
-  m.dropped -= k;
-  if (s.settled) s.settled += k;
-  m.text += text;
-  m.fixed += fixed;
-  m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
-  m.ids = null;
-  if (m.counts) m.counts = m.dropped ? lessTurns(m.counts, older) : null;
-  m.hid = null;
-  if (!m.dropped) delete m.start;
-  return k;
 }
+// After a page that Herdr stopped (growHead). One that is not in the list yet: the turns take the
+// numbers they had, which every pane's keys still go by. One that is: its number of turns, by which
+// the keys are still to move (endwin.js mendPage), else 0.
+export function mendHead(s) {
+  const m = META.get(s);
+  if (!m?.step) return 0;
+  if (m.step.come) return m.step.k;
+  const v = s.version + 1;
+  number(s, 0, v);
+  for (const [t, n] of m.step.apart) moveOne(t, n - t.n, v);
+  setApart(s.turns, m.step.apart.map(([t]) => t));
+  m.step = null;
+  return 0;
+}
+export function headDone(s) { meta(s).step = null; }
 // Whether a turn is one of the prompts the loading card counts: a person typed it.
 export const isPrompt = (t) => t.sender?.kind === "you" && !t.cmd;
 // The counts of turns read: { turns, prompts, sums (core/turns.js turnSums) }, added onto old,
