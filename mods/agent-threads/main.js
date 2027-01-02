@@ -201,6 +201,7 @@ import { keepFed, keptAs, renumbered } from "./ledgerkeep.js";
 import { contentOf } from "./budget.js";
 import { firstKey, holds, placeOf, turnBy } from "./core/held.js";
 import { cutPlace, landingAt, landingDue, landingSeen } from "./landdue.js";
+import { viewJump, viewNoted, viewWheel } from "./viewtrace.js";
 import { inSteps, replyPer, wholePreview, wordsReady } from "./longturn.js";
 import { barest, plainMd, plainPlace, splitOn, splitReady, textsReady } from "./longrow.js";
 import { MeasuredMethods } from "./measured.js";
@@ -250,7 +251,7 @@ const TURN_KEYED = Object.freeze([
   ["scrollTo", ["key", "or", "head"], { lazy: true }], ["openWait", ["key"], { lazy: true }], ["pinResume", ["key", "part"]],
   ["outlineBack", ["sel", "top"]], ["flash", ["key"], { lazy: true }], ["railGrow", ["key"], { lazy: true }], ["selEditor", ["key"]],
   ["latestDue", ["sel"], { lazy: true, keep: true }], ["trajFrom", ["turn"], { lazy: true, keep: true }],
-  ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }],
+  ["findLand", ["sel"], { lazy: true, keep: true }], ["matchTop", ["key"], { lazy: true }], ["landLate", ["key"], { lazy: true }], ["viewAt", ["key"], { lazy: true }],
   ["landDue", ["row", "key", "or", "head"], { lazy: true }], ["landText", ["key", "or", "head", "sel"], { lazy: true }], ["tfit", ["key"], { lazy: true }],
   ["renderWant", { scrollTo: ["key", "or", "head"] }, { lazy: true }],
   ["keepPlace", ["sel"], { lazy: true }], ["keepPlace", { scrollTo: ["key", "or"] }, { lazy: true }],
@@ -4396,7 +4397,7 @@ export default class Threads extends View {
     this.rowsKey = null;
     this.rowJob = null;
     this.dropAnchor();
-    this.stay = null;
+    this.stay = this.viewAt = null;
     this.stayPad = 0;
     // A landing's later asks name a turn by the number it had.
     this.landN = (this.landN ?? 0) + 1;
@@ -8713,6 +8714,7 @@ export default class Threads extends View {
     const pos = scrollPos(this.scroll);
     this.listOff = pos ? pos.off : (this.listOff ?? 0) - dy / this.zoom();
     this.wheelN = (this.wheelN ?? 0) + 1;
+    viewWheel(this, -dy / this.zoom());
     // A step's ask that it drops is not owed to the next step (the landing, render).
     this.stepDue = null;
     // The reader's own scroll drops a jump still to come (one waiting for the rows or a card's
@@ -12750,6 +12752,7 @@ export default class Threads extends View {
       if (st.person) { this.upAt = Date.now() + 600; this.downAt = this.upAt; }
       else { this.scrollBusyUntil = Date.now() + 500; this.upAt = 0; this.downAt = 0; }
       let { i, how } = this.scrollRow(st);
+      viewJump(this, st);
       this.scrollTo = null;
       // The landing's asks 16 and 48 ms on, unless the reader has wheeled since (listWheel), or
       // a newer scroll has come (a jump or latest, waiting or landed: landN): each asks for its
@@ -14357,6 +14360,7 @@ export default class Threads extends View {
     } else if (!(range.start === 0 && range.end === 1 && rows.length > 1) && !oldLaid(this, slots, range)) {
       this.trackOff(slots, range);
       this.noteStay(rows, slots, range);
+      try { this.viewAt = viewNoted(this, rows, slots); } catch (e) { this.drawFailed(e, null); }
       this.topKey = rows[range.start]?.key ?? null;
       if (this.landDue && landingSeen(this.landDue, rows, range)) this.landDue = null;
       try { this.trackPlace(); this.noteTopDay(); } catch (e) { this.drawFailed(e, null); }
