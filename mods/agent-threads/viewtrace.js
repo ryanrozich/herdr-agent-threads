@@ -8,7 +8,7 @@ import { now, rowTurnKey } from "./shared.js";
 
 const KEEP = 50; // moves kept
 const MANY = 10; // turns away, which with more than a view's height makes a move worth a line
-const LAND_MS = 700; // a landing's own asks, and the draws that show them
+const LAND_MS = 700; // a landing's later asks, and the draws that show them
 const SAME_MS = 1000; // moves of one kind this close are one entry
 const EVERY_MS = 60000; // between two lines in the log
 const SAID = 12; // moves a line tells
@@ -28,7 +28,7 @@ const wanted = (p, v, st) => !st.own && !st.keep && acts(p) !== v.wheelAct;
 function turnOf(p, key) {
   const k = /(\d+):(-?\d+)/.exec(key ?? "");
   const turn = k && p.findTurn(k[0]);
-  return turn ? k[1] * SI + p.no(turn) : NaN;
+  return turn ? k[1] * SI + Number(p.no(turn)) : NaN; // no() is text, "…" while the number is not known
 }
 // "41", or "1/41" in the second session shown.
 const named = (x) => (Number.isNaN(x) ? "?" : `${x >= SI ? `${Math.floor(x / SI)}/` : ""}${x % SI}`);
@@ -58,8 +58,24 @@ export function viewWheel(p, px) {
 // The scroll st is taken in this draw (main.js render).
 export function viewJump(p, st) {
   const v = traceOf(p);
-  v.jump = { want: wanted(p, v, st), wheels: p.wheelN ?? 0, t: now() };
-  keep(v, "jump", p.viewAt, null, turnOf(p, st.key), !v.jump.want);
+  v.jump = { want: wanted(p, v, st), to: turnOf(p, st.key), wheels: p.wheelN ?? 0, t: now() };
+  keep(v, "jump", p.viewAt, null, v.jump.to, !v.jump.want);
+}
+
+// Whether the jump j is what moved this layout. Until one has shown its row (main.js landDue), however
+// long that takes: but after the reader's wheel, which ends its asks, not for long. Then, for its later
+// asks, while its turn stays in view (shown).
+function landing(p, j, t, shown) {
+  const still = j.wheels === (p.wheelN ?? 0);
+  const soon = t - j.t < LAND_MS;
+  return p.landDue ? still || soon : still && soon && shown();
+}
+// Whether turn to is among the rows in view, from row k (y: a row's top from the list's). One whose
+// number is not known counts as there.
+function inView(p, to, rows, k, y) {
+  if (Number.isNaN(to)) return true;
+  for (; k < rows.length && y(k) < p.listH; k++) if (turnOf(p, rowTurnKey(rows[k])) === to) return true;
+  return false;
 }
 
 // The place of this layout (p.stay, just noted), held against the one before (p.viewAt), which it
@@ -87,18 +103,18 @@ export function viewNoted(p, rows, slots) {
   const went = i < 0 ? null : was.y - (pre[i] - lift - s.off);
   if (went != null && Math.abs(went) < 1) return at;
   const t = now();
-  // The last jump, while it lands: to the reader's wheel, or the layout that first shows its turn (landDue).
-  const j = v.jump && t - v.jump.t < LAND_MS && (v.jump.wheels === (p.wheelN ?? 0) || p.landDue) ? v.jump : null;
+  const j = v.jump && landing(p, v.jump, t, () => inView(p, v.jump.to, rows, h, (k) => pre[k] - lift - s.off)) ? v.jump : null;
   const st = p.scrollTo;
   const end = p.follow || p.toBottom || Date.now() < (p.pinningUntil ?? 0);
   const last = v.n && rowAt(v, v.n - 1);
   if (j && last && WHO[last[BY]] === "jump") { last[T] = t; last[AT] = at.turn; last[AT + 1] = at.y; }
-  const who = j || st ? "jump" : end ? "end" : wheel ? "wheel" : asked ? "pane" : went != null && Math.abs(went - s.off + was.off) < 1 ? "bar" : "rows";
   // What the wheel leaves unexplained. The list's own bar tells the pane nothing, so a move of the
   // offset alone is taken for it.
   const over = went == null ? Infinity : Math.max(went - Math.max(0, wheel), Math.min(0, wheel) - went);
-  const mine = j ? j.want : st ? wanted(p, v, st) : end || who === "bar";
-  const odd = !mine && over > p.listH && (at.si !== was.si || Math.abs(at.n - (rows[i]?.turn?.n ?? was.n)) >= MANY);
+  const far = over > p.listH && (at.si !== was.si || Math.abs(at.n - (rows[i]?.turn?.n ?? was.n)) >= MANY);
+  // Far beyond the wheel's own px, the wheel is not who moved it: what else did is told.
+  const who = j || st ? "jump" : end ? "end" : wheel && !far ? "wheel" : asked ? "pane" : went != null && Math.abs(went - s.off + was.off) < 1 ? "bar" : "rows";
+  const odd = far && !(j ? j.want : st ? wanted(p, v, st) : end || (who === "bar" && !wheel));
   if (!j && (!st || odd)) keep(v, who, was, at, NaN, odd);
   if (odd && t - v.saidAt >= EVERY_MS) {
     v.saidAt = t;

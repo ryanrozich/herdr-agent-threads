@@ -4397,7 +4397,7 @@ export default class Threads extends View {
     this.rowsKey = null;
     this.rowJob = null;
     this.dropAnchor();
-    this.stay = null;
+    this.stay = this.viewAt = null;
     this.stayPad = 0;
     // A landing's later asks name a turn by the number it had.
     this.landN = (this.landN ?? 0) + 1;

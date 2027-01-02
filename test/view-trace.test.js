@@ -63,7 +63,22 @@ test("the same under the first turn of the wheel: the wheel's own px do not expl
   push(v, 20000);
   draw(v, cx);
   expect(said.length).toBe(1);
-  expect(said[0]).toMatch(/\(wheel, -\d+ px, wheel 120 px\)/);
+  // What moved it beside the wheel is told, not the wheel.
+  expect(said[0]).toMatch(/\(rows, -\d+ px, wheel 120 px\)/);
+});
+
+test("under the wheel, a scroll the pane asks for and a move of the offset alone are told apart from the rows", async () => {
+  for (const [who, move] of [["pane", (v) => v.ownAsk(v.rowIndex("0:4"), "top")], ["bar", (_v, sim) => { sim.off = 700; }]]) {
+    said = [];
+    const { v, cx, sim } = await chat();
+    later(v);
+    sim.wheel(-120);
+    move(v, sim);
+    draw(v, cx);
+    expect([who, said.length]).toEqual([who, 1]);
+    expect(said[0]).toContain(`by itself (${who}, -`);
+    expect(said[0]).toMatch(/wheel 120 px\)/);
+  }
 });
 
 test("a jump that lands after the reader's wheel, with none asked for since, is told as one", async () => {
@@ -136,6 +151,45 @@ test("a list that stays where it is adds nothing, and two wheels far apart are t
   expect(v.viewTrace.n).toBe(n + 2);
 });
 
+test("a turn of the second session is told with its session, and one whose number is not known yet as ?", async () => {
+  for (const [tail, from] of [[false, /from turn 1\/\d\d to 1\/4 by itself/], [true, /from turn \? to \? by itself/]]) {
+    said = [];
+    const { v, cx, s } = await scripted(Array.from({ length: 100 }, (_, i) => turn(i)).flat());
+    const { newSession, apply } = await import("../mods/agent-threads/core/turns.js");
+    const two = newSession("00000000-0000-4000-8000-00000000000b", `${s.file}b`);
+    for (const e of Array.from({ length: 100 }, (_, i) => turn(200 + i)).flat()) apply(two, e);
+    two.loaded = true;
+    two.endTail = tail;
+    v.sessions = [s, two];
+    Object.assign(v, { debug: false, width: 560, rootH: 700, listH: 600, probeDue: () => [] });
+    const sim = simList(v);
+    openAt(v, cx, sim, 562);
+    later(v);
+    sim.wheel(200);
+    draw(v, cx);
+    v.pinningUntil = 0;
+    v.ownAsk(v.rowIndex("1:4"), "top");
+    draw(v, cx);
+    expect(said.length).toBe(1);
+    expect(said[0]).toMatch(from);
+    expect(said[0]).not.toContain("NaN");
+  }
+});
+
+test("the place held against the next layout goes by the turn's new number when turns come in or go above", async () => {
+  const { v } = await chat();
+  const [, n] = v.viewAt.key.split(":").map(Number);
+  v.shiftKeys(0, 5);
+  expect(v.viewAt.key).toBe(`0:${n - 5}`);
+});
+
+test("a session read again from its start is a new list: the place before is let go", async () => {
+  const { v } = await chat();
+  expect(v.viewAt).not.toBe(null);
+  v.restart(v.current());
+  expect([v.stay, v.viewAt]).toEqual([null, null]);
+});
+
 // The sums alone, on a pane of two sessions of 50 turns, each row 100 px, its list 600 px high.
 async function bare() {
   const { viewJump, viewMoves: moves, viewNoted, viewWheel } = await import("../mods/agent-threads/viewtrace.js");
@@ -143,14 +197,14 @@ async function bare() {
   const row = (si, n) => ({ key: `${si}:${n}`, si, turn: { n } });
   const all = [0, 1].flatMap((si) => Array.from({ length: 50 }, (_, k) => row(si, k + 1)));
   const p = {
-    listH: 600, rows: all, sessions: [{ file: "a" }, { file: "b" }], no: (x) => x.n, askN: 0, outlined: () => false,
+    listH: 600, rows: all, sessions: [{ file: "a" }, { file: "b" }], no: (x) => String(x.n), askN: 0, outlined: () => false,
     rowIndex: (k) => p.rows.findIndex((r) => r.key === k),
     findTurn: (k) => all.find((r) => r.key === k)?.turn,
     slotPre: (slots) => { const pre = [0]; for (const h of slots) pre.push(pre.at(-1) + h); return pre; },
   };
   // A layout at off px, whose row 0 is taller by lift for this one layout.
-  const at = (off, { lift = 0, q = "" } = {}) => {
-    const slots = p.rows.map((_, k) => 100 + (k ? 0 : lift));
+  const at = (off, { lift = 0, grow = 0, q = "" } = {}) => {
+    const slots = p.rows.map((_, k) => 100 + (k ? 0 : lift + grow));
     const pre = p.slotPre(slots);
     const k = pre.findLastIndex((y) => y <= off);
     p.stay = { head: p.rows[k].key, headY: pre[k] - (k ? lift : 0) - off, off, q };
@@ -203,25 +257,52 @@ test("the px row 0 has for one layout are no move, and neither is the end follow
   expect([viewMoves(p).at(-1).who, said]).toEqual(["end", []]);
 });
 
-test("a landing explains the draws that show it, and no later ones; the row kept at the top is no jump of the reader's", async () => {
-  const { p, at, viewJump } = await bare();
-  at(4000); viewJump(p, { key: "0:4" }); at(300);
+test("a landing explains the draws to the one that shows its turn, however late, and then those that keep it in view", async () => {
+  // A slow draw: two seconds on, its row not shown yet (main.js landDue).
+  const slow = await bare();
+  slow.at(4000); slow.viewJump(slow.p, { key: "0:4" });
+  slow.p.landDue = {}; slow.p.viewTrace.jump.t -= 2000; slow.p.askN++;
+  slow.at(300);
+  expect([viewMoves(slow.p).at(-1).who, viewMoves(slow.p).at(-1).at, said]).toEqual(["jump", "4@0", []]);
+  // Shown: rows above that grow at once after it are no part of it, and the jump keeps its place.
+  const done = await bare();
+  done.at(4000); done.viewJump(done.p, { key: "0:31" }); done.p.askN++; done.at(3000);
   expect(said).toEqual([]);
-  p.viewTrace.jump.t -= 700; p.askN++; at(4000);
+  done.at(3000, { grow: 2000 });
   expect(said.length).toBe(1);
-  // Nor one after the wheel, once a layout has shown the jump's turn (main.js landDue).
-  for (const [landDue, lines] of [[{}, 0], [null, 1]]) {
+  expect(said[0]).toMatch(/from turn 31 to 11 by itself \(rows, -2000 px, wheel 0 px\).*jump to 31 41@0>31@0; 0\.0s rows 31@0>11@0$/);
+  // Its last ask puts the turn lower in the view: still the jump, for as long as such asks come.
+  for (const [ms, who] of [[0, "jump"], [700, "pane"]]) {
     said = [];
     const c = await bare();
-    c.at(4000); viewJump(c.p, { key: "0:4" });
-    Object.assign(c.p, { landDue, wheelN: 1, readerMoves: 1, askN: 1 });
-    c.at(300);
-    expect([landDue, said.length]).toEqual([landDue, lines]);
+    c.at(4000); c.viewJump(c.p, { key: "0:31" }); c.p.askN++; c.at(3000);
+    c.p.viewTrace.jump.t -= ms; c.p.askN++; c.at(2500);
+    expect([ms, viewMoves(c.p).at(-1).who, said]).toEqual([ms, who, []]);
   }
-  said = [];
+});
+
+test("a jump under way when the wheel turns explains a layout right after it, and none long after it", async () => {
+  for (const [landDue, ms, lines] of [[{}, 0, 0], [{}, 700, 1], [null, 0, 1]]) {
+    said = [];
+    const c = await bare();
+    c.at(4000); c.viewJump(c.p, { key: "0:4" });
+    Object.assign(c.p, { landDue, wheelN: 1, readerMoves: 1, askN: 1 });
+    c.p.viewTrace.jump.t -= ms;
+    c.at(300);
+    expect([landDue, ms, said.length]).toEqual([landDue, ms, lines]);
+  }
+});
+
+test("the row kept at the top is no jump of the reader's, and a jump to a turn with no number yet says nothing wrong", async () => {
   const kept = await bare();
-  kept.at(4000); viewJump(kept.p, { key: "0:4", keep: true }); kept.at(300);
+  kept.at(4000); kept.viewJump(kept.p, { key: "0:4", keep: true }); kept.p.askN++; kept.at(300);
   expect(said.length).toBe(1);
+  expect(said[0]).toContain("jump not asked for to 4 ");
+  said = [];
+  const tail = await bare();
+  tail.p.no = () => "…";
+  tail.at(4000); tail.viewJump(tail.p, { key: "0:4" }); tail.p.askN++; tail.at(300);
+  expect(said).toEqual([]);
 });
 
 test("a layout with no turn in it, between two places, hides no move, and the wheel's px count over it", async () => {
