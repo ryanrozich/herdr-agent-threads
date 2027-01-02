@@ -15662,8 +15662,9 @@ export default class Threads extends View {
         const ed = probe ? null : this.outEditorFor(r);
         const inner = !lines.length ? div().h(OUT.LINE).line_height(`${OUT.LINE}px`).text_color(t.dim).child(note)
           : ed ? Editor.new(ed).size_full()
-            : v_flex().w_full()
-              .children(lines.map((l) => div().w_full().min_h(OUT.LINE).line_height(`${OUT.LINE}px`).font_family(mono).text_color(t.muted).child(this.short(l) || " ")));
+            // One text, and only the lines in view: an element for each of up to OUT.MAX lines took
+            // longer than Herdr gives a draw on a slow computer, and the box stayed empty.
+            : div().w_full().line_height(`${OUT.LINE}px`).font_family(mono).text_color(t.muted).child(this.short(lines.slice(0, Math.max(1, r.shown)).join("\n")));
         return v_flex().pl(18).pt(2).pb(2).min_w(0).max_w(this.prose())
           .child(v_flex().px(10).py(OUT.PAD).rounded(6).border_1().border_color(t.border).bg(t.background).min_w(0).overflow_hidden().text_size(11.5)
             .child(div().w_full().min_w(0).h(Math.max(1, r.shown) * OUT.LINE).overflow_hidden()
