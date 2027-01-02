@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.8.0](https://github.com/ryanrozich/herdr-agent-threads/compare/v1.7.0...v1.8.0) (2027-01-02)
+
+
+### Features
+
+* **server:** a client can change a session's pins, and never over a newer change ([#756](https://github.com/ryanrozich/herdr-agent-threads/issues/756)) ([268d0d6](https://github.com/ryanrozich/herdr-agent-threads/commit/268d0d6c0139b77f49607ea856adfebc4cd5260b))
+* **threads:** the log says what moved the Chat when it goes to another turn by itself ([#1230](https://github.com/ryanrozich/herdr-agent-threads/issues/1230)) ([ba384b7](https://github.com/ryanrozich/herdr-agent-threads/commit/ba384b7f1df1488b31b0cc0e6cf610f9037a13d5))
+
+
+### Bug Fixes
+
+* **chat:** Escape or a look at an agent while old turns load back no longer loses the match ([#1205](https://github.com/ryanrozich/herdr-agent-threads/issues/1205)) ([2e5d673](https://github.com/ryanrozich/herdr-agent-threads/commit/2e5d673bcda18981d19d4d02703ecf3e8ee778ca))
+* **threads:** a command's long output shows its lines on a slow computer, not an empty box ([#1243](https://github.com/ryanrozich/herdr-agent-threads/issues/1243)) ([48ab1fc](https://github.com/ryanrozich/herdr-agent-threads/commit/48ab1fcaaaa56c5dc7ab21bbcf5c84be250bb194))
+* **threads:** a jump far up in a long session stays on its turn when its text comes late ([#1214](https://github.com/ryanrozich/herdr-agent-threads/issues/1214)) ([a8848ad](https://github.com/ryanrozich/herdr-agent-threads/commit/a8848ad63b61a82586bc5cf6ec76e2af266c90bf))
+* **threads:** a reader stays at their turn when Herdr stops the older turns from coming in ([#1236](https://github.com/ryanrozich/herdr-agent-threads/issues/1236)) ([4b07e80](https://github.com/ryanrozich/herdr-agent-threads/commit/4b07e802e5ced63d9b74279cfe13b2e0fd7a94dc))
+* **threads:** a side pane leaves the terminal under the Chat in the window ([#1161](https://github.com/ryanrozich/herdr-agent-threads/issues/1161)) ([3d3ff7c](https://github.com/ryanrozich/herdr-agent-threads/commit/3d3ff7cd31bfab11e9496044e96be150e4b2de23))
+* **threads:** a turn with a very long reply does not leave the Chat empty ([#1221](https://github.com/ryanrozich/herdr-agent-threads/issues/1221)) ([09a0480](https://github.com/ryanrozich/herdr-agent-threads/commit/09a0480dea7374e6bcb85a1c67293de5e79dfd91))
+* **threads:** a turn with a very long reply has its words soon after a jump to it ([#1225](https://github.com/ryanrozich/herdr-agent-threads/issues/1225)) ([de6b6f5](https://github.com/ryanrozich/herdr-agent-threads/commit/de6b6f5ec8e46dcb994287422449c45c5b97b5ae))
+* **threads:** the Chat stays on the newest turn when another pane read it first ([#1207](https://github.com/ryanrozich/herdr-agent-threads/issues/1207)) ([0d2d04b](https://github.com/ryanrozich/herdr-agent-threads/commit/0d2d04b217faa815829e0f3c7e460718d9a9514b))
+* **threads:** the turns in view get their text soon after a stopped draw ([#1219](https://github.com/ryanrozich/herdr-agent-threads/issues/1219)) ([33b063c](https://github.com/ryanrozich/herdr-agent-threads/commit/33b063c62736c2fab44375d0ee592554681323ad))
+
 ## [1.7.0](https://github.com/ryanrozich/herdr-agent-threads/compare/v1.6.0...v1.7.0) (2026-12-31)
 
 
