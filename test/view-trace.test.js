@@ -39,7 +39,7 @@ const push = (v, px) => { v.stayDue = () => false; v.setPad(px); };
 
 test("a jump to turn 4 and on to 41 is kept as two jumps, and the log has no line", async () => {
   const { v } = await chat();
-  expect(viewMoves(v).filter((m) => m.who === "jump" && m.to !== "300").map((m) => [m.to, m.own])).toEqual(expect.arrayContaining([["4", undefined], ["41", undefined]]));
+  expect(viewMoves(v).filter((m) => m.who === "jump" && m.to !== "300").map((m) => [m.to, m.own])).toEqual(expect.arrayContaining([["4", false], ["41", false]]));
   expect(viewMoves(v).findLast((m) => m.to === "41").at).toMatch(/^\d+@-?\d+$/);
   expect(said).toEqual([]);
 });
@@ -114,7 +114,7 @@ test("one line a minute at most, and 50 moves kept", async () => {
   }
   expect(said.length).toBe(1);
   expect(viewMoves(v).length).toBe(50);
-  expect(viewMoves(v).at(-1).to ?? viewMoves(v).at(-2).to).toBe("4");
+  expect(viewMoves(v).findLast((m) => m.who === "jump").to).toBe("4");
   v.viewTrace.saidAt -= 60000;
   later(v);
   v.scrollTo = { key: "0:200", how: "top", own: true };
@@ -130,7 +130,7 @@ test("a list that stays where it is adds nothing, and two wheels far apart are t
   expect(v.viewTrace.n).toBe(n);
   for (let k = 0; k < 3; k++) { sim.wheel(-120); draw(v, cx); }
   expect(v.viewTrace.n).toBe(n + 1);
-  viewMoves(v).at(-1).t -= 1000;
+  v.viewTrace.ring[(n % 50) * 8] -= 1000;
   sim.wheel(-120);
   draw(v, cx);
   expect(v.viewTrace.n).toBe(n + 2);
