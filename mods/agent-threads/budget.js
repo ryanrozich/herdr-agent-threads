@@ -342,6 +342,8 @@ function letTurns(s, went) {
 // session does.
 // id: its stable id (core/ids.js), which the run cannot tell.
 export function putApart(s, t, id = null) {
+  // A page that Herdr stopped first: put back after, it would leave this turn out (mendHead).
+  mendHead(s);
   const cut = droppedOf(s);
   if (!(t.n >= 1 && t.n <= cut)) return false;
   outApart(s, (x) => x.n === t.n - cut);
@@ -367,6 +369,7 @@ export function takeApart(s, t) {
 }
 // Lets go of the turns beside the run that which says. Returns how many went.
 export function dropApart(s, which = () => true) {
+  mendHead(s);
   const n = outApart(s, which);
   if (n) dropAgents(s);
   return n;

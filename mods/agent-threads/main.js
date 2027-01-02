@@ -191,7 +191,7 @@ import { isDiagram, drawDiagram } from "./diagram.js";
 import { BUDGET, stopped, TIGHT_CHUNK, TRIM_TO, PANE_WEIGHT, measure, sessionBytes, forgetSize, startOf, lookOf, openLook, dropLook, oldLook, lookRest, lookDue, trim, shiftKey, tailOf, droppedOf, countsBefore, countTurns, sumsBefore, idsBefore, gut, joinWindow, leaveWindow, windowBytes, windowRows, rowsRoom, makeRoom, fits, noteFile, forgetFile, fileBytes, releaseOlder, sweepGhosts, takeRead, holdRead, dropRead, dropCall, windowState, pruneWindow,
   holdSession, letSession, heldElsewhere, isShared, VIEW_WEIGHT, sharers, chatHolds, shareWeight, sharedBytes, claimRead, releaseRead, readerOf, holdersOf, memoryLine, takeApart } from "./budget.js";
 import { sumsMoved } from "./oldsums.js";
-import { oldLaid } from "./oldlist.js";
+import { listMade, oldLaid } from "./oldlist.js";
 import { apartDraw, apartFirst, shapeApart } from "./shapeapart.js";
 import { fillWaits, jumpAgain, jumpBlanks, jumpWaits, openEnough, wordsInPause } from "./textwait.js";
 import { heightsNew, stillHere } from "./stepstill.js";
@@ -4439,6 +4439,7 @@ export default class Threads extends View {
   }
   // The same walk for any rewrite of a key, sh: the key's new text, or null for a turn that went.
   moveKeys(sh) {
+    this.keyMoves = (this.keyMoves ?? 0) + 1; // oldLaid
     // The rows on screen are moved next (hold.js shiftRows, seatRows), each with its size.
     if (this.splicing) this.mendSplice();
     // A search's count holds keys by their old numbers: it starts over (findStep).
@@ -11075,7 +11076,7 @@ export default class Threads extends View {
     this.renderOpen = true;
     this.waitNow = null;
     // A throw (not a stop, which runs no catch) leaves no stop watch set, as one from frame does.
-    try { for (const s of this.sessions) mendPage(s, this, (k) => this.trimmedAll(s, k)); this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
+    try { for (const s of this.sessions ?? []) mendPage(s, this, (k) => this.trimmedAll(s, k)); this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
     this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 };
     const light = this.cutUntil > now();
@@ -12889,7 +12890,7 @@ export default class Threads extends View {
     // nothing while a band is at the top), so the list does not move when the day appears.
     // The floating top shows a pill over the list instead, only while scrolling (floatTop).
     const strip = !this.floating() && this.hasDayStrip(rows);
-    this.listNew = slots; // oldLaid
+    listMade(this, slots);
     const body = v_flex().id("threads-body").flex_1().min_h(0).relative()
       .on_mouse_move((e, cx) => {
         if (this.covered()) return;

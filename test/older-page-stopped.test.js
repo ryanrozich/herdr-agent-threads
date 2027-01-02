@@ -4,6 +4,7 @@
 // Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
 import { loadOlder, pageOlder, paneCheck, reach } from "../mods/agent-threads/endwin.js";
+import { listMade, oldLaid } from "../mods/agent-threads/oldlist.js";
 import { claudeOn, cleanup, endServer, paneOn, session } from "./endwin-harness.js";
 import { draw, fakeMachine, H, setup, simList } from "./render-harness.js";
 
@@ -36,7 +37,7 @@ async function reading() {
     const i = f.keys.indexOf(`0:${s.turns.indexOf(turn) + 1}`);
     return i < 0 ? null : Math.round(f.sizes.slice(0, i).reduce((a, b) => a + b, 0) - f.off);
   };
-  return { v, cx, s, draws, turn, y, page: (most = 500) => pageOlder(s, v.endIo(s, cx), most) };
+  return { v, cx, s, sim, draws, turn, y, page: (most = 500) => pageOlder(s, v.endIo(s, cx), most) };
 }
 // The next time t gets a number, Herdr stops the work.
 function stopAt(t) {
@@ -118,3 +119,36 @@ test("the keys that a draw moves are moved under its stop watch: one stopped the
   draws(2);
   expect(watched).toEqual([true]);
 }, 60000);
+
+test("the list drawn before the page came, laid out once more as the next draw is stopped: the reader stays at their turn", async () => {
+  for (const pages of [1, 2]) for (const wheel of [0, 60]) for (const open of [true, false]) {
+    const { v, cx, sim, draws, turn, y, page } = await reading();
+    const old = H.lastList;
+    for (let k = 0; k < pages; k++) expect((await page(100)).got).toBe("came");
+    // Herdr stops the next draw before it has asked its list for anything, and shows the old one again.
+    const { rows } = v;
+    v.rows = () => { throw new Error("interrupted"); };
+    expect(() => draw(v, cx)).toThrow("interrupted");
+    v.rows = rows;
+    v.renderOpen = open; // a stop runs no catch, so its watch stays set; an error's does not
+    H.lastList = old;
+    if (wheel) sim.wheel(-wheel);
+    old.draw(H.listWindow(old.keys.length));
+    draws(20);
+    expect([pages, wheel, open, turn.n, y()]).toEqual([pages, wheel, open, 30 + 100 * pages, 0 - wheel]);
+    cleanup();
+    H.listWindow = null;
+  }
+}, 60000);
+
+test("a list from before the turns got new numbers is read for its offset, and for nothing else", () => {
+  let read = 0;
+  const p = { renderOpen: false, scrollAsk: null, stay: null, trackOff: () => { read++; } };
+  const slots = [40, 40];
+  listMade(p, slots);
+  expect([oldLaid(p, slots, {}), read]).toEqual([false, 0]);
+  p.keyMoves = 1;
+  expect([oldLaid(p, slots, {}), read]).toEqual([true, 1]);
+  listMade(p, slots);
+  expect([oldLaid(p, slots, {}), read]).toEqual([false, 1]);
+});

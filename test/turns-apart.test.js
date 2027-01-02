@@ -159,6 +159,25 @@ test("turns let go, or a session opened again, after such a stop go by the right
   expect([mendHead(again), again.version]).toEqual([0, v]);
 });
 
+test("a turn that comes beside the run, or goes from there, after such a stop stays so", () => {
+  for (const at of [5, 30, 49]) {
+    const s = open();
+    putApart(s, turn(40));
+    putApart(s, turn(60));
+    stop(s.turns[at]);
+    expect(() => growHead(s, range(81, 100).map((n) => turn(n)))).toThrow("interrupted");
+    expect(putApart(s, turn(50))).toBe(true);
+    expect(dropApart(s, (t) => t.prompt.startsWith("prompt 60 "))).toBe(1);
+    mendHead(s);
+    expect([whole(s), named(s), apartOf(s.turns).size]).toEqual([[40, 50, ...range(101, 150)], true, 2]);
+    weighs(s);
+    expect(growHead(s, range(81, 100).map((n) => turn(n)))).toBe(20);
+    headDone(s);
+    expect([whole(s), named(s)]).toEqual([[40, 50, ...range(81, 150)], true]);
+    weighs(s);
+  }
+});
+
 test("turns that leave the run stay beside it when they are to be kept, with their weight", () => {
   const s = open(1, 150);
   const keep = new Set([s.turns[39], s.turns[89], s.turns[139]]);
