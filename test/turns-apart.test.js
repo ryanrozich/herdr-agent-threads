@@ -3,7 +3,7 @@
 // and go. No pane puts one there yet. Made-up sessions only.
 import { expect, test } from "bun:test";
 import { allHeld, apartOf, firstNo, holds, setApart, turnBy } from "../mods/agent-threads/core/held.js";
-import { countsBefore, cutHead, droppedOf, dropApart, fileBytes, forgetFile, forgetSize, growHead, gut, idsBefore, mapKey, measure, noteFile, openTail, putApart, sessionBytes, shiftKey, startOf, trim, turnBytes } from "../mods/agent-threads/budget.js";
+import { contentOf, countsBefore, cutHead, droppedOf, dropApart, fileBytes, forgetFile, forgetSize, growHead, gut, headDone, idsBefore, mapKey, measure, mendHead, noteFile, openTail, putApart, sessionBytes, shiftKey, startOf, trim, turnBytes } from "../mods/agent-threads/budget.js";
 import { fileKey } from "../mods/agent-threads/remote.js";
 import { setup, Threads } from "./render-harness.js";
 
@@ -85,6 +85,67 @@ test("a page before moves them with the run, and one that the page reaches is in
   expect(apartOf(s.turns)).toBeNull();
   expect(whole(s)).toEqual(range(1, 150));
   weighs(s);
+});
+
+// The next time t gets a number, Herdr stops the work.
+function stop(t) {
+  const n = t.n;
+  const put = (value) => Object.defineProperty(t, "n", { configurable: true, enumerable: true, writable: true, value });
+  Object.defineProperty(t, "n", { configurable: true, enumerable: true, get: () => n, set: () => { put(n); throw new Error("interrupted"); } });
+}
+test("a page that Herdr stopped while it came leaves every number and link as it was, and comes whole the next time", () => {
+  const page = () => range(81, 100).map((n) => turn(n));
+  // A turn of the run has the version of its content too: its rows are not made again for a number.
+  const all = (s) => [...allHeld(s.turns)].map((t) => [t.n, t.answeredIn ?? null, t.answeredBy ?? null, holds(s, t) && t.n > 0 ? contentOf(t) : 0]);
+  for (const at of ["run", "first beside it", "second beside it"]) for (const again of ["the page alone", "a draw first"]) {
+    const s = open();
+    const [a, b] = [turn(40, { answeredIn: 42, answeredBy: 120 }), turn(60, { answeredIn: 80 })];
+    putApart(s, a);
+    putApart(s, b);
+    Object.assign(s.turns[3], { answeredIn: 9, answeredBy: 50 });
+    measure(s);
+    const was = all(s);
+    stop(at === "run" ? s.turns[30] : at === "first beside it" ? a : b);
+    expect(() => growHead(s, page())).toThrow("interrupted");
+    expect(all(s)).not.toEqual(was);
+    if (again === "a draw first") {
+      expect(mendHead(s)).toBe(0);
+      expect([at, all(s)]).toEqual([at, was]);
+      expect(s.turns.every((t) => t.v === s.version)).toBe(true);
+      weighs(s);
+      // Once: the next draw finds nothing to do.
+      const v = s.version;
+      expect([mendHead(s), s.version]).toEqual([0, v]);
+    }
+    expect(growHead(s, page())).toBe(20);
+    expect(all(s).filter(([n]) => n < 1 || n > 20)).toEqual(was.map(([n, i, by, v]) => [n + 20, i == null ? null : i + 20, by == null ? null : by + 20, v]));
+    expect([at, whole(s), named(s)]).toEqual([at, [40, 60, ...range(81, 150)], true]);
+    weighs(s);
+    // The panes' keys are to move by it once.
+    expect(mendHead(s)).toBe(20);
+    headDone(s);
+    expect(mendHead(s)).toBe(0);
+  }
+});
+
+test("turns let go, or a session opened again, after such a stop go by the right numbers", () => {
+  const stopped = () => {
+    const s = open();
+    Object.assign(s.turns[40], { answeredIn: 45 });
+    stop(s.turns[30]);
+    expect(() => growHead(s, range(81, 100).map((n) => turn(n)))).toThrow("interrupted");
+    return s;
+  };
+  // The links of a turn without its new number yet, and of one with it, are both of the numbers now.
+  const cut = stopped();
+  Object.assign(cut.turns[20], { answeredIn: 25 + 20 });
+  expect(cutHead(cut, 10)).toBe(10);
+  expect([cut.turns[10].answeredIn, cut.turns[30].answeredIn]).toEqual([15, 35]);
+  expect([whole(cut), named(cut), mendHead(cut)]).toEqual([range(111, 150), true, 0]);
+  const again = stopped();
+  openTail(again, 100);
+  const v = again.version;
+  expect([mendHead(again), again.version]).toEqual([0, v]);
 });
 
 test("turns that leave the run stay beside it when they are to be kept, with their weight", () => {

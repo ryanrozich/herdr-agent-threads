@@ -218,7 +218,7 @@ import { apartOf } from "./core/held.js";
 import { keepRead, sameRead } from "./sameread.js";
 import { keepOver } from "./place.js";
 import { lateChange } from "./latechange.js";
-import { OLDER_ROOM, winOf, forgetWin, endOk, reach, stillOn, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn } from "./endwin.js";
+import { OLDER_ROOM, winOf, forgetWin, endOk, reach, stillOn, sideOn, canPage, letGo, endNote, numOf, shownNote, totalsOf, olderHits, turnAt, catchUp, caughtUp, catching, pinsComing, tailShift, startTail, showTail, tailKept, tailable, renewOpen, renewIn, paneOpen, farAsk, farOk, FAR_MAX, paneCheck, paneDue, apartKeys, pinGo, pinHad, pinSeen, passedBy, pagesOn, mendPage } from "./endwin.js";
 // A hot reload evaluates this module again in the same VM, beside the old one, and then
 // replaces every copy: the copies it replaces give back what they hold now (budget.js).
 releaseOlder(keepOver);
@@ -11034,6 +11034,7 @@ export default class Threads extends View {
   renderIn(cx) {
     // A copy a reload replaced, still drawn because the reload failed (forget).
     if (this.forgotten) return div().size_full().p(16).text_size(13).child("Agent Threads was updated. Close this pane and open it again.");
+    for (const s of this.sessions) mendPage(s, this, (k) => this.trimmedAll(s, k));
     // A draw while resting means the window may be on screen again: wake at once, not at the
     // next tick. The link's held pushes and its ack, the reads and the draw they ask for all run
     // outside this draw; a tick that found the window hidden again meanwhile leaves them resting.
