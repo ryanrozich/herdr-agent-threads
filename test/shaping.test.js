@@ -145,6 +145,9 @@ test("shaping: a turn left for its cost ends the pass that met it, so a draw nev
 test("shaping: a stale turn over the budget waits while the running turn reshapes first in every draw, and is shaped in the first draw after", async () => {
   const { v, cx } = await pane(fixture("--extra", "3"));
   v.debug = false;
+  // Each draw has time over for shapes, however slow the machine: with less than 12 ms the timer
+  // shapes them itself (shapeapart.js), up to ten times between two of the draws counted here.
+  v.frameRoom = () => 16;
   const t = v.current().turns[0];
   // A pasted prompt of 20,000 characters, at 1 µs a character: 20 ms expected, past the 12.
   t.prompt = "kaz vel orin tam ".repeat(1250);
