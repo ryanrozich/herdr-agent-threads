@@ -1160,7 +1160,7 @@ test("level 3 lines draw paths from the terminal's working folder, or from ~, an
   const src = methodFilesText();
   expect(src).toContain("wrapCap(this.short(callText(r.name, c?.input))");
   expect(src).toContain("current: last?.input ? this.short(callText(");
-  expect(src).toContain(".child(this.short(l) || \" \")");
+  expect(src).toContain(".child(this.short(lines.slice(");
 });
 
 // Herdr stops a draw that runs past its time (about 50 ms on an M-series Mac) and shows "This
