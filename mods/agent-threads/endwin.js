@@ -14,7 +14,7 @@
 // what each number moves by, tailShift). guard() is the window's memory guard, true when the
 // read is to stop. done() gives the window's read turn back and tells the other panes on the
 // session. caps: the server's capabilities (hello).
-import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, measure, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums, dropApart } from "./budget.js";
+import { claimRead, cutHead, deadRead, dropRead, droppedOf, dropLook, forgetSize, freshSums, growHead, headDone, measure, mendHead, openTail, releaseRead, sharers, shiftKey, startOf, sumsBefore, tailNote, tailOf, takeSums, dropApart } from "./budget.js";
 import { feedAgain, feedReset } from "./ledgerfeed.js";
 import { goOut, isOut, noteOf } from "./oneout.js";
 import { LIMIT_MAX, MOD_KEYS, fromWire, parseSeq } from "./server/protocol.js";
@@ -384,6 +384,7 @@ export async function openAtEnd(s, io, limit = WIN_PAGE, was = null) {
 // "other": it is another server's or another file's, which a read finds out. "off": this server
 // does not answer a page before a number (endOff): the session is read whole again.
 export async function loadOlder(s, io, limit = WIN_PAGE) {
+  mendPage(s, io.pane, io.shifted);
   const cut = droppedOf(s);
   if (cut < 1 || s.endTail || !s.cursor) return "moved";
   // The window the page is asked for: a restart makes a new one, which may count as many turns
@@ -440,20 +441,30 @@ export async function loadOlder(s, io, limit = WIN_PAGE) {
   if (!growHead(s, older)) return "moved";
   freshSums(s, restSums(r.rest, base));
   takeCount(s, r, c);
-  // A pane whose top row is the line over the turns (the reader is at the very top) keeps the
-  // turn that was first there: kept on that line, it would be at the top of the page that
-  // came, and ask for the one before it, and so on to turn 1 with no scroll.
-  for (const p of panesOn(s, io.pane)) {
-    const si = p.sessions.indexOf(s);
-    if (si >= 0 && (p.topKey == null || p.topKey === `tail:${si}` || p.topKey === `skip:${si}:head`)) p.topKey = firstKey(s, si);
-  }
-  io.shifted(-k);
+  mendPage(s, io.pane, io.shifted);
   // The room was looked at before the page was asked for, not the page's size: the budget's
   // guard now, as after a chunk of a read, so a page of large turns on a session nothing else
   // is reading does not stay over it. True: the session was let go.
   if (io.guard()) return "moved";
   io.done();
   return "came";
+}
+// The keys of every pane on s move with a page that came. Also at the start of a draw (main.js
+// render) and of the next page, when Herdr stopped the work before that: a draw notes the reader's
+// place by the numbers it finds, so with some of them new already, the place moved twice, and the
+// Chat went a page up.
+export function mendPage(s, pane, shifted) {
+  const k = mendHead(s);
+  if (!k) return;
+  // A pane whose top row is the line over the turns (the reader is at the very top) keeps the
+  // turn that was first there: kept on that line, it would be at the top of the page that
+  // came, and ask for the one before it, and so on to turn 1 with no scroll.
+  for (const p of panesOn(s, pane)) {
+    const si = p.sessions.indexOf(s);
+    if (si >= 0 && (p.topKey == null || p.topKey === `tail:${si}` || p.topKey === `skip:${si}:head`)) p.topKey = firstKey(s, si);
+  }
+  headDone(s);
+  shifted(-k);
 }
 // One page before for session s, with the window's bookkeeping around it: one request at a
 // time for a session, whichever of its panes asked, and a pause after one that failed. The
@@ -472,6 +483,8 @@ export async function pageOlder(s, pane, limit = WIN_PAGE, waits = OLDER_WAIT) {
   // The window this was asked for is gone (a restart), or this page was taken for lost and another
   // is out: the state is not this page's to change.
   if (WIN.get(s) !== w || !own) return { got: got === "came" ? "came" : "moved", pause: 0, land: null };
+  // The keys first, before a jump that waited for the page is given its turn's.
+  mendPage(s, io.pane, io.shifted);
   let pause = 0;
   if (got === "other") w.others++;
   else if (got === "failed" || got === "came") w.others = 0;
@@ -1154,6 +1167,7 @@ export function paneCheck(p, cx) {
   for (const s of [...p.sessions]) if (s?.srv && s.loaded) checkOne(p, s, cx);
 }
 function checkOne(p, s, cx) {
+  mendPage(s, p, (k) => p.trimmedAll(s, k));
   const w = WIN.get(s);
   if (w?.floor && !stands(s, w)) unreach(s);
   const held = landed(s, p);
