@@ -50,7 +50,7 @@
 import { ended, runsOn, waits } from "./again.js";
 import { burnCopy, sessionPrompt, sessionTokens } from "./burn.js";
 import { apartOf, placeOf, turnBy } from "./held.js";
-import { hash } from "./ids.js";
+import { hash, PI_FILE } from "./ids.js";
 import { failedBy, noteRan, runs } from "./ran.js";
 import { ranFor } from "./together.js";
 
@@ -537,6 +537,8 @@ function foldNote(turn) {
   if (turn.reasoning) turn.reasoning = [];
 }
 
+const CALL_ID = /^[0-9A-Za-z_.:|-]{1,200}$/;
+const PI_CALL_ID = /^[0-9A-Za-z_.:|+/=-]{1,1000}$/;
 // owner: the turn a call's result belongs to, when the steps are a wake-up's (keepWakes).
 function addStep(s, turn, name, id = null, e = null, owner = turn) {
   takeFinal(turn);
@@ -564,7 +566,9 @@ function addStep(s, turn, name, id = null, e = null, owner = turn) {
     g.calls.push(String(name ?? "tool"));
     // The call's id in the transcript, for calls.sh to find its input and output on demand.
     // A group gets ids only once a call has one, so agents that record none carry no list.
-    const ok = typeof id === "string" && /^[0-9A-Za-z_.:|-]{1,200}$/.test(id);
+    // Pi's readers take longer ids and more characters than the others', and opencode.sh refuses a
+    // whole group's read for one id it does not take.
+    const ok = typeof id === "string" && (PI_FILE.test(s.file) ? PI_CALL_ID : CALL_ID).test(id);
     if (ok && !g.ids) g.ids = g.calls.slice(0, -1).map(() => null);
     if (g.ids) g.ids.push(ok ? id : null);
     const input = typeof e?.in === "string" && e.in ? e.in.slice(0, 120) : null;
