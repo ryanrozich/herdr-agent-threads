@@ -11,7 +11,7 @@ now() { date +%s%3N; }
 note() { printf 'WALK {"at":%s,"step":"%s"%s}\n' "$(now)" "$1" "${2:+,$2}"; }
 
 scene_home() {
-  for c in xdotool xclip; do command -v "$c" > /dev/null || fail "no $c"; done
+  for c in xdotool xclip rsync; do command -v "$c" > /dev/null || fail "no $c"; done
   rm -rf "$A/mods/agent-threads"
   cp -R "$WALK_MOD" "$A/mods/agent-threads"
   if [ -n "${WALK_PREFS:-}" ]; then mkdir -p "$A/data/agent-threads"; cp "$WALK_PREFS" "$A/data/agent-threads/settings.json"; fi
@@ -67,15 +67,12 @@ scene_step() {
     add) note add "\"what\":\"${rest##*/}\""; cat "$rest" >> "$LIVE" ;;
     swap)
       note swap "\"what\":\"$rest\""
-      # The files first and build.js last, as an install does.
-      for f in $(cd "$WALK_MODS/$rest" && find . -type f ! -name build.js); do
-        cmp -s "$WALK_MODS/$rest/$f" "$A/mods/agent-threads/$f" && continue
-        mkdir -p "$(dirname "$A/mods/agent-threads/$f")"
-        { cp "$WALK_MODS/$rest/$f" "$R/tmp/swap" && mv "$R/tmp/swap" "$A/mods/agent-threads/$f"; } || fail "swap $rest: $f"
-      done
-      (cd "$A/mods/agent-threads" && find . -type f) | while read -r f; do [ -e "$WALK_MODS/$rest/$f" ] || rm "$A/mods/agent-threads/$f"; done
-      sleep 0.3
+      # As install.sh: all files in one go, build.js last. One at a time they took 2 s, and Herdr reloaded in the
+      # middle, with a file still missing. --checksum: the copies are made in the same second, and a file that
+      # differs in one letter has the same size, so rsync would leave it out.
+      rsync -a --checksum --delete --exclude build.js "$WALK_MODS/$rest/" "$A/mods/agent-threads/" || fail "swap $rest"
       { cp "$WALK_MODS/$rest/build.js" "$R/tmp/swap" && mv "$R/tmp/swap" "$A/mods/agent-threads/build.js"; } || fail "swap $rest: build.js"
+      diff -r "$WALK_MODS/$rest" "$A/mods/agent-threads" > "$R/swap.diff" 2>&1 || fail "swap $rest: not the same after it: $(head -c 300 "$R/swap.diff")"
       ;;
     # arm: the next lookup on m1 gives no answer (the line marks.js put into locate.sh).
     arm) : > "$B/lose"; note arm ;;
