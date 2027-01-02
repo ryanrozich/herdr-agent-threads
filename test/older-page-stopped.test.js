@@ -3,7 +3,7 @@
 // them. The Chat draws before the page is asked for again, and the reader stays at their turn.
 // Made-up sessions only.
 import { afterEach, expect, test } from "bun:test";
-import { pageOlder } from "../mods/agent-threads/endwin.js";
+import { loadOlder, pageOlder, paneCheck, reach } from "../mods/agent-threads/endwin.js";
 import { claudeOn, cleanup, endServer, paneOn, session } from "./endwin-harness.js";
 import { draw, fakeMachine, H, setup, simList } from "./render-harness.js";
 
@@ -88,4 +88,33 @@ test("a page stopped before the keys moved, and the next one with no draw in bet
   expect((await page(100)).got).toBe("came");
   draws(20);
   expect([s.turns.length, turn.n, y()]).toEqual([250, 230, 0]);
+}, 60000);
+
+test("a jump that waited for the page goes to its turn, also when the keys had not moved as the page came", async () => {
+  const at = async (go) => {
+    const c = await reading();
+    await go(c);
+    for (let k = 0; k < 30; k++) { c.draws(2); await new Promise((done) => setTimeout(done, 5)); }
+    return c.v.no(c.v.findTurn(c.v.sel));
+  };
+  expect(await at(({ v, cx, s }) => { v.reachFor(s, 100, cx); })).toBe("100");
+  expect(await at(({ v, cx, s }) => { stopKeys(s, v); v.reachFor(s, 100, cx); })).toBe("100");
+  // As Herdr stops: nothing after the stop runs, and the 1 s timer looks for the jump before a draw.
+  expect(await at(async ({ v, cx, s }) => {
+    reach(s, 100, { jump: true }, v);
+    stopKeys(s, v);
+    await expect(loadOlder(s, v.endIo(s, cx), 200)).rejects.toThrow("interrupted");
+    paneCheck(v, cx);
+  })).toBe("100");
+}, 60000);
+
+test("the keys that a draw moves are moved under its stop watch: one stopped there is asked for again", async () => {
+  const { v, cx, s, draws } = await reading();
+  stopKeys(s, v);
+  await expect(loadOlder(s, v.endIo(s, cx), 100)).rejects.toThrow("interrupted");
+  const watched = [];
+  const { trimmedAll } = v;
+  v.trimmedAll = function (...a) { watched.push(v.renderOpen); return trimmedAll.apply(this, a); };
+  draws(2);
+  expect(watched).toEqual([true]);
 }, 60000);

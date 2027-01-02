@@ -11034,7 +11034,6 @@ export default class Threads extends View {
   renderIn(cx) {
     // A copy a reload replaced, still drawn because the reload failed (forget).
     if (this.forgotten) return div().size_full().p(16).text_size(13).child("Agent Threads was updated. Close this pane and open it again.");
-    for (const s of this.sessions) mendPage(s, this, (k) => this.trimmedAll(s, k));
     // A draw while resting means the window may be on screen again: wake at once, not at the
     // next tick. The link's held pushes and its ack, the reads and the draw they ask for all run
     // outside this draw; a tick that found the window hidden again meanwhile leaves them resting.
@@ -11076,7 +11075,7 @@ export default class Threads extends View {
     this.renderOpen = true;
     this.waitNow = null;
     // A throw (not a stop, which runs no catch) leaves no stop watch set, as one from frame does.
-    try { this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
+    try { for (const s of this.sessions) mendPage(s, this, (k) => this.trimmedAll(s, k)); this.followShared(cx); } catch (err) { this.renderOpen = false; throw err; }
     // Herdr asks for no render after one it stopped: the 120 ms timer asks for the next.
     this.renderWant = { toBottom: this.toBottom, scrollTo: this.scrollTo, wheels: this.wheelN ?? 0 };
     const light = this.cutUntil > now();

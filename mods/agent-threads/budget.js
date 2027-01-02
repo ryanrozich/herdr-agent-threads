@@ -602,6 +602,7 @@ export function growHead(s, older) {
   }
   outApart(s, (t) => t.n + k >= 1);
   const counts = m.counts && m.dropped > k ? lessTurns(m.counts, older) : null;
+  const gone = m.dropped > k ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
   m.step = { k, come: false, apart: [...(apartOf(s.turns)?.values() ?? [])].map((t) => [t, t.n]) };
   number(s, k, v);
   moveApart(s, k);
@@ -612,7 +613,7 @@ export function growHead(s, older) {
   if (s.settled) s.settled += k;
   m.text += text;
   m.fixed += fixed;
-  m.gone = m.dropped ? [Math.max(0, m.gone[0] - text), Math.max(0, m.gone[1] - fixed)] : [0, 0];
+  m.gone = gone;
   m.ids = null;
   m.counts = counts;
   m.hid = null;

@@ -483,6 +483,8 @@ export async function pageOlder(s, pane, limit = WIN_PAGE, waits = OLDER_WAIT) {
   // The window this was asked for is gone (a restart), or this page was taken for lost and another
   // is out: the state is not this page's to change.
   if (WIN.get(s) !== w || !own) return { got: got === "came" ? "came" : "moved", pause: 0, land: null };
+  // The keys first, before a jump that waited for the page is given its turn's.
+  mendPage(s, io.pane, io.shifted);
   let pause = 0;
   if (got === "other") w.others++;
   else if (got === "failed" || got === "came") w.others = 0;
@@ -1165,6 +1167,7 @@ export function paneCheck(p, cx) {
   for (const s of [...p.sessions]) if (s?.srv && s.loaded) checkOne(p, s, cx);
 }
 function checkOne(p, s, cx) {
+  mendPage(s, p, (k) => p.trimmedAll(s, k));
   const w = WIN.get(s);
   if (w?.floor && !stands(s, w)) unreach(s);
   const held = landed(s, p);

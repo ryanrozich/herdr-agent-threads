@@ -3,7 +3,7 @@
 // and go. No pane puts one there yet. Made-up sessions only.
 import { expect, test } from "bun:test";
 import { allHeld, apartOf, firstNo, holds, setApart, turnBy } from "../mods/agent-threads/core/held.js";
-import { contentOf, countsBefore, cutHead, droppedOf, dropApart, fileBytes, forgetFile, forgetSize, growHead, gut, headDone, idsBefore, mapKey, measure, mendHead, noteFile, openTail, putApart, sessionBytes, shiftKey, startOf, trim, turnBytes } from "../mods/agent-threads/budget.js";
+import { contentOf, countsBefore, cutHead, droppedOf, dropApart, fileBytes, forgetFile, forgetSize, growHead, gut, headDone, idsBefore, mapKey, measure, mendHead, noteFile, openTail, putApart, sessionBytes, shiftKey, startOf, sumsBefore, trim, turnBytes } from "../mods/agent-threads/budget.js";
 import { fileKey } from "../mods/agent-threads/remote.js";
 import { setup, Threads } from "./render-harness.js";
 
@@ -126,6 +126,17 @@ test("a page that Herdr stopped while it came leaves every number and link as it
     headDone(s);
     expect(mendHead(s)).toBe(0);
   }
+});
+
+test("once the list has the page, no call is left at which Herdr could stop before its figures are right", () => {
+  const sums = { tools: 100, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, any: true, context: null, window: null };
+  const s = open();
+  openTail(s, 100, null, sums);
+  const { max } = Math;
+  let called = 0;
+  Math.max = (...x) => { if (s.turns.length > 50) called++; return max(...x); };
+  try { expect(growHead(s, range(81, 100).map((n) => turn(n, { tools: 1 })))).toBe(20); } finally { Math.max = max; }
+  expect([called, droppedOf(s), sumsBefore(s).tools]).toEqual([0, 80, 80]);
 });
 
 test("turns let go, or a session opened again, after such a stop go by the right numbers", () => {
