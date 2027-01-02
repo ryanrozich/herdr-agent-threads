@@ -1,10 +1,13 @@
 // The "swap" step of the release command's window (test/walk/scene.sh): after it the mod's folder is the copy
 // that was asked for, file by file. No Herdr and no window here, only the step and two folders.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TEST_LIMIT_MS } from "./limits.js";
+
+setDefaultTimeout(TEST_LIMIT_MS);
 
 const SCENE = join(import.meta.dir, "walk/scene.sh");
 const dir = mkdtempSync(join(tmpdir(), "walk-swap-"));
