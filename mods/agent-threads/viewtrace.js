@@ -9,6 +9,7 @@ import { now, rowTurnKey } from "./shared.js";
 const KEEP = 50; // moves kept
 const MANY = 10; // turns away, which with more than a view's height makes a move worth a line
 const LAND_MS = 700; // a landing's later asks, and the draws that show them
+const DUE_MS = 10000; // the longest a landing's turn is waited for: a stopped draw's pause is 5 s
 const SAME_MS = 1000; // moves of one kind this close are one entry
 const EVERY_MS = 60000; // between two lines in the log
 const SAID = 12; // moves a line tells
@@ -62,13 +63,14 @@ export function viewJump(p, st) {
   keep(v, "jump", p.viewAt, null, v.jump.to, !v.jump.want);
 }
 
-// Whether the jump j is what moved this layout. Until one has shown its row (main.js landDue), however
-// long that takes: but after the reader's wheel, which ends its asks, not for long. Then, for its later
-// asks, while its turn stays in view (shown).
+// Whether the jump j is what moved this layout. Until one has shown its row (main.js landDue, which a
+// landing that was given up leaves set: a newer scroll has its own landN): but after the reader's
+// wheel, which ends its asks, not for long. Then, for its later asks, while its turn stays in view (shown).
 function landing(p, j, t, shown) {
   const still = j.wheels === (p.wheelN ?? 0);
   const soon = t - j.t < LAND_MS;
-  return p.landDue ? still || soon : still && soon && shown();
+  const due = p.landDue && (p.landDue.landN ?? 0) === (p.landN ?? 0) && t - j.t < DUE_MS;
+  return due ? still || soon : still && soon && shown();
 }
 // Whether turn to is among the rows in view, from row k (y: a row's top from the list's). One whose
 // number is not known counts as there.
@@ -109,9 +111,9 @@ export function viewNoted(p, rows, slots) {
   const last = v.n && rowAt(v, v.n - 1);
   if (j && last && WHO[last[BY]] === "jump") { last[T] = t; last[AT] = at.turn; last[AT + 1] = at.y; }
   // What the wheel leaves unexplained. The list's own bar tells the pane nothing, so a move of the
-  // offset alone is taken for it.
+  // offset alone is taken for it. No move is far before the list has its height.
   const over = went == null ? Infinity : Math.max(went - Math.max(0, wheel), Math.min(0, wheel) - went);
-  const far = over > p.listH && (at.si !== was.si || Math.abs(at.n - (rows[i]?.turn?.n ?? was.n)) >= MANY);
+  const far = p.listH > 0 && over > p.listH && (at.si !== was.si || Math.abs(at.n - (rows[i]?.turn?.n ?? was.n)) >= MANY);
   // Far beyond the wheel's own px, the wheel is not who moved it: what else did is told.
   const who = j || st ? "jump" : end ? "end" : wheel && !far ? "wheel" : asked ? "pane" : went != null && Math.abs(went - s.off + was.off) < 1 ? "bar" : "rows";
   const odd = far && !(j ? j.want : st ? wanted(p, v, st) : end || (who === "bar" && !wheel));

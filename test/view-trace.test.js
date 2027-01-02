@@ -228,6 +228,10 @@ test("how far is far: more than the view's height and ten turns or more", async 
   p.listH = 1200;
   at(4000); p.askN++; at(3000);
   expect(said).toEqual([]);
+  // And a list that has no height yet, as a pane just opened: nothing is on screen to move.
+  p.listH = 0;
+  p.askN++; at(1000);
+  expect(said).toEqual([]);
 });
 
 test("over the edge of two sessions, the numbers may be near: the px count", async () => {
@@ -290,6 +294,18 @@ test("a jump under way when the wheel turns explains a layout right after it, an
     c.p.viewTrace.jump.t -= ms;
     c.at(300);
     expect([landDue, ms, said.length]).toEqual([landDue, ms, lines]);
+  }
+});
+
+test("a landing whose turn was never shown explains nothing once a newer scroll ended it, or long after it", async () => {
+  for (const [landN, ms, who] of [[7, 2000, "jump"], [8, 2000, "pane"], [7, 10000, "pane"]]) {
+    said = [];
+    const c = await bare();
+    c.at(4000); c.viewJump(c.p, { key: "0:4" });
+    Object.assign(c.p, { landDue: { landN: 7 }, landN, askN: 1 });
+    c.p.viewTrace.jump.t -= ms;
+    c.at(1500);
+    expect([landN, ms, viewMoves(c.p).at(-1).who, said.length]).toEqual([landN, ms, who, who === "jump" ? 0 : 1]);
   }
 });
 
